@@ -70,7 +70,7 @@ reaching the call unprocessed meanwhile.
 | Voice gate | Input Sensitivity | ships with Mico |
 | Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | see [Tested plugins](#tested-plugins) |
 | Noise suppression (deep learning, Krisp-like) | *DeepFilterNet* LADSPA | `libdeep_filter_ladspa.so` from github.com/Rikorose/DeepFilterNet releases into `~/.ladspa` |
-| Gates, compressors, EQs | LSP | `lsp-plugins-lv2` (Debian/Ubuntu), `lsp-plugins` (Fedora, Arch) |
+| Gates, compressors, EQs | LSP | `lsp-plugins-clap` or `lsp-plugins-lv2` (Debian/Ubuntu), `lsp-plugins` (Fedora, Arch) |
 | EQ, compressor, de-esser | x42 | `x42-plugins` |
 | Many classic effects | SWH (LADSPA) | `swh-plugins` |
 
@@ -85,6 +85,14 @@ plus white noise at 10 dB SNR; live: a fake microphone on a private PipeWire):
 |---|---|---|---|---|---|---|
 | RNNoise *noise-suppression-for-voice* 1.22 (mono) | LV2 | ✅ | 30 ms | −40 dB (live: silent) | −0.3 dB | 0.6 % |
 | same | LADSPA | ✅ | 30 ms¹ | −40 dB | −0.3 dB | 0.6 % |
+
+| Plugin | Format | Loads as-is | Added delay | Effect | CPU (one core) |
+|---|---|---|---|---|---|
+| LSP Compressor Mono (LSP Plugins 1.2.37, Debian `lsp-plugins-clap`) | CLAP | ✅² | 0 | live: a −9 dB tone to −40 dB (threshold −40 dB, ratio max) | 0.04 % |
+
+² The whole bundle (198 plugins in one file) is listed. Many of its CLAP controls are plain
+0–1 values without units (for example *Ratio*, *Attack time*), and about a dozen only
+affect LSP's own window (*Show … overlay*); Mico shows them all as they are for now.
 
 ¹ With *Retroactive VAD Grace* at 0. Its LADSPA default (100 ms) adds 100 ms of look-ahead
 delay; the LADSPA build also reports 130 ms of latency whatever that setting is (a quirk of the

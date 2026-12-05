@@ -29,8 +29,11 @@ pub use fx::{
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
 pub const PROTO: Proto = Proto { major: 1, minor: 1 };
-/// Longest accepted line.
+/// Longest line the daemon accepts from a client (a request).
 pub const MAX_LINE: usize = 1 << 20;
+/// Longest line a client accepts from the daemon. Replies can be large: one effect from a
+/// big plugin carries hundreds of controls (LSP's multiband processor has 514).
+pub const MAX_SERVER_LINE: usize = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proto {
@@ -447,6 +450,9 @@ pub enum Response {
 /// Installed plugins and what went wrong while looking for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PluginList {
+    /// Without their controls (`params` and `meters` are empty), so the list stays small
+    /// with big bundles (LSP: 198 plugins, 10 MB of controls). An added effect lists its
+    /// controls in [`EffectInfo`].
     pub plugins: Vec<PluginInfo>,
     #[serde(default)]
     pub problems: Vec<PluginProblem>,

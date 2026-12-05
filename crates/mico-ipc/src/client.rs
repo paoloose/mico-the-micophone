@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use crate::{
-    ENVELOPE_VERSION, ErrorBody, ErrorCode, Event, MAX_LINE, PROTO, Request, RequestEnvelope,
-    Response, ServerEnvelope, decode, encode,
+    ENVELOPE_VERSION, ErrorBody, ErrorCode, Event, MAX_SERVER_LINE, PROTO, Request,
+    RequestEnvelope, Response, ServerEnvelope, decode, encode,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -71,12 +71,21 @@ impl std::fmt::Debug for Client {
 fn read_envelope(reader: &mut BufReader<UnixStream>) -> Result<ServerEnvelope, ClientError> {
     let mut line = String::new();
     let n = Read::by_ref(reader)
-        .take(MAX_LINE as u64)
+        .take(MAX_SERVER_LINE as u64)
         .read_line(&mut line)?;
     if n == 0 {
         return Err(ClientError::Closed);
     }
-    decode(&line).map_err(|e| ClientError::Protocol(format!("{e}: {}", line.trim_end())))
+    if !line.ends_with('\n') && n >= MAX_SERVER_LINE {
+        return Err(ClientError::Protocol(format!(
+            "reply longer than {MAX_SERVER_LINE} bytes"
+        )));
+    }
+    decode(&line).map_err(|e| {
+        // a whole reply can be megabytes: show its start only
+        let start: String = line.trim_end().chars().take(200).collect();
+        ClientError::Protocol(format!("{e}: {start}"))
+    })
 }
 
 impl Client {

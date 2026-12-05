@@ -829,3 +829,107 @@ fn rnnoise_lv2_denoises_the_live_mic() {
     );
     assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
 }
+
+/// LSP Plugins 1.2.37 (a real community CLAP bundle with 198 plugins in one file, loaded
+/// as-is): the daemon's scan lists the whole bundle (its 10 MB scan output once made the
+/// scanner report it as hung) and LSP Compressor Mono compresses the live mic. Needs
+/// `sh scripts/fetch-test-plugins.sh`; skipped otherwise.
+#[test]
+fn lsp_clap_bundle_is_scanned_and_compresses_the_live_mic() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-plugins/lsp-1.2.37/extracted/usr/lib/clap");
+    if !dir.join("lsp-plugins.clap").exists() {
+        eprintln!("LSP not fetched (sh scripts/fetch-test-plugins.sh); skipping");
+        return;
+    }
+    let Some(stack) = stack() else { return };
+    build_effects();
+    const COMP: &str = "clap:in.lsp-plug.compressor_mono";
+    // CLAP param ids of LSP Compressor Mono
+    const ATTACK_THRESHOLD: &str = "1494456044";
+    const RATIO: &str = "1503151474";
+    // a loud steady tone: -9 dBFS rms
+    let tone = sine(440.0, -6.0, 48_000);
+    let _mic = stack.fake_mic("test_mic", &tone).unwrap();
+    let dir_s = dir.display().to_string();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[("MICO_PLUGIN_PATH", &dir_s), ("MICO_PLUGIN_PATH_ONLY", "1")],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, COMP);
+    let list = match c.request(Request::ListPlugins).unwrap() {
+        Response::Plugins(l) => l,
+        other => panic!("{other:?}"),
+    };
+    let lsp = list
+        .plugins
+        .iter()
+        .filter(|p| p.reference.starts_with("clap:in.lsp-plug."))
+        .count();
+    assert!(lsp >= 150, "the whole bundle is listed: {lsp} LSP plugins");
+    assert!(
+        !list.problems.iter().any(|p| p.path.contains("lsp-plugins")),
+        "{:?}",
+        list.problems
+    );
+
+    let rms = |rec: &[Vec<f32>]| {
+        let x = &rec[0][48_000..rec[0].len() - 4800];
+        10.0 * (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).log10()
+    };
+    let before = rms(&stack.record("mico_mic", 3.0, false).unwrap());
+    assert!(
+        (before + 9.0).abs() < 1.5,
+        "tone reaches Mico Mic at {before:.1} dB"
+    );
+
+    let id = match c
+        .request(Request::AddEffect {
+            plugin: COMP.into(),
+        })
+        .unwrap()
+    {
+        Response::Effect(e) => e.id,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || effect(&mut c, &id).status
+            == mico_ipc::EffectStatus::Running),
+        "{:?}\n{}",
+        effect(&mut c, &id),
+        d.log()
+    );
+    for (key, value) in [(ATTACK_THRESHOLD, -40.0), (RATIO, 1.0)] {
+        c.request(Request::SetEffectParam {
+            effect: id.clone(),
+            key: key.into(),
+            value,
+        })
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let after = rms(&stack.record("mico_mic", 3.0, false).unwrap());
+    assert!(
+        after < before - 10.0,
+        "LSP Compressor compresses: {before:.1} -> {after:.1} dB\n{}",
+        d.log()
+    );
+    let report = match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report,
+        other => panic!("{other:?}"),
+    };
+    eprintln!(
+        "LSP live: {lsp} plugins listed; tone {before:.1} dB -> {after:.1} dB; effects {:#}",
+        serde_json::json!({
+            "bridge_latency_samples": report["effects"]["bridge_latency_samples"],
+            "underruns": report["effects"]["underruns"],
+            "realtime": report["effects"]["realtime"],
+        })
+    );
+    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+}

@@ -21,7 +21,7 @@ use mico_core::engine::{
 use mico_core::fx::ChainId;
 use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
-    Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginList,
+    Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginInfo, PluginList,
     PluginProblem, Request, Response, ServerEnvelope, Status, Switch, Target, Topic,
 };
 use mico_soundboard::Soundboard;
@@ -860,7 +860,15 @@ impl Controller {
         };
         let cat = fx.catalog();
         PluginList {
-            plugins: cat.plugins.clone(),
+            plugins: cat
+                .plugins
+                .iter()
+                .map(|p| PluginInfo {
+                    params: Vec::new(),
+                    meters: Vec::new(),
+                    ..p.clone()
+                })
+                .collect(),
             problems: cat
                 .problems
                 .iter()
