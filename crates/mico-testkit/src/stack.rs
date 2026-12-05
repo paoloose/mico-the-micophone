@@ -80,6 +80,42 @@ pub struct AudioStack {
     opts: StackOptions,
     servers: Vec<(String, Child)>,
     env: Vec<(OsString, OsString)>,
+    _slot: Slot,
+}
+
+/// How many private stacks may run at once in one test process. Each is a sound server plus
+/// WirePlumber, a daemon and recorders; with one per test thread the machine gets so busy
+/// that audio-quality checks fail now and then. `MICO_MAX_STACKS` overrides it.
+fn max_stacks() -> usize {
+    std::env::var("MICO_MAX_STACKS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| (n.get() / 3).max(2)))
+}
+
+static RUNNING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// One of the [`max_stacks`] places, held for the life of an [`AudioStack`].
+struct Slot;
+
+impl Slot {
+    fn take() -> Slot {
+        let max = max_stacks();
+        let mut n = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= max {
+            n = FREED.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        FREED.notify_one();
+    }
 }
 
 impl std::fmt::Debug for AudioStack {
@@ -108,6 +144,7 @@ impl AudioStack {
     }
 
     pub fn start(opts: StackOptions) -> io::Result<Self> {
+        let slot = Slot::take();
         // Unix socket paths are limited to 108 bytes: keep the directory short.
         let dir = tempfile::Builder::new()
             .prefix("mico-")
@@ -137,6 +174,7 @@ impl AudioStack {
             opts,
             servers: Vec::new(),
             env,
+            _slot: slot,
         };
         s.write_configs()?;
         s.start_servers()?;
