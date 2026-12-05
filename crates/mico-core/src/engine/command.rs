@@ -123,6 +123,9 @@ pub enum Command {
         slot: u8,
         bypass: bool,
     },
+    /// What "hear myself" (MicToMonitor) plays: the mic after the MicPre effects (`true`) or
+    /// before them (`false`, the default: no effect latency in your ears).
+    SetMonitorTapWet(bool),
 }
 
 impl std::fmt::Debug for Command {
@@ -195,6 +198,7 @@ impl std::fmt::Debug for Command {
                 .field("slot", slot)
                 .field("bypass", bypass)
                 .finish(),
+            Command::SetMonitorTapWet(w) => f.debug_tuple("SetMonitorTapWet").field(w).finish(),
         }
     }
 }

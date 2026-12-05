@@ -9,6 +9,7 @@ use mico_backend::{
     BackendConfig, BackendEvent, BackendRequest, DeviceClass, DeviceInfo, DeviceSelector,
     MicChannelMode, MicOpen,
 };
+use mico_bridge::Catalog;
 use mico_clip::ImportOptions;
 use mico_config::{ClipEntry, Config, Library};
 use mico_core::ENGINE_RATE;
@@ -18,9 +19,12 @@ use mico_core::engine::{
     Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, Retrigger, Route,
     VoiceKey, new_engine, ramp_frames,
 };
+use mico_core::fx::ChainId;
+use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
     ClipInfo, ClipPatch, Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO,
-    Request, Response, RetriggerName, RouteName, ServerEnvelope, Status, Switch, Target, Topic,
+    PluginList, PluginProblem, Request, Response, RetriggerName, RouteName, ServerEnvelope, Status,
+    Switch, Target, Topic,
 };
 
 use crate::server::ClientId;
@@ -45,6 +49,7 @@ pub enum Msg {
         clip: String,
         result: Result<(ClipData, mico_clip::ClipInfo), String>,
     },
+    PluginsScanned(Result<Catalog, String>),
     Tick,
     Shutdown,
 }
@@ -94,6 +99,87 @@ pub struct Controller {
     warnings_extra: Vec<String>,
     state_dirty: bool,
     running: bool,
+    /// Effects supervisor (None when the effects host is not installed: `fx_error` says why).
+    fx: Option<Fx>,
+    fx_error: Option<String>,
+    fx_plugin_path: Option<std::ffi::OsString>,
+    /// The engine's mic chain holds the effects bridge.
+    bridge_in: bool,
+    scanning: bool,
+    /// Clients holding the mic open ("Test mic").
+    mic_holders: HashSet<ClientId>,
+    /// Debounced configuration save (effect controls change many times a second).
+    config_save_at: Option<Instant>,
+}
+
+/// Where Mico's own plugins are found in a development build: `target/<profile>/` holds
+/// `libmico_input_sensitivity.so`; it is exposed as a `.clap` in the cache directory.
+fn dev_plugin_dir(cache_dir: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let lib = exe.parent()?.join("libmico_input_sensitivity.so");
+    if !lib.exists() {
+        return None;
+    }
+    let dir = cache_dir.join("dev-plugins");
+    std::fs::create_dir_all(&dir).ok()?;
+    let link = dir.join("mico-input-sensitivity.clap");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&lib, &link).ok()?;
+    Some(dir)
+}
+
+fn setup_fx(
+    cache_dir: &Path,
+    specs: Vec<EffectSpec>,
+) -> (Option<Fx>, Option<String>, Option<std::ffi::OsString>) {
+    let Some(exe) = crate::find_helper("mico-fx-host") else {
+        return (
+            None,
+            Some("the effects host (mico-fx-host) is not installed".into()),
+            None,
+        );
+    };
+    let mut dirs: Vec<PathBuf> = std::env::var_os("MICO_PLUGIN_PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    if let Some(d) = dev_plugin_dir(cache_dir) {
+        dirs.push(d);
+    }
+    let plugin_path = (!dirs.is_empty())
+        .then(|| std::env::join_paths(dirs).ok())
+        .flatten();
+    match Fx::new(exe, plugin_path.clone()) {
+        Ok(mut fx) => {
+            fx.load(specs);
+            (Some(fx), None, plugin_path)
+        }
+        Err(e) => (None, Some(format!("effects unavailable: {e}")), None),
+    }
+}
+
+fn specs_of(c: &Config) -> Vec<EffectSpec> {
+    c.effects
+        .mic
+        .iter()
+        .map(|e| EffectSpec {
+            id: e.id.clone(),
+            plugin: e.plugin.clone(),
+            enabled: e.enabled,
+            params: e.params.clone(),
+        })
+        .collect()
+}
+
+fn entries_of(specs: &[EffectSpec]) -> Vec<mico_config::EffectEntry> {
+    specs
+        .iter()
+        .map(|e| mico_config::EffectEntry {
+            id: e.id.clone(),
+            plugin: e.plugin.clone(),
+            enabled: e.enabled,
+            params: e.params.clone(),
+        })
+        .collect()
 }
 
 fn device(d: &DeviceInfo) -> Device {
@@ -248,6 +334,7 @@ impl Controller {
             }
         };
 
+        let (fx, fx_error, fx_plugin_path) = setup_fx(&opts.paths.cache_dir, specs_of(&config));
         let (engine, rt) = new_engine(Self::engine_config(&config));
         let loader = spawn_loader(
             opts.paths.cache_dir.clone(),
@@ -281,7 +368,15 @@ impl Controller {
             warnings_extra: warnings,
             state_dirty: true,
             running: true,
+            fx,
+            fx_error,
+            fx_plugin_path,
+            bridge_in: false,
+            scanning: false,
+            mic_holders: HashSet::new(),
+            config_save_at: None,
         };
+        c.start_scan();
         c.apply_levels(0);
         c.start_backend(rt)?;
         let ids: Vec<String> = c.library.clips.iter().map(|e| e.id.clone()).collect();
@@ -306,7 +401,11 @@ impl Controller {
             mic: selector(&a.mic),
             monitor: selector(&a.monitor),
             mic_channel_mode: channel_mode(&a.mic_channel_mode),
-            mic_open: mic_open(&a.mic_open),
+            mic_open: if self.mic_holders.is_empty() {
+                mic_open(&a.mic_open)
+            } else {
+                MicOpen::Always
+            },
             make_default: a.make_default,
             instance: format!("{}-{}", std::process::id(), ulid::Ulid::generate()),
             ..BackendConfig::default()
@@ -376,6 +475,12 @@ impl Controller {
         if let Some(b) = self.backend.take() {
             b.shutdown();
         }
+        if let Some(fx) = self.fx.as_mut() {
+            fx.shutdown();
+        }
+        if self.config_save_at.take().is_some() {
+            self.save_config();
+        }
         self.engine.collect_garbage();
     }
 
@@ -392,6 +497,9 @@ impl Controller {
             }
             Msg::Disconnected(client) => {
                 self.clients.remove(&client);
+                if self.mic_holders.remove(&client) {
+                    self.mic_hold_changed();
+                }
             }
             Msg::Request { client, id, req } => {
                 if let Some(reply) = self.request(client, id, req) {
@@ -400,6 +508,7 @@ impl Controller {
             }
             Msg::Backend(e) => self.backend_event(e),
             Msg::ClipLoaded { clip, result } => self.clip_loaded(clip, result),
+            Msg::PluginsScanned(r) => self.plugins_scanned(r),
             Msg::Tick => self.tick(),
             Msg::Shutdown => self.running = false,
         }
@@ -421,6 +530,7 @@ impl Controller {
 
     fn tick(&mut self) {
         self.engine.collect_garbage();
+        self.fx_tick();
         let mut events = Vec::new();
         self.engine.poll_events(|e| events.push(e));
         for e in events {
@@ -444,6 +554,7 @@ impl Controller {
                     output: pair(m.output),
                     monitor: pair(m.monitor),
                     limiter_gr_db: m.limiter_gr_db,
+                    effects: self.fx.as_ref().map(|f| f.meters()).unwrap_or_default(),
                 }),
             );
         }
@@ -467,6 +578,7 @@ impl Controller {
         // A fresh engine: the old real-time half died with the backend thread.
         let (engine, rt) = new_engine(Self::engine_config(&self.config));
         self.engine = engine;
+        self.bridge_in = false;
         self.playing.clear();
         self.apply_levels(0);
         match self.start_backend(rt) {
@@ -929,6 +1041,56 @@ impl Controller {
                 self.running = false;
                 ok(Response::Ok)
             }
+            Request::ListPlugins => ok(Response::Plugins(self.plugin_list())),
+            Request::RescanPlugins => {
+                self.start_scan();
+                ok(Response::Ok)
+            }
+            Request::ListEffects => ok(Response::Effects {
+                effects: self.fx.as_ref().map(|f| f.info()).unwrap_or_default(),
+            }),
+            Request::AddEffect { plugin } => Some(self.effect_request(rid, |fx| {
+                let id = fx
+                    .add(&plugin)
+                    .map_err(|e| (ErrorCode::PluginNotFound, e))?;
+                Ok(id)
+            })),
+            Request::RemoveEffect { effect } => Some(self.effect_request(rid, |fx| {
+                let id = find_effect(fx, &effect)?;
+                fx.remove(&id).map_err(|e| (ErrorCode::EffectNotFound, e))?;
+                Ok(String::new())
+            })),
+            Request::MoveEffect { effect, to } => Some(self.effect_request(rid, |fx| {
+                let id = find_effect(fx, &effect)?;
+                fx.move_to(&id, to)
+                    .map_err(|e| (ErrorCode::EffectNotFound, e))?;
+                Ok(id)
+            })),
+            Request::SetEffectEnabled { effect, on } => Some(self.effect_request(rid, |fx| {
+                let id = find_effect(fx, &effect)?;
+                fx.enable(&id, on)
+                    .map_err(|e| (ErrorCode::EffectNotFound, e))?;
+                Ok(id)
+            })),
+            Request::SetEffectParam { effect, key, value } => {
+                Some(self.effect_request(rid, |fx| {
+                    let id = find_effect(fx, &effect)?;
+                    fx.set_param(&id, &key, value)
+                        .map_err(|e| (ErrorCode::BadRequest, e))?;
+                    Ok(id)
+                }))
+            }
+            Request::HoldMic { on } => {
+                let changed = if on {
+                    self.mic_holders.insert(client)
+                } else {
+                    self.mic_holders.remove(&client)
+                };
+                if changed {
+                    self.mic_hold_changed();
+                }
+                ok(Response::Ok)
+            }
         }
     }
 
@@ -1022,6 +1184,149 @@ impl Controller {
         }
     }
 
+    // ------------------------------------------------------------ effects
+
+    fn start_scan(&mut self) {
+        let Some(fx) = &self.fx else { return };
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        let exe = fx.exe().to_path_buf();
+        let path = self.fx_plugin_path.clone();
+        let cache = self.opts.paths.cache_dir.join("plugins.json");
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("mico-plugin-scan".into())
+            .spawn(move || {
+                let r = Fx::scan(&exe, path.as_deref(), &cache);
+                let _ = tx.send(Msg::PluginsScanned(r));
+            })
+            .expect("spawn scanner");
+    }
+
+    fn plugins_scanned(&mut self, r: Result<Catalog, String>) {
+        self.scanning = false;
+        match r {
+            Ok(cat) => {
+                tracing::info!(
+                    plugins = cat.plugins.len(),
+                    problems = cat.problems.len(),
+                    "plugin scan finished"
+                );
+                if let Some(fx) = self.fx.as_mut() {
+                    fx.set_catalog(cat);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "plugin scan failed"),
+        }
+        self.broadcast(Topic::State, Event::PluginsScanned);
+    }
+
+    fn plugin_list(&self) -> PluginList {
+        let Some(fx) = &self.fx else {
+            let mut l = PluginList::default();
+            if let Some(e) = &self.fx_error {
+                l.unavailable.insert("all".into(), e.clone());
+            }
+            return l;
+        };
+        let cat = fx.catalog();
+        PluginList {
+            plugins: cat.plugins.clone(),
+            problems: cat
+                .problems
+                .iter()
+                .map(|p| PluginProblem {
+                    path: p.path.clone(),
+                    error: p.error.clone(),
+                })
+                .collect(),
+            unavailable: cat.unavailable.clone(),
+            scanning: self.scanning,
+        }
+    }
+
+    /// Runs an effect edit and replies with the effect's new state (or Ok after a removal).
+    fn effect_request(
+        &mut self,
+        rid: u64,
+        f: impl FnOnce(&mut Fx) -> Result<String, (ErrorCode, String)>,
+    ) -> ServerEnvelope {
+        let Some(fx) = self.fx.as_mut() else {
+            return ServerEnvelope::err(
+                rid,
+                ErrorCode::Unavailable,
+                self.fx_error
+                    .clone()
+                    .unwrap_or_else(|| "effects are not available".into()),
+            );
+        };
+        match f(fx) {
+            Ok(id) => {
+                self.fx_tick();
+                let fx = self.fx.as_ref().expect("checked");
+                match fx.info().into_iter().find(|e| e.id == id) {
+                    Some(info) => ServerEnvelope::ok(rid, Response::Effect(info)),
+                    None => ServerEnvelope::ok(rid, Response::Ok),
+                }
+            }
+            Err((code, msg)) => ServerEnvelope::err(rid, code, msg),
+        }
+    }
+
+    /// Effect housekeeping: supervisor, bridge in the engine, config, broadcasts.
+    fn fx_tick(&mut self) {
+        let Some(fx) = self.fx.as_mut() else { return };
+        fx.poll();
+        let want = fx.wants_bridge();
+        if want != self.bridge_in {
+            let p = want.then(|| fx.processor());
+            if self.engine.insert(ChainId::MicPre, 0, p).is_ok() {
+                self.bridge_in = want;
+                // "hear myself" plays what the call hears while effects are on
+                let _ = self.engine.send(Command::SetMonitorTapWet(want));
+                self.state_dirty = true;
+            }
+        }
+        if fx.take_changed() {
+            let entries = entries_of(&fx.specs());
+            let effects = fx.info();
+            if entries != self.config.effects.mic {
+                self.config.effects.mic = entries;
+                if self.config_save_at.is_none() {
+                    self.config_save_at = Some(Instant::now() + Duration::from_millis(500));
+                }
+            }
+            self.broadcast(Topic::State, Event::Effects { effects });
+        }
+        if self.config_save_at.is_some_and(|t| Instant::now() >= t) {
+            self.config_save_at = None;
+            self.save_config();
+        }
+    }
+
+    /// Delay the effects add to your voice (bridge cushion), in samples.
+    fn fx_latency(&self) -> u32 {
+        match &self.fx {
+            Some(fx) if self.bridge_in => fx
+                .stats()
+                .latency
+                .load(std::sync::atomic::Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
+    fn mic_hold_changed(&mut self) {
+        let m = if self.mic_holders.is_empty() {
+            mic_open(&self.config.audio.mic_open)
+        } else {
+            MicOpen::Always
+        };
+        self.backend_request(BackendRequest::SetMicOpen(m));
+        self.state_dirty = true;
+    }
+
     // ------------------------------------------------------------ reporting
 
     fn warnings(&self) -> Vec<String> {
@@ -1034,14 +1339,6 @@ impl Controller {
                 "default" => "No microphone found.".to_string(),
                 name => format!("Microphone '{name}' is not connected."),
             });
-        }
-        if let Some(m) = &self.monitor
-            && m.is_bluetooth()
-        {
-            w.push(format!(
-                "Monitor output '{}' is Bluetooth: you will hear clips later than the call does. Wired headphones avoid this.",
-                m.description
-            ));
         }
         let failed = self.clips.values().filter(|c| c.error.is_some()).count();
         if failed > 0 {
@@ -1090,12 +1387,50 @@ impl Controller {
                 },
             ],
             consumers: self.consumers,
-            latency_ms: (self.engine.latency_frames() + self.config.audio.latency_frames) as f32
+            latency_ms: (self.engine.latency_frames()
+                + self.config.audio.latency_frames
+                + self.fx_latency()) as f32
                 * 1000.0
                 / ENGINE_RATE as f32,
             playing: self.playing.keys().cloned().collect(),
             warnings: self.warnings(),
+            mic_held: !self.mic_holders.is_empty(),
         }
+    }
+
+    /// Things worth knowing that are not problems (shown by `mico doctor` only).
+    fn notes(&self) -> Vec<String> {
+        let mut n = Vec::new();
+        if let Some(m) = &self.monitor
+            && m.is_bluetooth()
+        {
+            n.push(format!(
+                "Monitor output '{}' is Bluetooth: you hear clips later than the call does. Wired headphones avoid this.",
+                m.description
+            ));
+        }
+        n
+    }
+
+    fn fx_doctor(&self) -> serde_json::Value {
+        let Some(fx) = &self.fx else {
+            return serde_json::json!({ "available": false, "reason": self.fx_error });
+        };
+        let cat = fx.catalog();
+        serde_json::json!({
+            "available": true,
+            "host": fx.exe(),
+            "host_pid": fx.host_pid(),
+            "realtime": fx.realtime(),
+            "plugins_found": cat.plugins.len(),
+            "plugins_unsupported": cat.plugins.iter().filter(|p| p.unsupported.is_some()).count(),
+            "scan_problems": cat.problems.len(),
+            "unavailable_formats": cat.unavailable,
+            "bridge_active": self.bridge_in,
+            "bridge_latency_samples": fx.stats().latency.load(std::sync::atomic::Ordering::Relaxed),
+            "underruns": fx.stats().underruns.load(std::sync::atomic::Ordering::Relaxed),
+            "effects": fx.info(),
+        })
     }
 
     fn doctor(&self) -> serde_json::Value {
@@ -1127,6 +1462,18 @@ impl Controller {
             "config_writable": self.config_writable,
             "leaked_rt_values": self.engine.leaked(),
             "warnings": self.warnings(),
+            "notes": self.notes(),
+            "effects": self.fx_doctor(),
         })
     }
+}
+
+/// Resolves an effect reference for a request.
+fn find_effect(fx: &Fx, q: &str) -> Result<String, (ErrorCode, String)> {
+    fx.find(q).ok_or_else(|| {
+        (
+            ErrorCode::EffectNotFound,
+            format!("no effect '{q}' (see `mico fx list`)"),
+        )
+    })
 }

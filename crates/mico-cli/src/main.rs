@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 use mico_config::Paths;
 use mico_ipc::{
-    Client, ClientError, ClipInfo, ClipPatch, Event, MuteTarget, Request, Response, RetriggerName,
-    RouteName, Status, Switch, Target, Topic,
+    Client, ClientError, ClipInfo, ClipPatch, EffectInfo, EffectStatus, Event, MuteTarget,
+    ParamKind, PluginList, Request, Response, RetriggerName, RouteName, Status, Switch, Target,
+    Topic,
 };
 
 const CLIENT: &str = concat!("mico-cli/", env!("CARGO_PKG_VERSION"));
@@ -109,6 +110,22 @@ enum Cmd {
         #[arg(long)]
         meters: bool,
     },
+    /// List installed effect plugins (CLAP, LV2, LADSPA).
+    Plugins {
+        /// Only plugins whose name contains this.
+        query: Option<String>,
+        /// Look for newly installed plugins first.
+        #[arg(long)]
+        rescan: bool,
+        /// Also list plugins Mico cannot use, with the reason.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Effects on your microphone (list them when no action is given).
+    Fx {
+        #[command(subcommand)]
+        action: Option<FxCmd>,
+    },
     /// Diagnose problems.
     Doctor,
     /// Start, stop or restart the daemon.
@@ -116,6 +133,33 @@ enum Cmd {
         #[arg(value_enum)]
         action: DaemonAction,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum FxCmd {
+    /// List effects and their controls.
+    #[command(alias = "ls")]
+    List,
+    /// Add an effect at the end of the chain (plugin name or reference, see `mico plugins`).
+    Add { plugin: String },
+    /// Remove an effect (by name or id).
+    #[command(alias = "rm")]
+    Remove { effect: String },
+    /// Turn an effect on.
+    On { effect: String },
+    /// Turn an effect off (bypass).
+    Off { effect: String },
+    /// Set a control: `mico fx set input-sensitivity threshold -45`.
+    Set {
+        effect: String,
+        key: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Move an effect to a position (1 = first).
+    Move { effect: String, position: usize },
+    /// Keep the mic open and show the level at each effect until Ctrl+C.
+    Test,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -277,6 +321,104 @@ fn connect(paths: &Paths, autostart: bool) -> Res<Client> {
             Ok(Client::connect(&paths.socket(), CLIENT)?)
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+fn fmt_value(p: &mico_ipc::ParamInfo, v: f32) -> String {
+    match p.kind {
+        ParamKind::Toggle => (if v >= 0.5 { "on" } else { "off" }).into(),
+        ParamKind::Enum => p
+            .choices
+            .get((v - p.min).round().max(0.0) as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("{v:.0}")),
+        ParamKind::Int => format!("{v:.0}{}", unit(p)),
+        ParamKind::Float => format!("{v:.1}{}", unit(p)),
+    }
+}
+
+fn unit(p: &mico_ipc::ParamInfo) -> String {
+    if p.unit.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", p.unit)
+    }
+}
+
+fn print_effects(effects: &[EffectInfo]) {
+    if effects.is_empty() {
+        println!("No effects. Add one with: mico fx add <plugin>   (see: mico plugins)");
+        return;
+    }
+    for (i, e) in effects.iter().enumerate() {
+        let status = match &e.status {
+            EffectStatus::Running => String::new(),
+            EffectStatus::Starting => "  (starting)".into(),
+            EffectStatus::Restarting => "  (restarting; mic passes through unprocessed)".into(),
+            EffectStatus::Failed { reason } => format!("  (failed: {reason})"),
+            EffectStatus::Missing => "  (plugin not installed)".into(),
+        };
+        println!(
+            "{}. {} [{}]{status}   id {}",
+            i + 1,
+            e.name,
+            if e.enabled { "on" } else { "off" },
+            e.id
+        );
+        for (p, v) in e.params.iter().zip(&e.values) {
+            println!("     {} = {}   (key {})", p.name, fmt_value(p, *v), p.key);
+        }
+    }
+}
+
+fn print_plugins(l: &PluginList, query: Option<&str>, all: bool) {
+    let q = query.map(str::to_lowercase);
+    let shown: Vec<_> = l
+        .plugins
+        .iter()
+        .filter(|p| all || p.unsupported.is_none())
+        .filter(|p| q.as_ref().is_none_or(|q| p.name.to_lowercase().contains(q)))
+        .collect();
+    if shown.is_empty() {
+        println!("No plugins found.");
+    }
+    let w = shown.iter().map(|p| p.name.len()).max().unwrap_or(4);
+    for p in &shown {
+        let extra = p
+            .unsupported
+            .as_ref()
+            .map_or(String::new(), |r| format!("  (cannot use: {r})"));
+        println!(
+            "{:w$}  {:6}  {}{extra}",
+            p.name,
+            p.format.label(),
+            p.reference
+        );
+    }
+    for (f, why) in &l.unavailable {
+        println!("⚠ {f}: {why}");
+    }
+    if !l.problems.is_empty() {
+        println!(
+            "⚠ {} file(s) could not be scanned (see `mico plugins --json`)",
+            l.problems.len()
+        );
+    }
+    if l.scanning {
+        println!("… still scanning");
+    }
+}
+
+/// Parses "on"/"off"/numbers for `mico fx set`.
+fn parse_value(s: &str) -> Res<f32> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "yes" | "true" => Ok(1.0),
+        "off" | "no" | "false" => Ok(0.0),
+        v => v
+            .trim_end_matches("db")
+            .trim()
+            .parse()
+            .map_err(|_| Failure::Usage(format!("'{s}' is not a number, on or off"))),
     }
 }
 
@@ -581,6 +723,109 @@ fn run(cli: Cli) -> Res<()> {
                     Some(other) => println!("{other:?}"),
                     None => {}
                 }
+            }
+        }
+        Cmd::Plugins { query, rescan, all } => {
+            if rescan {
+                req(
+                    &mut c,
+                    Request::Subscribe {
+                        topics: vec![Topic::State],
+                    },
+                )?;
+                req(&mut c, Request::RescanPlugins)?;
+                let deadline = Instant::now() + Duration::from_secs(120);
+                while Instant::now() < deadline {
+                    if let Some(Event::PluginsScanned) =
+                        c.next_event(Some(Duration::from_secs(1)))?
+                    {
+                        break;
+                    }
+                }
+            }
+            if let Response::Plugins(l) = req(&mut c, Request::ListPlugins)? {
+                if json {
+                    print_json(&l)
+                } else {
+                    print_plugins(&l, query.as_deref(), all)
+                }
+            }
+        }
+        Cmd::Fx { action } => {
+            let action = action.unwrap_or(FxCmd::List);
+            let r = match action {
+                FxCmd::List => req(&mut c, Request::ListEffects)?,
+                FxCmd::Add { plugin } => req(&mut c, Request::AddEffect { plugin })?,
+                FxCmd::Remove { effect } => req(&mut c, Request::RemoveEffect { effect })?,
+                FxCmd::On { effect } => {
+                    req(&mut c, Request::SetEffectEnabled { effect, on: true })?
+                }
+                FxCmd::Off { effect } => {
+                    req(&mut c, Request::SetEffectEnabled { effect, on: false })?
+                }
+                FxCmd::Set { effect, key, value } => {
+                    let value = parse_value(&value)?;
+                    req(&mut c, Request::SetEffectParam { effect, key, value })?
+                }
+                FxCmd::Move { effect, position } => req(
+                    &mut c,
+                    Request::MoveEffect {
+                        effect,
+                        to: position.saturating_sub(1),
+                    },
+                )?,
+                FxCmd::Test => {
+                    req(&mut c, Request::HoldMic { on: true })?;
+                    let names: std::collections::HashMap<String, String> =
+                        match req(&mut c, Request::ListEffects)? {
+                            Response::Effects { effects } => {
+                                effects.into_iter().map(|e| (e.id, e.name)).collect()
+                            }
+                            _ => Default::default(),
+                        };
+                    req(
+                        &mut c,
+                        Request::Subscribe {
+                            topics: vec![Topic::Meters],
+                        },
+                    )?;
+                    eprintln!("Mic held open; Ctrl+C to stop.");
+                    loop {
+                        if let Some(Event::Meters(m)) = c.next_event(None)? {
+                            if json {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string(&m.effects).unwrap_or_default()
+                                );
+                                continue;
+                            }
+                            let mut line = format!("mic {:>6.1} dB", m.mic.rms);
+                            for e in &m.effects {
+                                let name = names.get(&e.id).map_or(e.id.as_str(), String::as_str);
+                                line.push_str(&format!("   {name}: in {:>6.1} dB", e.input_rms));
+                            }
+                            line.push_str(&format!("   out {:>6.1} dB", m.output.rms));
+                            println!("{line}");
+                        }
+                    }
+                }
+            };
+            match r {
+                Response::Effect(e) => {
+                    if json {
+                        print_json(&e)
+                    } else {
+                        print_effects(std::slice::from_ref(&e))
+                    }
+                }
+                Response::Effects { effects } => {
+                    if json {
+                        print_json(&effects)
+                    } else {
+                        print_effects(&effects)
+                    }
+                }
+                _ => {}
             }
         }
         Cmd::Daemon { .. } | Cmd::Doctor => unreachable!("handled above"),

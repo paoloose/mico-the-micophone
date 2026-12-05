@@ -2,7 +2,7 @@
 source: crates/mico-config/src/lib.rs
 expression: "to_toml(&Config::default())"
 ---
-config_version = 1
+config_version = 2
 
 [audio]
 backend = "auto"
@@ -32,3 +32,6 @@ max_voices = 32
 
 [hotkeys]
 backend = "auto"
+
+[effects]
+mic = []

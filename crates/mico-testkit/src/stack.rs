@@ -438,6 +438,16 @@ impl AudioStack {
 
     /// Starts a daemon binary with `config` (contents of config.toml) against this stack.
     pub fn spawn_micod(&self, bin: &Path, config: &str) -> io::Result<Micod> {
+        self.spawn_micod_with(bin, config, &[])
+    }
+
+    /// [`AudioStack::spawn_micod`] with extra environment variables.
+    pub fn spawn_micod_with(
+        &self,
+        bin: &Path,
+        config: &str,
+        env: &[(&str, &str)],
+    ) -> io::Result<Micod> {
         let cfg = self.dir.path().join("config/mico/config.toml");
         std::fs::create_dir_all(cfg.parent().expect("has parent"))?;
         std::fs::write(&cfg, config)?;
@@ -449,6 +459,7 @@ impl AudioStack {
         let log = std::fs::File::create(&log_path)?;
         let child = self
             .cmd(bin)
+            .envs(env.iter().copied())
             .stdout(log.try_clone()?)
             .stderr(log)
             .stdin(Stdio::null())

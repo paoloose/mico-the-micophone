@@ -73,6 +73,7 @@ impl Fake {
             latency_ms: 6.8,
             playing: vec![],
             warnings: vec![],
+            mic_held: false,
         }
     }
 }

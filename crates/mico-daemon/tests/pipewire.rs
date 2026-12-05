@@ -518,3 +518,164 @@ fn settings_persist_across_restarts() {
         other => panic!("{other:?}"),
     }
 }
+
+// ------------------------------------------------------------------ effects
+
+/// Builds the effects host and Mico's plugins next to `micod-pipewire` (where the daemon
+/// looks for them in a development build).
+fn build_effects() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let st = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "-q",
+                "-p",
+                "mico-fx-host",
+                "-p",
+                "mico-input-sensitivity",
+            ])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    });
+}
+
+fn wait_plugin(c: &mut Client, reference: &str) {
+    let ok = wait_until(Duration::from_secs(30), || {
+        matches!(c.request(Request::ListPlugins),
+            Ok(Response::Plugins(l)) if l.plugins.iter().any(|p| p.reference == reference))
+    });
+    assert!(ok, "plugin {reference} not found by the scan");
+}
+
+fn effect(c: &mut Client, id: &str) -> mico_ipc::EffectInfo {
+    match c.request(Request::ListEffects).unwrap() {
+        Response::Effects { effects } => effects.into_iter().find(|e| e.id == id).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn host_pid(c: &mut Client) -> Option<u32> {
+    match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report["effects"]["host_pid"].as_u64().map(|p| p as u32),
+        _ => None,
+    }
+}
+
+const QUIET_DB: f32 = -60.0;
+
+#[test]
+fn input_sensitivity_gates_the_mic_live_and_survives_a_host_crash() {
+    let Some(stack) = stack() else { return };
+    build_effects();
+    let _mic = stack
+        .fake_mic("test_mic", &sine(MIC_HZ, QUIET_DB, 48_000))
+        .unwrap();
+    let d = stack
+        .spawn_micod_with(&micod_bin(), &config(""), &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, mico_fx::hints::INPUT_SENSITIVITY);
+
+    let id = match c
+        .request(Request::AddEffect {
+            plugin: "Input Sensitivity".into(),
+        })
+        .unwrap()
+    {
+        Response::Effect(e) => e.id,
+        other => panic!("{other:?}"),
+    };
+    c.request(Request::SetEffectParam {
+        effect: id.clone(),
+        key: "threshold".into(),
+        value: -45.0,
+    })
+    .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), || effect(&mut c, &id).status
+            == mico_ipc::EffectStatus::Running),
+        "effect not running: {:?}\n{}",
+        effect(&mut c, &id),
+        d.log()
+    );
+
+    // the quiet mic is below the threshold: silence
+    let rec = stack.record("mico_mic", 3.0, false).unwrap();
+    let body = &rec[0][48_000..rec[0].len() - 4800];
+    assert!(
+        tone_db(body, MIC_HZ) < -100.0,
+        "gate closed: {} dB\n{}",
+        tone_db(body, MIC_HZ),
+        d.log()
+    );
+
+    // lower the threshold while running: the quiet mic now passes, unchanged in level
+    c.request(Request::SetEffectParam {
+        effect: id.clone(),
+        key: "Threshold".into(),
+        value: -70.0,
+    })
+    .unwrap();
+    let rec = stack.record("mico_mic", 3.0, false).unwrap();
+    let body = &rec[0][48_000..rec[0].len() - 4800];
+    let level = tone_db(body, MIC_HZ);
+    assert!((level - QUIET_DB).abs() < 0.5, "gate open: {level} dB");
+    assert_eq!(glitches(body, MIC_HZ, 0.01), 0);
+
+    // the setting was saved
+    let saved = std::fs::read_to_string(stack.dir().join("config/mico/config.toml")).unwrap();
+    assert!(saved.contains("input-sensitivity"), "{saved}");
+
+    // kill the effects host (our own grandchild, found through micod): the virtual mic keeps
+    // working and the effect comes back
+    let pid = host_pid(&mut c).expect("host running");
+    let recording = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: plain kill(2) of a process this test started (through micod).
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    assert!(
+        wait_until(Duration::from_secs(10), || host_pid(&mut c)
+            .is_some_and(|p| p != pid)
+            && effect(&mut c, &id).status == mico_ipc::EffectStatus::Running),
+        "host not restarted: {:?}\n{}",
+        effect(&mut c, &id),
+        d.log()
+    );
+    std::thread::sleep(Duration::from_millis(1000));
+    let rec = recording.finish().unwrap();
+    // throughout: the quiet tone is present (dry while the host was down, gated-open after)
+    let body = &rec[0][48_000..rec[0].len() - 4800];
+    let level = tone_db(body, MIC_HZ);
+    assert!(
+        (level - QUIET_DB).abs() < 1.0,
+        "mic kept flowing: {level} dB"
+    );
+}
+
+#[test]
+fn holding_the_mic_opens_it_until_the_client_leaves() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!stack.has_node("mico_capture"));
+    c.request(Request::HoldMic { on: true }).unwrap();
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(5)),
+        "mic not opened for the test\n{}",
+        d.log()
+    );
+    assert!(status(&mut c).mic_held);
+    drop(c);
+    assert!(
+        stack.wait_no_node("mico_capture", Duration::from_secs(5)),
+        "mic left open after the client left"
+    );
+}

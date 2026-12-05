@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub use paths::Paths;
 
 /// Current version of `config.toml`.
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 /// Current version of `library.toml`.
 pub const LIBRARY_VERSION: u32 = 1;
 
@@ -54,6 +54,7 @@ pub struct Config {
     pub mix: MixConfig,
     pub clips: ClipsConfig,
     pub hotkeys: HotkeysConfig,
+    pub effects: EffectsConfig,
 }
 
 impl Default for Config {
@@ -64,6 +65,7 @@ impl Default for Config {
             mix: MixConfig::default(),
             clips: ClipsConfig::default(),
             hotkeys: HotkeysConfig::default(),
+            effects: EffectsConfig::default(),
         }
     }
 }
@@ -171,6 +173,32 @@ impl Default for HotkeysConfig {
             mute_mic: None,
         }
     }
+}
+
+/// Effects, in processing order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EffectsConfig {
+    /// On your microphone, before it is mixed with the clips.
+    pub mic: Vec<EffectEntry>,
+}
+
+/// One inserted effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffectEntry {
+    pub id: String,
+    /// `clap:<id>`, `lv2:<uri>` or `ladspa:<unique id>`.
+    pub plugin: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Control values by key; controls not listed keep the plugin's default.
+    #[serde(default)]
+    pub params: std::collections::BTreeMap<String, f32>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 // ---------------------------------------------------------------- library.toml
@@ -282,7 +310,11 @@ type Step = fn(&mut toml::Table);
 
 /// Migrations of `config.toml`, index i upgrades version i to i + 1.
 /// Version 0 = files written before versioning (none were released; kept as the template).
-const CONFIG_STEPS: &[Step] = &[|_t| {}];
+const CONFIG_STEPS: &[Step] = &[
+    |_t| {},
+    // 1 → 2: added [effects] (defaults to none)
+    |_t| {},
+];
 const LIBRARY_STEPS: &[Step] = &[|_t| {}];
 
 fn migrate(

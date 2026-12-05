@@ -29,6 +29,33 @@ pub trait Backend: Send {
     fn shutdown(self: Box<Self>);
 }
 
+/// Directories searched for Mico's helper executables (backend variants, the effects host).
+pub fn helper_dirs() -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let mut v = Vec::new();
+    if let Some(d) = std::env::var_os("MICO_LIBEXEC") {
+        v.push(PathBuf::from(d));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        v.push(dir.to_path_buf());
+        v.push(dir.join("../libexec/mico"));
+        v.push(dir.join("../lib/mico"));
+    }
+    v.push("/usr/libexec/mico".into());
+    v.push("/usr/lib/mico".into());
+    v
+}
+
+/// Finds a helper executable by name.
+pub fn find_helper(name: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    helper_dirs().into_iter().map(|d| d.join(name)).find(|p| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
 /// Starts a backend (PipeWire or PulseAudio).
 pub type StartBackend =
     fn(BackendConfig, EngineRt, EventSink) -> Result<Box<dyn Backend>, BackendError>;

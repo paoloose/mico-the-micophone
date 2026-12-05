@@ -28,7 +28,7 @@ pub use fx::{
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
-pub const PROTO: Proto = Proto { major: 1, minor: 0 };
+pub const PROTO: Proto = Proto { major: 1, minor: 1 };
 /// Longest accepted line.
 pub const MAX_LINE: usize = 1 << 20;
 
@@ -230,6 +230,39 @@ pub enum Request {
     },
     Doctor,
     Shutdown,
+    /// Installed effect plugins (from the last scan).
+    ListPlugins,
+    /// Looks for newly installed plugins (in the background; `plugins_scanned` follows).
+    RescanPlugins,
+    ListEffects,
+    /// Adds an effect at the end of the mic chain. `plugin` is a reference
+    /// (`clap:…`, `lv2:…`, `ladspa:…`) or a unique plugin name.
+    AddEffect {
+        plugin: String,
+    },
+    /// `effect` is an effect id, a unique id prefix or a unique plugin name.
+    RemoveEffect {
+        effect: String,
+    },
+    MoveEffect {
+        effect: String,
+        to: usize,
+    },
+    SetEffectEnabled {
+        effect: String,
+        on: bool,
+    },
+    /// `key` is the control's key or name.
+    SetEffectParam {
+        effect: String,
+        key: String,
+        value: f32,
+    },
+    /// Keeps the real mic open (and lets you hear it through the effects) while this client is
+    /// connected, e.g. to tune Input Sensitivity before a call.
+    HoldMic {
+        on: bool,
+    },
 }
 
 /// Error codes.
@@ -243,6 +276,10 @@ pub enum ErrorCode {
     DeviceNotFound,
     Busy,
     Internal,
+    EffectNotFound,
+    PluginNotFound,
+    /// The feature cannot work on this system (e.g. the effects host is not installed).
+    Unavailable,
     #[serde(other)]
     Unknown,
 }
@@ -339,6 +376,9 @@ pub struct Status {
     pub latency_ms: f32,
     pub playing: Vec<String>,
     pub warnings: Vec<String>,
+    /// Some client holds the mic open ("Test mic").
+    #[serde(default)]
+    pub mic_held: bool,
 }
 
 impl Status {
@@ -359,13 +399,16 @@ pub struct MeterPair {
     pub rms: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Meters {
     pub mic: MeterPair,
     pub clips: MeterPair,
     pub output: MeterPair,
     pub monitor: MeterPair,
     pub limiter_gr_db: f32,
+    /// Per effect: level at its input and its own meters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<EffectMeters>,
 }
 
 /// Daemon → client replies.
@@ -390,6 +433,31 @@ pub enum Response {
     Doctor {
         report: serde_json::Value,
     },
+    Plugins(PluginList),
+    Effects {
+        effects: Vec<EffectInfo>,
+    },
+    Effect(EffectInfo),
+}
+
+/// Installed plugins and what went wrong while looking for them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginList {
+    pub plugins: Vec<PluginInfo>,
+    #[serde(default)]
+    pub problems: Vec<PluginProblem>,
+    /// Formats that cannot be used here, with the reason.
+    #[serde(default)]
+    pub unavailable: std::collections::BTreeMap<String, String>,
+    /// A scan is running; the list may grow.
+    #[serde(default)]
+    pub scanning: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginProblem {
+    pub path: String,
+    pub error: String,
 }
 
 /// Daemon → client notifications.
@@ -415,6 +483,12 @@ pub enum Event {
         path: String,
         error: String,
     },
+    /// The effect list or an effect's state changed.
+    Effects {
+        effects: Vec<EffectInfo>,
+    },
+    /// A plugin scan finished (ask `list_plugins` for the result).
+    PluginsScanned,
     /// Any event type this client does not know about.
     #[serde(other)]
     Unknown,

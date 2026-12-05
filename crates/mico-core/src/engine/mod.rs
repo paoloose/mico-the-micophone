@@ -111,6 +111,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         mon_limiter: LookaheadLimiter::new(2, cfg.limiter),
         mic: buf(),
         mic_dry: buf(),
+        monitor_wet: false,
         clips_mic: [buf(), buf()],
         clips_mon: [buf(), buf()],
         bus: [buf(), buf()],
@@ -228,6 +229,8 @@ pub struct EngineRt {
     mon_limiter: LookaheadLimiter,
     mic: Vec<f32>,
     mic_dry: Vec<f32>,
+    /// MicToMonitor taps the processed mic instead of the dry one.
+    monitor_wet: bool,
     clips_mic: [Vec<f32>; 2],
     clips_mon: [Vec<f32>; 2],
     bus: [Vec<f32>; 2],
@@ -437,6 +440,7 @@ impl EngineRt {
                     self.chains[chain as usize].set_bypass(slot as usize, bypass);
                     latency_dirty = true;
                 }
+                Command::SetMonitorTapWet(w) => self.monitor_wet = w,
             }
         }
         if latency_dirty {
@@ -631,9 +635,13 @@ impl EngineRt {
                 [&mut ml[..n], &mut mr[..n]],
                 n,
             );
-            let dry = &self.mic_dry[..n];
+            let tap = if self.monitor_wet {
+                &self.mic[..n]
+            } else {
+                &self.mic_dry[..n]
+            };
             self.stages[GainTarget::MicToMonitor as usize].mix_into_stereo(
-                [dry, dry],
+                [tap, tap],
                 [&mut ml[..n], &mut mr[..n]],
                 n,
             );
