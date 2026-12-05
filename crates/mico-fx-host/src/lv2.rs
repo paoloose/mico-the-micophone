@@ -5,6 +5,12 @@
 //! rate), `buf-size:boundedBlockLength`. Atom ports get empty sequences (input) or scratch
 //! space (output) and CV ports get silent buffers, so plugins with UI-communication ports work.
 //! Plugins that *require* any other feature are listed as unsupported.
+//!
+//! Controls come from input control ports and from **LV2 Parameters** (`patch:writable`
+//! properties, used by JUCE, DPF and other modern plugins): those are set by sending a
+//! `patch:Set` message on the plugin's control atom port at the start of the next block.
+//! Ports marked `notOnGUI` or designated `lv2:enabled` / `lv2:freeWheeling` are driven by the
+//! host and not shown.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -81,6 +87,10 @@ lilv_api! {
     lilv_port_get_symbol: fn(P, P) -> P;
     lilv_port_get_name: fn(P, P) -> P;
     lilv_port_get: fn(P, P, P) -> P;
+    lilv_world_find_nodes: fn(P, P, P, P) -> P;
+    lilv_world_get: fn(P, P, P, P) -> P;
+    lilv_world_load_bundle: fn(P, P) -> ();
+    lilv_new_file_uri: fn(P, *const c_char, *const c_char) -> P;
     lilv_file_uri_parse: fn(*const c_char, *mut *mut c_char) -> *mut c_char;
     lilv_free: fn(*mut c_void) -> ();
 }
@@ -112,6 +122,7 @@ pub struct LilvInstance {
 
 const LV2: &str = "http://lv2plug.in/ns/lv2core#";
 const ATOM: &str = "http://lv2plug.in/ns/ext/atom#";
+const PATCH: &str = "http://lv2plug.in/ns/ext/patch#";
 
 const SUPPORTED_FEATURES: &[&str] = &[
     "http://lv2plug.in/ns/ext/urid#map",
@@ -323,6 +334,19 @@ fn world() -> Result<&'static Mutex<World>, String> {
         unsafe {
             let world = (api.lilv_world_new)();
             (api.lilv_world_load_all)(world);
+            // Mico's extra folders hold bundles next to other things (LADSPA, VST…), so their
+            // bundles are loaded one by one instead of through LV2_PATH
+            for bundle in extra_bundles() {
+                let mut s = bundle.display().to_string();
+                s.push('/');
+                if let Ok(c) = CString::new(s) {
+                    let node = (api.lilv_new_file_uri)(world, ptr::null(), c.as_ptr());
+                    if !node.is_null() {
+                        (api.lilv_world_load_bundle)(world, node);
+                        (api.lilv_node_free)(node);
+                    }
+                }
+            }
             let plugins = (api.lilv_world_get_all_plugins)(world);
             let mut uris = HashMap::new();
             for (k, v) in [
@@ -345,6 +369,28 @@ fn world() -> Result<&'static Mutex<World>, String> {
                     "unit",
                     "http://lv2plug.in/ns/extensions/units#unit".to_string(),
                 ),
+                ("designation", format!("{LV2}designation")),
+                ("enabled", format!("{LV2}enabled")),
+                ("freewheeling", format!("{LV2}freeWheeling")),
+                ("control_designation", format!("{LV2}control")),
+                (
+                    "not_on_gui",
+                    "http://lv2plug.in/ns/ext/port-props#notOnGUI".to_string(),
+                ),
+                ("writable", format!("{PATCH}writable")),
+                ("patch_message", format!("{PATCH}Message")),
+                ("supports", format!("{ATOM}supports")),
+                (
+                    "label",
+                    "http://www.w3.org/2000/01/rdf-schema#label".to_string(),
+                ),
+                (
+                    "range",
+                    "http://www.w3.org/2000/01/rdf-schema#range".to_string(),
+                ),
+                ("minimum", format!("{LV2}minimum")),
+                ("maximum", format!("{LV2}maximum")),
+                ("default", format!("{LV2}default")),
             ] {
                 let c = CString::new(v).unwrap();
                 uris.insert(k, (api.lilv_new_uri)(world, c.as_ptr()));
@@ -359,6 +405,31 @@ fn world() -> Result<&'static Mutex<World>, String> {
     })
     .as_ref()
     .map_err(|e| e.clone())
+}
+
+/// `*.lv2` bundle directories in `MICO_PLUGIN_PATH` folders (or the folders themselves).
+fn extra_bundles() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for d in crate::scan::extra_dirs() {
+        let is_bundle = |p: &Path| {
+            p.extension().is_some_and(|e| e == "lv2") && p.join("manifest.ttl").is_file()
+        };
+        if is_bundle(&d) {
+            out.push(d);
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        let mut found: Vec<_> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_bundle(p))
+            .collect();
+        found.sort();
+        out.extend(found);
+    }
+    out
 }
 
 /// Whether LV2 can be hosted on this system (lilv installed).
@@ -393,6 +464,8 @@ enum Role {
     AudioIn,
     AudioOut,
     Param(usize),
+    /// A control the host drives itself (value given), not shown to users.
+    Hidden(f32),
     Meter(usize),
     Latency,
     AtomIn,
@@ -401,9 +474,39 @@ enum Role {
     Unconnected,
 }
 
+/// Value type of an LV2 Parameter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AtomKind {
+    Float,
+    Double,
+    Int,
+    Long,
+    Bool,
+}
+
+/// An LV2 Parameter, set with `patch:Set`.
+#[derive(Debug, Clone)]
+struct PatchParam {
+    /// Index in `info.params`.
+    index: usize,
+    uri: String,
+    kind: AtomKind,
+}
+
 struct Described {
     info: PluginInfo,
     roles: Vec<Role>,
+    patch: Vec<PatchParam>,
+    /// Index (in port order) of the atom input that takes patch messages.
+    control_port: Option<usize>,
+}
+
+/// Short key for a parameter URI: the part after the last '#', ':' or '/'.
+fn short_key(uri: &str) -> String {
+    uri.rsplit(['#', ':', '/'])
+        .next()
+        .unwrap_or(uri)
+        .to_string()
 }
 
 fn unit_label(uri: &str) -> &'static str {
@@ -453,6 +556,8 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
         let latency_port = (api.lilv_plugin_has_latency)(plugin)
             .then(|| (api.lilv_plugin_get_latency_port_index)(plugin) as usize);
         let mut roles = Vec::with_capacity(n);
+        let mut control_port: Option<usize> = None;
+        let mut control_preferred = false;
         let (mut params, mut meters) = (Vec::new(), Vec::new());
         let (mut ins, mut outs) = (0u32, 0u32);
         let mut problem = None;
@@ -488,8 +593,22 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 if !hi.is_finite() || hi <= lo {
                     hi = lo + 1.0;
                 }
+                let designation =
+                    take_str(api, (api.lilv_port_get)(plugin, port, u("designation")));
+                let designated = |k: &str| designation == node_str(api, u(k));
                 if Some(i) == latency_port && !input {
                     Role::Latency
+                } else if input && designated("enabled") {
+                    Role::Hidden(1.0)
+                } else if input && designated("freewheeling") {
+                    Role::Hidden(0.0)
+                } else if input && has("not_on_gui") {
+                    let d = if defs[i].is_finite() {
+                        defs[i] * sr
+                    } else {
+                        lo
+                    };
+                    Role::Hidden(sanitize(d, lo, hi))
                 } else if input {
                     let unit_node = (api.lilv_port_get)(plugin, port, u("unit"));
                     let unit = unit_label(&take_str(api, unit_node)).to_string();
@@ -528,7 +647,32 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                     Role::Meter(meters.len() - 1)
                 }
             } else if is("atom") {
-                if input { Role::AtomIn } else { Role::AtomOut }
+                if input {
+                    let designation = (api.lilv_port_get)(plugin, port, u("designation"));
+                    let control =
+                        node_str(api, designation) == node_str(api, u("control_designation"));
+                    if !designation.is_null() {
+                        (api.lilv_node_free)(designation);
+                    }
+                    let supports_patch = {
+                        let n = (api.lilv_port_get)(plugin, port, u("supports"));
+                        let s = node_str(api, n);
+                        if !n.is_null() {
+                            (api.lilv_node_free)(n);
+                        }
+                        s == node_str(api, u("patch_message"))
+                    };
+                    // prefer the port meant for control messages; else the first atom input
+                    if (control || supports_patch) && !control_preferred {
+                        control_port = Some(i);
+                        control_preferred = true;
+                    } else if control_port.is_none() {
+                        control_port = Some(i);
+                    }
+                    Role::AtomIn
+                } else {
+                    Role::AtomOut
+                }
             } else if is("cv") {
                 Role::Cv
             } else if has("optional") {
@@ -538,6 +682,107 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 Role::Unconnected
             };
             roles.push(role);
+        }
+        // LV2 Parameters (patch:writable)
+        let mut patch = Vec::new();
+        let world = w.world;
+        let writable = (api.lilv_world_find_nodes)(
+            world,
+            (api.lilv_plugin_get_uri)(plugin),
+            u("writable"),
+            ptr::null_mut(),
+        );
+        if !writable.is_null() {
+            let mut it = (api.lilv_nodes_begin)(writable);
+            while !(api.lilv_nodes_is_end)(writable, it) {
+                let pnode = (api.lilv_nodes_get)(writable, it);
+                it = (api.lilv_nodes_next)(writable, it);
+                let get = |k: &str| {
+                    take_str(
+                        api,
+                        (api.lilv_world_get)(world, pnode, u(k), ptr::null_mut()),
+                    )
+                };
+                let range = get("range");
+                let kind = match range.rsplit('#').next().unwrap_or("") {
+                    "Float" => AtomKind::Float,
+                    "Double" => AtomKind::Double,
+                    "Int" => AtomKind::Int,
+                    "Long" => AtomKind::Long,
+                    "Bool" => AtomKind::Bool,
+                    // strings, paths, … cannot be shown as a control
+                    _ => continue,
+                };
+                let num = |s: String, fallback: f32| match s.as_str() {
+                    "true" => 1.0,
+                    "false" => 0.0,
+                    t => t.parse::<f32>().unwrap_or(fallback),
+                };
+                let uri = node_str(api, pnode);
+                let (mut lo, mut hi) = if kind == AtomKind::Bool {
+                    (0.0, 1.0)
+                } else {
+                    (num(get("minimum"), 0.0), num(get("maximum"), 1.0))
+                };
+                if hi <= lo {
+                    (lo, hi) = (lo, lo + 1.0);
+                }
+                let label = get("label");
+                let mut key = short_key(&uri);
+                if params.iter().any(|p: &ParamInfo| p.key == key) {
+                    key = uri.clone();
+                }
+                params.push(ParamInfo {
+                    key,
+                    name: if label.is_empty() {
+                        short_key(&uri)
+                    } else {
+                        label
+                    },
+                    min: lo,
+                    max: hi,
+                    default: sanitize(num(get("default"), lo), lo, hi),
+                    unit: String::new(),
+                    kind: match kind {
+                        AtomKind::Bool => ParamKind::Toggle,
+                        AtomKind::Int | AtomKind::Long => ParamKind::Int,
+                        _ => ParamKind::Float,
+                    },
+                    choices: vec![],
+                    widget: None,
+                    log: false,
+                });
+                patch.push(PatchParam {
+                    index: params.len() - 1,
+                    uri,
+                    kind,
+                });
+            }
+            (api.lilv_nodes_free)(writable);
+            // lilv returns them in no particular order: sort by key so the control list is the
+            // same at every scan and load
+            let first = params.len() - patch.len();
+            let mut order: Vec<usize> = (first..params.len()).collect();
+            order.sort_by(|&a, &b| params[a].key.cmp(&params[b].key));
+            let sorted: Vec<ParamInfo> = order.iter().map(|&i| params[i].clone()).collect();
+            let mut new_patch = Vec::with_capacity(patch.len());
+            for (k, &old) in order.iter().enumerate() {
+                let pp = patch
+                    .iter()
+                    .find(|p| p.index == old)
+                    .expect("index exists")
+                    .clone();
+                new_patch.push(PatchParam {
+                    index: first + k,
+                    ..pp
+                });
+            }
+            params.truncate(first);
+            params.extend(sorted);
+            patch = new_patch;
+        }
+        if !patch.is_empty() && control_port.is_none() && problem.is_none() {
+            problem = Some("has parameters but no control port to set them".into());
         }
         let req = (api.lilv_plugin_get_required_features)(plugin);
         if !req.is_null() {
@@ -571,6 +816,8 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 unsupported: problem,
             },
             roles,
+            patch,
+            control_port,
         }
     }
 }
@@ -591,22 +838,128 @@ pub fn scan() -> Result<Vec<PluginInfo>, String> {
     Ok(out)
 }
 
-const ATOM_CAPACITY: usize = 8192;
+/// Bytes per atom port buffer (plugins ask for up to ~8.5 KB via `rsz:minimumSize`).
+const ATOM_CAPACITY: usize = 32 * 1024;
+
+/// URIDs used to write `patch:Set` messages.
+#[derive(Debug, Clone, Copy)]
+struct PatchUrids {
+    sequence: u32,
+    object: u32,
+    urid: u32,
+    set: u32,
+    property: u32,
+    value: u32,
+    float: u32,
+    double: u32,
+    int: u32,
+    long: u32,
+    bool_: u32,
+}
+
+impl PatchUrids {
+    fn new() -> Self {
+        let a = |s: &str| map_uri(&format!("{ATOM}{s}"));
+        let p = |s: &str| map_uri(&format!("{PATCH}{s}"));
+        Self {
+            sequence: a("Sequence"),
+            object: a("Object"),
+            urid: a("URID"),
+            set: p("Set"),
+            property: p("property"),
+            value: p("value"),
+            float: a("Float"),
+            double: a("Double"),
+            int: a("Int"),
+            long: a("Long"),
+            bool_: a("Bool"),
+        }
+    }
+}
+
+/// Writes an atom sequence of `patch:Set` events (one per `(property URID, kind, value)`)
+/// into `buf`. Allocation-free; stops early if the buffer is full.
+fn forge_patch_sets(buf: &mut [u64], u: &PatchUrids, events: &[(u32, AtomKind, f32)]) {
+    // SAFETY: viewing our own u64 buffer as bytes.
+    let b: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len() * 8) };
+    let w32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+    let mut off = 16;
+    for &(prop, kind, v) in events {
+        let (ty, body): (u32, [u8; 8]) = match kind {
+            AtomKind::Float => (u.float, pad8(&v.to_ne_bytes())),
+            AtomKind::Double => (u.double, (v as f64).to_ne_bytes()),
+            AtomKind::Int => (u.int, pad8(&(v.round() as i32).to_ne_bytes())),
+            AtomKind::Long => (u.long, (v.round() as i64).to_ne_bytes()),
+            AtomKind::Bool => (u.bool_, pad8(&((v >= 0.5) as i32).to_ne_bytes())),
+        };
+        let body_len: u32 = match kind {
+            AtomKind::Double | AtomKind::Long => 8,
+            _ => 4,
+        };
+        // object body: id+otype (8) + property prop (24) + value prop (16 + 8)
+        let obj_size = 8 + 24 + 24;
+        let total = 8 + 8 + obj_size;
+        if off + total > b.len() {
+            break;
+        }
+        b[off..off + 8].copy_from_slice(&0i64.to_ne_bytes()); // time: frame 0
+        w32(b, off + 8, obj_size as u32);
+        w32(b, off + 12, u.object);
+        w32(b, off + 16, 0); // object id
+        w32(b, off + 20, u.set); // otype
+        // patch:property = <param URID>
+        w32(b, off + 24, u.property);
+        w32(b, off + 28, 0);
+        w32(b, off + 32, 4);
+        w32(b, off + 36, u.urid);
+        w32(b, off + 40, prop);
+        w32(b, off + 44, 0);
+        // patch:value = <value>
+        w32(b, off + 48, u.value);
+        w32(b, off + 52, 0);
+        w32(b, off + 56, body_len);
+        w32(b, off + 60, ty);
+        b[off + 64..off + 72].copy_from_slice(&body);
+        off += total;
+    }
+    w32(b, 0, (off - 8) as u32);
+    w32(b, 4, u.sequence);
+    w32(b, 8, 0);
+    w32(b, 12, 0);
+}
+
+fn pad8(x: &[u8; 4]) -> [u8; 8] {
+    [x[0], x[1], x[2], x[3], 0, 0, 0, 0]
+}
+
+/// Where a parameter's value goes.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Port(usize),
+    Patch { urid: u32, kind: AtomKind },
+}
 
 pub struct Lv2Effect {
     instance: *mut LilvInstance,
     free: unsafe extern "C" fn(*mut LilvInstance),
     info: PluginInfo,
     controls: Box<[f32]>,
-    param_ports: Vec<usize>,
+    targets: Vec<Target>,
+    values: Vec<f32>,
+    /// LV2 Parameters to send with the next block; preallocated.
+    pending: Vec<(u32, AtomKind, f32)>,
     meter_ports: Vec<usize>,
     latency_port: Option<usize>,
     bufs: ChannelBuffers,
     /// One aligned buffer per atom port (u64 for 8-byte alignment).
     atoms: Vec<(usize, bool, Box<[u64]>)>,
+    /// Index into `atoms` of the port that takes patch messages.
+    control_atom: Option<usize>,
     _cv: Vec<Box<[f32]>>,
     seq_urid: u32,
     chunk_urid: u32,
+    patch_urids: PatchUrids,
 }
 
 // SAFETY: one thread at a time uses the instance (LV2 instances are not thread-bound).
@@ -639,7 +992,9 @@ impl Lv2Effect {
                 instance,
                 free: api.lilv_instance_free,
                 controls: vec![0.0; d.roles.len()].into_boxed_slice(),
-                param_ports: vec![0; d.info.params.len()],
+                targets: vec![Target::Port(0); d.info.params.len()],
+                values: d.info.params.iter().map(|p| p.default).collect(),
+                pending: Vec::with_capacity(d.info.params.len().max(1) * 4),
                 meter_ports: vec![0; d.info.meters.len()],
                 latency_port: None,
                 bufs: ChannelBuffers::new(
@@ -647,11 +1002,19 @@ impl Lv2Effect {
                     d.info.audio_outputs as usize,
                 ),
                 atoms: Vec::new(),
+                control_atom: None,
                 _cv: Vec::new(),
                 seq_urid: map_uri(&format!("{ATOM}Sequence")),
                 chunk_urid: map_uri(&format!("{ATOM}Chunk")),
+                patch_urids: PatchUrids::new(),
                 info: d.info,
             };
+            for pp in &d.patch {
+                e.targets[pp.index] = Target::Patch {
+                    urid: map_uri(&pp.uri),
+                    kind: pp.kind,
+                };
+            }
             let desc = &*(*instance).descriptor;
             let handle = (*instance).handle;
             let connect = desc.connect_port.ok_or("bad plugin")?;
@@ -667,8 +1030,12 @@ impl Lv2Effect {
                         e.bufs.outputs[ao - 1].as_mut_ptr().cast()
                     }
                     Role::Param(k) => {
-                        e.param_ports[k] = i;
+                        e.targets[k] = Target::Port(i);
                         e.controls[i] = e.info.params[k].default;
+                        e.controls.as_mut_ptr().add(i).cast()
+                    }
+                    Role::Hidden(v) => {
+                        e.controls[i] = v;
                         e.controls.as_mut_ptr().add(i).cast()
                     }
                     Role::Meter(k) => {
@@ -682,6 +1049,9 @@ impl Lv2Effect {
                     Role::AtomIn | Role::AtomOut => {
                         let mut b = vec![0u64; ATOM_CAPACITY / 8].into_boxed_slice();
                         let p = b.as_mut_ptr().cast();
+                        if d.control_port == Some(i) {
+                            e.control_atom = Some(e.atoms.len());
+                        }
                         e.atoms.push((i, *r == Role::AtomIn, b));
                         p
                     }
@@ -728,7 +1098,7 @@ impl Effect for Lv2Effect {
     }
 
     fn values(&self) -> Vec<f32> {
-        self.param_ports.iter().map(|&p| self.controls[p]).collect()
+        self.values.clone()
     }
 
     fn latency(&self) -> u32 {
@@ -737,9 +1107,20 @@ impl Effect for Lv2Effect {
     }
 
     fn set_param(&mut self, index: usize, value: f32) {
-        if let (Some(&port), Some(pi)) = (self.param_ports.get(index), self.info.params.get(index))
-        {
-            self.controls[port] = sanitize(value, pi.min, pi.max);
+        let (Some(&t), Some(pi)) = (self.targets.get(index), self.info.params.get(index)) else {
+            return;
+        };
+        let v = sanitize(value, pi.min, pi.max);
+        self.values[index] = v;
+        match t {
+            Target::Port(port) => self.controls[port] = v,
+            Target::Patch { urid, kind } => {
+                if let Some(p) = self.pending.iter_mut().find(|p| p.0 == urid) {
+                    p.2 = v;
+                } else if self.pending.len() < self.pending.capacity() {
+                    self.pending.push((urid, kind, v));
+                }
+            }
         }
     }
 
@@ -747,6 +1128,12 @@ impl Effect for Lv2Effect {
         let n = input.len().min(MAX_BLOCK);
         self.bufs.load(&input[..n]);
         self.reset_atoms();
+        if !self.pending.is_empty()
+            && let Some(k) = self.control_atom
+        {
+            forge_patch_sets(&mut self.atoms[k].2, &self.patch_urids, &self.pending);
+            self.pending.clear();
+        }
         // SAFETY: instance valid, ports connected to buffers of MAX_BLOCK samples.
         unsafe {
             let desc = &*(*self.instance).descriptor;

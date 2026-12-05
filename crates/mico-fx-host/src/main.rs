@@ -2,6 +2,8 @@
 //!
 //! - started by `micod` (with `MICO_BRIDGE` set): hosts the effect chain;
 //! - `--scan [--cache FILE]`: prints the plugin catalogue as JSON;
+//! - `--process REF PATH IN.wav OUT.wav [--set k=v]… [--block N]`: runs one plugin over a file
+//!   and prints its latency and CPU cost;
 //! - `--scan-file FORMAT PATH`: scans one CLAP/LADSPA file (used by `--scan`, one process per
 //!   file so a broken plugin cannot spoil the whole scan).
 
@@ -43,6 +45,54 @@ fn main() -> ExitCode {
             // skip library destructors of the scanned plugin
             std::process::exit(0);
         }
+        Some("--process") => {
+            let [reference, path, inp, outp] = [1, 2, 3, 4].map(|i| args.get(i).cloned());
+            let (Some(reference), Some(path), Some(inp), Some(outp)) = (reference, path, inp, outp)
+            else {
+                return usage();
+            };
+            let mut params = std::collections::BTreeMap::new();
+            let mut block = 256;
+            let mut it = args[5..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--set" => {
+                        let Some((k, v)) = it.next().and_then(|kv| kv.split_once('=')) else {
+                            return usage();
+                        };
+                        let Ok(v) = v.parse::<f32>() else {
+                            return usage();
+                        };
+                        params.insert(k.to_string(), v);
+                    }
+                    "--block" => match it.next().and_then(|b| b.parse().ok()) {
+                        Some(b) => block = b,
+                        None => return usage(),
+                    },
+                    _ => return usage(),
+                }
+            }
+            let run = || -> Result<mico_fx_host::offline::Report, String> {
+                let x = mico_fx_host::offline::read_mono(std::path::Path::new(&inp))?;
+                let (y, report) =
+                    mico_fx_host::offline::process(&reference, &path, &params, &x, block)?;
+                mico_fx_host::offline::write_mono(std::path::Path::new(&outp), &y)?;
+                Ok(report)
+            };
+            match run() {
+                Ok(r) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&r).expect("report serialises")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("mico-fx-host: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("--version") => {
             println!("mico-fx-host {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -61,7 +111,8 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!(
         "mico-fx-host runs effect plugins for the Mico daemon; it is started by micod.\n\
-         usage: mico-fx-host --scan [--cache FILE] | --scan-file clap|ladspa PATH | --version"
+         usage: mico-fx-host --scan [--cache FILE] | --scan-file clap|ladspa PATH | --version\n\
+         \x20      mico-fx-host --process REFERENCE PLUGIN_PATH IN.wav OUT.wav [--set KEY=VALUE]… [--block N]"
     );
     ExitCode::from(2)
 }

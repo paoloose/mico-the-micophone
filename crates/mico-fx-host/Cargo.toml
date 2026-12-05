@@ -21,9 +21,12 @@ libc.workspace = true
 rtrb.workspace = true
 clap-sys = { workspace = true }
 libloading = { workspace = true }
+hound.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+mico-clip.workspace = true
+mico-core.workspace = true
 
 [lints]
 workspace = true

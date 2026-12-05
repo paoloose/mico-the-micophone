@@ -2151,9 +2151,12 @@ name = "mico-fx-host"
 version = "0.1.0"
 dependencies = [
  "clap-sys",
+ "hound",
  "libc",
  "libloading",
  "mico-bridge",
+ "mico-clip",
+ "mico-core",
  "mico-ipc",
  "rtrb",
  "serde",

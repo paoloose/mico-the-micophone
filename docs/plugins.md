@@ -10,7 +10,7 @@ standard formats:
 | **LV2** | `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, `/usr/lib/x86_64-linux-gnu/lv2` |
 | **LADSPA** | `$LADSPA_PATH`, `~/.ladspa`, `/usr/lib/ladspa`, `/usr/local/lib/ladspa` |
 
-Plus any directory in `MICO_PLUGIN_PATH`. LV2 needs `liblilv` (installed on most desktops
+Plus any directory in `MICO_PLUGIN_PATH` (it may hold `.lv2` bundles next to other files). LV2 needs `liblilv` (installed on most desktops
 because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other
 formats keep working.
 
@@ -45,13 +45,50 @@ Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
 | What | Plugin | How to get it |
 |---|---|---|
 | Voice gate | Input Sensitivity | ships with Mico |
-| Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | release archive from github.com/werman/noise-suppression-for-voice, or your distro / AUR |
+| Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | see [Tested plugins](#tested-plugins) |
 | Noise suppression (deep learning, Krisp-like) | *DeepFilterNet* LADSPA | `libdeep_filter_ladspa.so` from github.com/Rikorose/DeepFilterNet releases into `~/.ladspa` |
 | Gates, compressors, EQs | LSP | `lsp-plugins-lv2` (Debian/Ubuntu), `lsp-plugins` (Fedora, Arch) |
 | EQ, compressor, de-esser | x42 | `x42-plugins` |
 | Many classic effects | SWH (LADSPA) | `swh-plugins` |
 
 Then run `mico plugins --rescan` (or press **Rescan** in the picker).
+
+## Tested plugins
+
+Loaded **as published, unmodified**, measured by `cargo test` (offline: public-domain speech
+plus white noise at 10 dB SNR; live: a fake microphone on a private PipeWire):
+
+| Plugin | Format | Loads as-is | Added delay | Noise in pauses | Speech | CPU (one core) |
+|---|---|---|---|---|---|---|
+| RNNoise *noise-suppression-for-voice* 1.22 (mono) | LV2 | ✅ | 30 ms | −40 dB (live: silent) | −0.3 dB | 0.6 % |
+| same | LADSPA | ✅ | 30 ms¹ | −40 dB | −0.3 dB | 0.6 % |
+
+¹ With *Retroactive VAD Grace* at 0. Its LADSPA default (100 ms) adds 100 ms of look-ahead
+delay; the LADSPA build also reports 130 ms of latency whatever that setting is (a quirk of the
+plugin; Mico does not need the reported value). The LV2 build reports its real latency.
+
+Plus Mico's own effects bridge: one audio block (about 5 ms at the default block size).
+
+Install RNNoise for your user (Mico finds it after **Rescan** / `mico plugins --rescan`):
+
+```sh
+curl -LO https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip
+unzip linux-rnnoise.zip
+mkdir -p ~/.lv2 && cp -r linux-rnnoise/rnnoise_mono.lv2 linux-rnnoise/rnnoise_stereo.lv2 ~/.lv2/
+mico fx add "RNNoise suppression for voice (Mono, LV2)"
+```
+
+Its controls: *VAD Threshold* (0–1, how sure it must be that you are talking; higher cuts more),
+*VAD Grace Period* (in 10 ms units: how long it stays open after you stop), *Retroactive VAD
+Grace Period* (look-ahead, adds delay) and *Mix* (1 = fully denoised).
+
+To check any plugin without the daemon:
+
+```sh
+mico-fx-host --process "<reference>" "<file or empty for LV2>" in.wav out.wav --set key=value
+```
+
+prints its latency and CPU cost and writes the processed audio (48 kHz WAV in and out).
 
 ## What Mico supports (and what not)
 
@@ -60,7 +97,9 @@ Then run `mico plugins --rescan` (or press **Rescan** in the picker).
 - Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
   draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
-  CV ports get empty buffers. Plugins that *require* other features (for example the worker
+  CV ports get empty buffers. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
+  such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
+  (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
   extension) show up as "cannot use: needs LV2 feature …".
 - Only control values are saved, not a plugin's internal state.
 - Gates and compressors from other vendors whose "Threshold" control is in dB get the same

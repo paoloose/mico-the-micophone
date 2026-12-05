@@ -99,7 +99,7 @@ pub fn prepare_lv2_path() {
             .map(PathBuf::from),
         );
     }
-    d.extend(extra_dirs());
+    // MICO_PLUGIN_PATH bundles are loaded one by one (see lv2::world)
     if let Ok(v) = std::env::join_paths(d) {
         // SAFETY: called at start-up of the host process, before any other thread exists.
         unsafe { std::env::set_var("LV2_PATH", v) };
@@ -265,6 +265,23 @@ pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
         Ok(list) => cat.plugins.extend(list),
         Err(e) => {
             cat.unavailable.insert("lv2".into(), e);
+        }
+    }
+    // plugins sharing a name (e.g. mono and stereo builds): tell them apart
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for p in &cat.plugins {
+        *count.entry(p.name.clone()).or_default() += 1;
+    }
+    for p in &mut cat.plugins {
+        if count[&p.name] > 1 {
+            let suffix = match p.audio_inputs {
+                1 => "Mono".to_string(),
+                2 => "Stereo".to_string(),
+                n => format!("{n} ch"),
+            };
+            if !p.name.to_lowercase().contains(&suffix.to_lowercase()) {
+                p.name = format!("{} ({suffix}, {})", p.name, p.format.label());
+            }
         }
     }
     // the same plugin installed twice: keep the first (user directories come first)

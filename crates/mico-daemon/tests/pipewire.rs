@@ -732,3 +732,100 @@ fn diagnostics_checks_log_file_and_log_level() {
         Ok(r) => panic!("accepted a bad filter: {r:?}"),
     }
 }
+
+/// RNNoise "noise-suppression-for-voice" v1.22 (a real community plugin, LV2 build, loaded
+/// as-is) on the live mic. Needs `sh scripts/fetch-test-plugins.sh`; skipped otherwise.
+#[test]
+fn rnnoise_lv2_denoises_the_live_mic() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-plugins/rnnoise-1.22/extracted/linux-rnnoise");
+    if !dir.join("rnnoise_mono.lv2/manifest.ttl").exists() {
+        eprintln!("RNNoise not fetched (sh scripts/fetch-test-plugins.sh); skipping");
+        return;
+    }
+    let Some(stack) = stack() else { return };
+    build_effects();
+    const RNNOISE: &str = "lv2:https://github.com/werman/noise-suppression-for-voice#mono";
+    // steady white noise at -30 dBFS rms (deterministic)
+    let mut state = 7u32;
+    let noise: Vec<f32> = (0..48_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0) * 0.0548
+        })
+        .collect();
+    let _mic = stack.fake_mic("test_mic", &noise).unwrap();
+    let dir_s = dir.display().to_string();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[("MICO_PLUGIN_PATH", &dir_s), ("MICO_PLUGIN_PATH_ONLY", "1")],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, RNNOISE);
+    let rms = |rec: &[Vec<f32>]| {
+        let x = &rec[0][48_000..rec[0].len() - 4800];
+        10.0 * (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).log10()
+    };
+    let before = rms(&stack.record("mico_mic", 3.0, false).unwrap());
+    assert!(
+        (before + 30.0).abs() < 1.5,
+        "noise reaches Mico Mic at {before:.1} dB"
+    );
+
+    let id = match c
+        .request(Request::AddEffect {
+            plugin: RNNOISE.into(),
+        })
+        .unwrap()
+    {
+        Response::Effect(e) => e.id,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || effect(&mut c, &id).status
+            == mico_ipc::EffectStatus::Running),
+        "{:?}\n{}",
+        effect(&mut c, &id),
+        d.log()
+    );
+    let e = effect(&mut c, &id);
+    assert!(e.params.iter().any(|p| p.key == "vad_threshold"), "{e:?}");
+    let after = rms(&stack.record("mico_mic", 4.0, false).unwrap());
+    assert!(
+        after < before - 20.0,
+        "RNNoise attenuates noise: {before:.1} -> {after:.1} dB\n{}",
+        d.log()
+    );
+
+    // a control set through Mico reaches the plugin (LV2 patch:Set): mix 0 = dry
+    c.request(Request::SetEffectParam {
+        effect: id.clone(),
+        key: "mix".into(),
+        value: 0.0,
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let dry = rms(&stack.record("mico_mic", 3.0, false).unwrap());
+    assert!(
+        (dry - before).abs() < 1.0,
+        "mix 0 is dry: {dry:.1} vs {before:.1} dB"
+    );
+
+    let report = match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report,
+        other => panic!("{other:?}"),
+    };
+    eprintln!(
+        "RNNoise live: noise {before:.1} dB -> {after:.1} dB; mix 0: {dry:.1} dB; effects {:#}",
+        serde_json::json!({
+            "bridge_latency_samples": report["effects"]["bridge_latency_samples"],
+            "underruns": report["effects"]["underruns"],
+            "realtime": report["effects"]["realtime"],
+        })
+    );
+    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+}
