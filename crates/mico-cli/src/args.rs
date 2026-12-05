@@ -1,0 +1,260 @@
+//! Command-line arguments of `mico` (kept separate so tests can check documented commands).
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use mico_ipc::{MuteTarget, RetriggerName, RouteName, Switch};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "mico",
+    version,
+    about = "Control Mico the Micophone: a virtual microphone with a soundboard"
+)]
+pub struct Cli {
+    /// Print machine-readable JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Do not start the daemon automatically.
+    #[arg(long, global = true)]
+    pub no_start: bool,
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Play a clip (by name, id or unique prefix).
+    Play {
+        clip: String,
+        /// Extra gain in dB for this play.
+        #[arg(long, allow_hyphen_values = true)]
+        gain: Option<f32>,
+        #[arg(long, value_enum)]
+        route: Option<RouteArg>,
+    },
+    /// Stop a clip, or every clip when none is given.
+    Stop { clip: Option<String> },
+    /// List clips in the library.
+    #[command(alias = "ls")]
+    List,
+    /// Import audio files into the library.
+    Import {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Name for the clip (only with a single file).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Remove a clip from the library.
+    #[command(alias = "rm")]
+    Remove { clip: String },
+    /// Change a clip's settings.
+    Set {
+        clip: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        gain: Option<f32>,
+        #[arg(long, value_enum)]
+        route: Option<RouteArg>,
+        #[arg(long, value_enum)]
+        retrigger: Option<RetriggerArg>,
+        /// Hotkey such as "Ctrl+Alt+1"; empty string clears it.
+        #[arg(long)]
+        hotkey: Option<String>,
+        /// Pad colour such as "#ff8800"; empty string clears it.
+        #[arg(long)]
+        color: Option<String>,
+    },
+    /// Show or set a level in dB (mic, clips, clips-to-monitor, mic-to-monitor, master, monitor).
+    Level {
+        target: Option<String>,
+        /// Level in dB, or "off".
+        #[arg(allow_hyphen_values = true)]
+        db: Option<String>,
+    },
+    /// Mute mic, clips or monitor (on, off or toggle; default toggle).
+    Mute {
+        #[arg(value_enum)]
+        target: MuteArg,
+        #[arg(value_enum, default_value = "toggle")]
+        state: SwitchArg,
+    },
+    /// Unmute mic, clips or monitor.
+    Unmute {
+        #[arg(value_enum)]
+        target: MuteArg,
+    },
+    /// List audio devices.
+    Devices,
+    /// Choose the real microphone: a device name, "default" or "none".
+    Mic { device: String },
+    /// Choose where you hear clips: a device name, "default" or "none".
+    Monitor { device: String },
+    /// Show the daemon state.
+    Status,
+    /// Print events as they happen (meters with --meters).
+    Watch {
+        #[arg(long)]
+        meters: bool,
+    },
+    /// List installed effect plugins (CLAP, LV2, LADSPA).
+    Plugins {
+        /// Only plugins whose name contains this.
+        query: Option<String>,
+        /// Look for newly installed plugins first.
+        #[arg(long)]
+        rescan: bool,
+        /// Also list plugins Mico cannot use, with the reason.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Effects on your microphone (list them when no action is given).
+    Fx {
+        #[command(subcommand)]
+        action: Option<FxCmd>,
+    },
+    /// Diagnose problems (a checklist; --report writes everything to one file for a bug report).
+    Doctor {
+        /// Write a full report (checks, settings, recent log, sound-server state) to FILE.
+        #[arg(long, value_name = "FILE", num_args = 0..=1)]
+        report: Option<Option<PathBuf>>,
+    },
+    /// Show the daemon's log.
+    Logs {
+        /// Keep printing new lines.
+        #[arg(short, long)]
+        follow: bool,
+        /// How many lines to show.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// Debugging tools.
+    Debug {
+        #[command(subcommand)]
+        action: DebugCmd,
+    },
+    /// Start, stop or restart the daemon.
+    Daemon {
+        #[arg(value_enum)]
+        action: DaemonAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DebugCmd {
+    /// Change what the daemon logs while it runs: error, warn, info, debug, trace, or a filter
+    /// such as "info,mico_fx=debug".
+    Level { filter: String },
+    /// Record what the call hears (Mico Mic) to a WAV file and measure it.
+    Record {
+        /// Seconds to record.
+        #[arg(long, default_value_t = 5.0)]
+        secs: f32,
+        /// Output file (default: mico-mic-<time>.wav).
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FxCmd {
+    /// List effects and their controls.
+    #[command(alias = "ls")]
+    List,
+    /// Add an effect at the end of the chain (plugin name or reference, see `mico plugins`).
+    Add { plugin: String },
+    /// Remove an effect (by name or id).
+    #[command(alias = "rm")]
+    Remove { effect: String },
+    /// Turn an effect on.
+    On { effect: String },
+    /// Turn an effect off (bypass).
+    Off { effect: String },
+    /// Set a control: `mico fx set input-sensitivity threshold -45`.
+    Set {
+        effect: String,
+        key: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Move an effect to a position (1 = first).
+    Move { effect: String, position: usize },
+    /// Keep the mic open and show the level at each effect until Ctrl+C.
+    Test,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum RouteArg {
+    Both,
+    Mic,
+    Monitor,
+}
+
+impl From<RouteArg> for RouteName {
+    fn from(r: RouteArg) -> Self {
+        match r {
+            RouteArg::Both => RouteName::Both,
+            RouteArg::Mic => RouteName::Mic,
+            RouteArg::Monitor => RouteName::Monitor,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum RetriggerArg {
+    Restart,
+    Overlap,
+    Toggle,
+}
+
+impl From<RetriggerArg> for RetriggerName {
+    fn from(r: RetriggerArg) -> Self {
+        match r {
+            RetriggerArg::Restart => RetriggerName::Restart,
+            RetriggerArg::Overlap => RetriggerName::Overlap,
+            RetriggerArg::Toggle => RetriggerName::Toggle,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum MuteArg {
+    Mic,
+    Clips,
+    Monitor,
+}
+
+impl From<MuteArg> for MuteTarget {
+    fn from(m: MuteArg) -> Self {
+        match m {
+            MuteArg::Mic => MuteTarget::Mic,
+            MuteArg::Clips => MuteTarget::Clips,
+            MuteArg::Monitor => MuteTarget::Monitor,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum SwitchArg {
+    On,
+    Off,
+    Toggle,
+}
+
+impl From<SwitchArg> for Switch {
+    fn from(s: SwitchArg) -> Self {
+        match s {
+            SwitchArg::On => Switch::On,
+            SwitchArg::Off => Switch::Off,
+            SwitchArg::Toggle => Switch::Toggle,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum DaemonAction {
+    Start,
+    Stop,
+    Restart,
+}

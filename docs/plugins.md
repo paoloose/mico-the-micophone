@@ -40,6 +40,29 @@ mico fx test                        # hold the mic open and print levels until C
 
 Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
 
+## Adding an external plugin
+
+1. **Get a Linux x86_64 build** in CLAP, LV2 or LADSPA (VST2/VST3 are not supported). Your
+   distribution's package is easiest; otherwise the author's release archive.
+2. **Put it in your user folder** (or install the package):
+   - CLAP: the `.clap` file in `~/.clap/`
+   - LV2: the whole `<name>.lv2/` folder in `~/.lv2/`
+   - LADSPA: the `.so` file in `~/.ladspa/`
+3. **Rescan**: `mico plugins --rescan` (or **Rescan** in the *Add effect* window). If the plugin
+   is missing, `mico plugins --all` lists it with the reason Mico cannot use it.
+4. **Try it before a call** (optional): run it over a recording without the daemon. This
+   prints its delay and CPU cost:
+   ```sh
+   mico-fx-host --process "<reference from mico plugins>" "<file, empty for LV2>" in.wav out.wav
+   ```
+   (`mico-fx-host` sits next to `micod`; input must be a 48 kHz WAV.)
+5. **Add and tune it**: `mico fx add "<name>"`, then `mico fx` to see its controls, or use the
+   window with **Test mic** on.
+
+If it misbehaves, `mico fx` and `mico doctor` show its status. A plugin that crashes three times
+within a minute is turned off, with the reason; `mico logs` has the details. Your voice keeps
+reaching the call unprocessed meanwhile.
+
 ## Plugins worth installing
 
 | What | Plugin | How to get it |

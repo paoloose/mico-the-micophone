@@ -179,24 +179,12 @@ every new terminal), so `cargo build` works without installing anything system-w
 ## Testing
 
 ```sh
-cargo test --workspace
+sh scripts/check.sh
 ```
 
-This runs:
-
-- **engine tests**: unit tests, property tests (block-size invariance, limiter ceiling) and
-  golden-audio scenarios (`MICO_BLESS=1` regenerates them);
-- **integration tests** (`crates/mico-daemon/tests/pipewire.rs`): each test boots a *private*
-  PipeWire in a temporary directory with no real devices, plays a test tone through a fake
-  microphone, runs the real daemon and analyses what Mico Mic outputs. Your real audio session
-  is never touched;
-- **effects tests**: the effects host loads test plugins in all three formats (CLAP, LV2,
-  LADSPA); the supervisor is tested against plugins that crash or hang on purpose;
-- **browser test** (`crates/mico-daemon/tests/browser.rs`): a real Chrome captures Mico Mic as
-  Meet would. It needs Node.js and `npm install` in `e2e/browser`, and is skipped otherwise.
-
-`cargo test --features mico-daemon/rt-check` additionally aborts if any audio callback
-allocates memory.
+Every test runs against a *private* PipeWire with fake devices; your audio session is never
+touched. See [docs/development.md](docs/development.md) for what is tested, the optional
+real-plugin tests, and debugging.
 
 ## How it works
 
