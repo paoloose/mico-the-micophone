@@ -69,3 +69,32 @@ fn unknown_plugins_fail_cleanly() {
     assert!(load("vst3:x", p, &BTreeMap::new()).is_err());
     assert!(load("clap:mico.test.gain", "/nonexistent.clap", &BTreeMap::new()).is_err());
 }
+
+#[test]
+fn input_sensitivity_gates_through_the_clap_host() {
+    let lib = common::input_sensitivity();
+    let params = BTreeMap::from([("0".to_string(), -45.0)]);
+    let mut e = load(
+        "clap:site.paoloose.apps.mico.input-sensitivity",
+        lib.to_str().unwrap(),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(e.info().name, "Input Sensitivity");
+    assert_eq!(e.values(), vec![-45.0, 0.0]);
+    let tone = |db: f32| -> Vec<f32> {
+        let a = 10f32.powf(db / 20.0) * std::f32::consts::SQRT_2;
+        (0..4800).map(|i| a * (i as f32 * 0.0576).sin()).collect()
+    };
+    let (quiet, _) = run(&mut *e, &tone(-60.0));
+    assert!(quiet.iter().all(|&v| v == 0.0));
+    let loud = tone(-20.0);
+    let (out, _) = run(&mut *e, &loud);
+    assert_eq!(&out[1000..], &loud[1000..]);
+    // lower the threshold below the quiet tone: it now passes
+    e.set_param(0, -70.0);
+    let (_, _) = run(&mut *e, &tone(-60.0));
+    let (out, _) = run(&mut *e, &tone(-60.0));
+    assert!(out.iter().any(|&v| v != 0.0));
+    e.stop();
+}

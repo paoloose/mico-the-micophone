@@ -2176,6 +2176,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-input-sensitivity"
+version = "0.1.0"
+dependencies = [
+ "mico-clap",
+]
+
+[[package]]
 name = "mico-ipc"
 version = "0.1.0"
 dependencies = [
