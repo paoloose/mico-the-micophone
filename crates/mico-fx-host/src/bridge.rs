@@ -138,8 +138,9 @@ pub fn run() -> Result<(), String> {
                 region.set_flags(FLAG_RUNNING | if rt { FLAG_REALTIME } else { 0 });
                 let mut chain = Chain::new();
                 let mut buf = vec![0.0f32; MAX_BLOCK];
-                // start from the newest input: anything older is stale
-                region.input().clear();
+                // start from the newest input (anything older is stale) and line the output
+                // ring up with it
+                region.host_start();
                 let mut retire = |s: Box<Slot>| {
                     let _ = retire_tx.push(s);
                 };
@@ -164,10 +165,8 @@ pub fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?
     };
     let realtime = rt_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false);
-    let mut unavailable = BTreeMap::new();
-    if let Err(e) = lv2::available() {
-        unavailable.insert("lv2".to_string(), e);
-    }
+    // LV2 availability is reported by the scan; loading lilv here would slow every start
+    let unavailable = BTreeMap::new();
     send(
         &mut writer,
         &FromHost::Ready {

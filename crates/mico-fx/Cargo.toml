@@ -1,0 +1,25 @@
+[package]
+name = "mico-fx"
+description = "Daemon side of Mico's effects: real-time bridge to the effects host and its supervisor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+mico-core.workspace = true
+mico-bridge.workspace = true
+mico-ipc.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+ulid.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

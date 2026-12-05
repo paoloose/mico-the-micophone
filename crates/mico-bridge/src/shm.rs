@@ -70,6 +70,9 @@ struct HostStatus {
     current: AtomicU32,
     /// Latency of the whole chain in samples.
     chain_latency: AtomicU32,
+    /// Output-ring position where the current host process started producing. Output below it
+    /// was never written by this host (it skipped stale input on start).
+    out_base: AtomicU64,
 }
 
 const fn align64(n: usize) -> usize {
@@ -271,6 +274,22 @@ impl Region {
             .0
             .chain_latency
             .store(samples, Ordering::Release);
+    }
+
+    /// Host side, at start: skips stale input and lines the output ring up with the input ring
+    /// (output sample `p` is always the processed input sample `p`).
+    pub fn host_start(&self) {
+        let h = self.header();
+        let w = h.in_write.0.load(Ordering::Acquire);
+        h.in_read.0.store(w, Ordering::Release);
+        let ow = h.out_write.0.load(Ordering::Relaxed);
+        let base = w.max(ow);
+        h.out_write.0.store(base, Ordering::Release);
+        h.status.0.out_base.store(base, Ordering::Release);
+    }
+
+    pub fn out_base(&self) -> u64 {
+        self.header().status.0.out_base.load(Ordering::Acquire)
     }
 
     pub fn chain_latency(&self) -> u32 {

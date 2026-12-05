@@ -2128,6 +2128,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-fx"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "libc",
+ "mico-bridge",
+ "mico-core",
+ "mico-ipc",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "ulid",
+]
+
+[[package]]
 name = "mico-fx-host"
 version = "0.1.0"
 dependencies = [
