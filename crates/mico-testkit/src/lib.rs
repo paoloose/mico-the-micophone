@@ -5,8 +5,10 @@
 //!   temporary runtime directory with hardware monitors disabled, so tests never touch the
 //!   user's real audio session or devices;
 //! - [`signal`]: test signals and analysis (tone level, glitch detection);
-//! - [`wav`]: tolerant WAV reading (recordings stopped by a signal may have stale headers).
+//! - [`wav`]: tolerant WAV reading (recordings stopped by a signal may have stale headers);
+//! - [`bins`]: the real Mico binaries and fetched third-party plugins, for end-to-end tests.
 
+pub mod bins;
 pub mod signal;
 pub mod stack;
 pub mod wav;

@@ -2181,6 +2181,7 @@ dependencies = [
  "egui_kittest",
  "mico-config",
  "mico-ipc",
+ "mico-testkit",
  "serde_json",
 ]
 

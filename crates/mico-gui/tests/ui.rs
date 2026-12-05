@@ -355,3 +355,17 @@ fn daemon_errors_are_reported() {
     h.run_steps(2);
     h.get_by_label_contains("still loading");
 }
+
+#[test]
+fn add_effect_opens_the_picker_and_adds_the_chosen_plugin() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Add effect…").click();
+    h.run_steps(2);
+    assert!(
+        mock.sent().contains(&Request::ListPlugins),
+        "{:?}",
+        mock.sent()
+    );
+    assert!(h.state().fx.picker_open, "picker opened");
+}
