@@ -75,6 +75,39 @@ If it does not load as-is, the scan says why (`mico-fx-host --scan`, or
 `mico plugins --all`). Add the missing host feature in `crates/mico-fx-host/src/` rather than
 patching the plugin.
 
+## Contributing a Mico Pick
+
+Open a pull request editing [`plugins/picks.toml`](../plugins/picks.toml). Include the exact
+reference from `mico plugins --json`, publisher, tested version, and an HTTPS package or
+upstream release page. Presets are optional and use stable keys and native numeric values
+from `mico fx --json`. Include the compatibility test result for the exact build reviewed.
+
+`cargo xtask picks check` validates the metadata without running plugins. The Astro gallery
+exports the same reviewed catalog embedded in Mico and reads it from SQLite at request time.
+Store submitted metadata and presets in the PR. Publish binaries through upstream or
+distro channels and run compatibility checks on an isolated test machine or runner.
+
+### Local builds and gallery
+
+```sh
+cargo xtask build plugins target/mico-plugins
+cargo xtask build app target/mico-build --release
+npm --prefix web ci
+npm --prefix web run build
+npm --prefix web run test:ssr
+npm --prefix web start
+```
+
+Omit `--release` for debug binaries. The `app` build puts the CLI, GUI, daemon, and host
+beside the bundled `plugins/` directory. Both build modes emit `SHA256SUMS`. The GitHub
+Actions workflow uses the same command on version tags and manual dispatch.
+
+The gallery needs Node.js 24 or newer. Deploy the Node SSR entry point, client assets, and
+locked dependencies, with a writable working directory or `MICO_DATABASE_URL` pointing
+to a SQLite file on a persistent volume. Set `HOST` and `PORT` for the host environment.
+The web repository layer uses Drizzle with libSQL. Its SQLite file defaults to
+`web/.data/picks.sqlite` when started via npm. The manifest is at `/api/manifest.json`.
+
 ## Debugging
 
 - `mico doctor`, `mico logs -f`, `mico debug level debug`; `MICO_LOG=debug` from the start.

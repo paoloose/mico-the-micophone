@@ -1,0 +1,99 @@
+---
+import { catalog } from '../lib/catalog';
+import logo from '../../../crates/mico-gui/assets/mico-logo.png';
+import '../styles/gallery.css';
+
+const formats = ['CLAP', 'LV2', 'LADSPA'];
+const query = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 120);
+const filter = (Astro.url.searchParams.get('format') ?? '').toUpperCase();
+const format = formats.includes(filter) ? filter : '';
+const { picks } = await catalog(query, format.toLowerCase());
+const repo = 'https://github.com/paoloose/mico-the-micophone';
+if (import.meta.env.PROD) {
+  Astro.response.headers.set('Content-Security-Policy',
+    "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+}
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Browse voice effects tested with Mico, the Linux virtual microphone." />
+    <title>Mico Picks — Voice effects for Mico</title>
+  </head>
+  <body>
+    <main class="shell">
+      <nav aria-label="Main">
+        <a class="wordmark" href="/">Mico <span>the Micophone</span></a>
+        <div>
+          <a href="#effects">Effects</a>
+          <a href={`${repo}/blob/main/docs/plugins.md`}>Docs</a>
+          <a href={repo}>GitHub ↗</a>
+        </div>
+      </nav>
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">A better mic.<br />A little more <em>you.</em></h1>
+          <p>Get a cleaner signal, even out your levels, and make your mic sound the way you want. Every effect here has been tested with Mico.</p>
+          <a class="primary" href="#effects">Browse effects <span aria-hidden="true">↓</span></a>
+        </div>
+        <div class="art">
+          <div class="halo"></div>
+          <img src={logo.src} alt="" width={logo.width} height={logo.height} />
+        </div>
+      </section>
+      <section id="effects" class="browser" aria-labelledby="effects-title">
+        <div class="section-head">
+          <h2 id="effects-title">Mico Picks</h2>
+          <p>Install from the publisher, then rescan in Mico.</p>
+        </div>
+        <form action="/#effects" method="get" role="search">
+          <label class="search">
+            <span class="sr-only">Search effects</span>
+            <input type="search" name="q" placeholder="Search effects or publishers" value={query} maxlength="120" />
+          </label>
+          <label class="format">
+            <span class="sr-only">Plugin format</span>
+            <select name="format">
+              <option value="">All formats</option>
+              {formats.map((item) => <option value={item} selected={format === item}>{item}</option>)}
+            </select>
+          </label>
+          <button type="submit">Search</button>
+          {(query || format) && <a class="reset" href="/#effects">Clear</a>}
+        </form>
+        <div class="cards">
+          {picks.map((pick) => (
+            <article>
+              <div class="card-head">
+                <span>{pick.publisher}</span>
+                <span class="type">{pick.reference.split(':', 1)[0].toUpperCase()}</span>
+              </div>
+              <h3>{pick.name}</h3>
+              <p>{pick.description}</p>
+              <p class="tested">Tested with {pick.tested_version}</p>
+              {pick.presets.length > 0 && (
+                <p class="presets">Presets · {pick.presets.map((preset) => preset.name).join(', ')}</p>
+              )}
+              <div class="sources">
+                {pick.bundled && <span>Included with Mico</span>}
+                {pick.sources.map((source) => (
+                  <a href={source.url} rel="noreferrer">{source.label} <span aria-hidden="true">↗</span></a>
+                ))}
+              </div>
+            </article>
+          ))}
+          {!picks.length && <p class="empty">No effects match your search.</p>}
+        </div>
+      </section>
+      <footer>
+        <code>mico plugins --catalog</code>
+        <div>
+          <a href={`${repo}/blob/main/docs/development.md#contributing-a-mico-pick`}>Contribute</a>
+          <a href="/api/manifest.json">Catalog JSON</a>
+        </div>
+      </footer>
+    </main>
+  </body>
+</html>
