@@ -31,6 +31,7 @@ fn finds_clap_and_ladspa_plugins_and_reports_junk() {
         "clap:mico.test.gain",
         "clap:mico.test.delay",
         "clap:mico.test.crash",
+        "clap:mico.test.big",
         "ladspa:4242",
     ] {
         assert!(refs.contains(&r), "{r} missing from {refs:?}");
@@ -42,4 +43,25 @@ fn finds_clap_and_ladspa_plugins_and_reports_junk() {
     // second scan comes from the cache and gives the same answer
     let again = scan(dir.path(), &cache);
     assert_eq!(again.plugins, cat.plugins);
+}
+
+/// A plugin file whose scan output is larger than a pipe buffer (big real bundles: LSP prints
+/// 10 MB for its 198 plugins) is read completely instead of being reported as hung.
+#[test]
+fn a_bundle_with_huge_scan_output_is_scanned() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(common::testplugins(), dir.path().join("mico-tests.clap")).unwrap();
+    let started = std::time::Instant::now();
+    let cat = scan(dir.path(), &dir.path().join("cache.json"));
+    assert!(cat.problems.is_empty(), "{:?}", cat.problems);
+    let big = cat
+        .plugins
+        .iter()
+        .find(|p| p.reference == "clap:mico.test.big")
+        .expect("big plugin listed");
+    assert_eq!(big.params.len(), 2000);
+    let json = serde_json::to_string(big).unwrap();
+    // a Linux pipe holds 64 KiB
+    assert!(json.len() > 128 * 1024, "output is {} bytes", json.len());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }

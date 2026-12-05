@@ -2,7 +2,9 @@
 //!
 //! - CLAP `mico.test.gain` (param 0 = gain in dB), `mico.test.delay` (reports 64 samples of
 //!   latency and delays by that much), `mico.test.crash` (aborts on its 10th block),
-//!   `mico.test.hang` (stops returning from `process` on its 10th block);
+//!   `mico.test.hang` (stops returning from `process` on its 10th block), `mico.test.big`
+//!   (2000 controls, so its scan output is far larger than a pipe buffer, like big real
+//!   bundles such as LSP's);
 //! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
 //! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port), whose
 //!   bundle is in `lv2/` next to this crate (the test copies the library into it).
@@ -136,7 +138,48 @@ impl Plugin for Hang {
     }
 }
 
-export_clap!(Gain, Delay, Crash, Hang);
+/// Controls of [`Big`].
+static BIG_PARAMS: [Param; 2000] = {
+    let mut p = [Param {
+        id: 0,
+        name: "Band gain with a long descriptive name",
+        min: -24.0,
+        max: 24.0,
+        default: 0.0,
+        stepped: false,
+        unit: "dB",
+    }; 2000];
+    let mut i = 0;
+    while i < p.len() {
+        p[i].id = i as u32;
+        i += 1;
+    }
+    p
+};
+
+/// A pass-through with very many controls.
+pub struct Big;
+
+impl Plugin for Big {
+    const INFO: Info = Info {
+        id: c"mico.test.big",
+        name: c"Test big",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &BIG_PARAMS;
+    fn new(_sr: f32, _max: u32) -> Self {
+        Big
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        o[0].copy_from_slice(i[0]);
+    }
+}
+
+export_clap!(Gain, Delay, Crash, Hang, Big);
 
 // ------------------------------------------------------------------------- LADSPA
 

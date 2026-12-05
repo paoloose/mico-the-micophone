@@ -199,6 +199,16 @@ fn scan_in_child(exe: &Path, format: PluginFormat, path: &Path) -> Result<Vec<Pl
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("could not start scanner: {e}"))?;
+    // Read the output while the scanner runs: a big plugin bundle (LSP: 198 plugins, 10 MB
+    // of JSON) fills the pipe, and a scanner blocked on a full pipe never exits.
+    let reader = child.stdout.take().map(|mut so| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut out = String::new();
+            let _ = so.read_to_string(&mut out);
+            out
+        })
+    });
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -213,11 +223,7 @@ fn scan_in_child(exe: &Path, format: PluginFormat, path: &Path) -> Result<Vec<Pl
             Err(e) => return Err(e.to_string()),
         }
     };
-    let mut out = String::new();
-    if let Some(mut so) = child.stdout.take() {
-        use std::io::Read;
-        let _ = so.read_to_string(&mut out);
-    }
+    let out = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     if !status.success() {
         return Err(match status.code() {
             Some(c) => format!("scanner exited with code {c}"),
