@@ -40,7 +40,8 @@ Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone 
 light in the top-right corner shows *READY* (nobody is using it yet) or *ON AIR* (a call or
 recording is using Mico Mic right now).
 
-- **Microphone**: mute your real mic, choose which one to use, set its volume.
+- **Microphone**: mute your real mic, choose which one to use, set its volume, and add
+  **effects** (see below).
 - **Soundboard**: click a pad to play it. Right-click a pad to rename it, change its volume,
   set where it plays (call, headphones or both), or remove it. Add clips with **Add clips…** or
   by dragging WAV / MP3 / OGG / FLAC files onto the window.
@@ -52,6 +53,19 @@ recording is using Mico Mic right now).
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
 If a call is using Mico Mic when you close the window, Mico asks first and lets you
 *keep it running* in the background instead. From a terminal: `mico daemon stop`.
+
+### Effects
+
+**Add effect…** in the Microphone card puts an effect on your voice before it reaches the
+call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
+level bar so your voice is green and the background noise stays yellow (silenced). Press
+**Test mic** to tune it before a call.
+
+Any installed **CLAP, LV2 or LADSPA** effect works too: noise suppression (RNNoise,
+DeepFilterNet), gates, compressors, equalisers. Plugins run in a separate process, so a
+crashing plugin never takes Mico Mic down: your voice keeps flowing unprocessed while the
+effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to install and how it
+works.
 
 ### The command line (`mico`)
 
@@ -68,6 +82,9 @@ mico mic <device-name>               # choose the real mic ("default" or "none" 
 mico monitor <device-name>           # where you hear clips
 mico set airhorn --gain -3 --route mic --retrigger toggle
 mico status                          # what's going on
+mico plugins                         # installed effect plugins
+mico fx add "Input Sensitivity"      # add an effect (mico fx: list them with their controls)
+mico fx set input-sensitivity threshold -45
 mico doctor                          # diagnose problems
 mico daemon start|stop|restart
 ```
@@ -110,7 +127,7 @@ mico mute mic
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
 | Packages (.deb, .rpm, AppImage, AUR) | ⏳ planned |
-| Effects (noise removal, voice changer…) | ⏳ later; the engine is ready for them |
+| Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
 ## Building
 
@@ -130,8 +147,10 @@ sudo pacman -S pipewire clang pkgconf
 cargo build --release
 ```
 
-Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod` and `micod-pipewire`. Keep
-them in the same directory: `micod` looks for `micod-pipewire` next to itself.
+Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod`, `micod-pipewire`,
+`mico-fx-host` and the Input Sensitivity plugin (`libmico_input_sensitivity.so`). Keep them in
+the same directory: `micod` looks for its helpers next to itself. LV2 support uses `liblilv`
+at run time if it is installed (no build dependency).
 
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
 into `target/devroot` and sets up the environment, so `cargo build` works without installing
@@ -151,6 +170,8 @@ This runs:
   PipeWire in a temporary directory with no real devices, plays a test tone through a fake
   microphone, runs the real daemon and analyses what Mico Mic outputs. Your real audio session
   is never touched;
+- **effects tests**: the effects host loads test plugins in all three formats (CLAP, LV2,
+  LADSPA); the supervisor is tested against plugins that crash or hang on purpose;
 - **browser test** (`crates/mico-daemon/tests/browser.rs`): a real Chrome captures Mico Mic as
   Meet would. It needs Node.js and `npm install` in `e2e/browser`, and is skipped otherwise.
 
@@ -173,6 +194,8 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-ipc` | the socket protocol (JSON lines) |
 | `mico-config` | settings and clip library files |
 | `mico-cli`, `mico-gui` | `mico` and `mico-gui` |
+| `mico-bridge`, `mico-fx`, `mico-fx-host` | effects: shared-memory protocol, daemon side, plugin host process |
+| `mico-clap`, `plugins/input-sensitivity` | a tiny CLAP framework and Mico's own plugin |
 | `mico-testkit` | private sound servers and signal analysis for tests |
 
 Files:
@@ -180,7 +203,7 @@ Files:
 - settings: `~/.config/mico/config.toml`
 - clip library: `~/.local/share/mico/library.toml`, with the clips in
   `~/.local/share/mico/clips/`
-- decoded-audio cache: `~/.cache/mico/` (safe to delete)
+- decoded-audio and plugin-scan cache: `~/.cache/mico/` (safe to delete)
 
 ## License
 

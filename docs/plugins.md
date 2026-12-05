@@ -1,0 +1,111 @@
+# Effects and plugins
+
+Mico can run audio effects on your microphone before it reaches the call: a noise gate, noise
+suppression, an equaliser, a compressor… Effects are ordinary Linux audio plugins in the three
+standard formats:
+
+| Format | Where Mico looks |
+|---|---|
+| **CLAP** | `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap` |
+| **LV2** | `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, `/usr/lib/x86_64-linux-gnu/lv2` |
+| **LADSPA** | `$LADSPA_PATH`, `~/.ladspa`, `/usr/lib/ladspa`, `/usr/local/lib/ladspa` |
+
+Plus any directory in `MICO_PLUGIN_PATH`. LV2 needs `liblilv` (installed on most desktops
+because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other
+formats keep working.
+
+Mico ships one plugin of its own, **Input Sensitivity** (a Discord-style voice gate).
+
+## Using effects
+
+In the window: **Add effect…** in the Microphone card. Each effect can be turned on or off,
+removed, and tuned with the controls the plugin offers. Turn on **Test mic** to see your level
+and tune the effects before a call (the mic stays open while it is on; nobody hears you unless
+an app is using Mico Mic). While effects are on, *Hear myself* plays your processed voice.
+
+From a terminal:
+
+```sh
+mico plugins                        # what is installed (--all also lists unusable ones)
+mico plugins --rescan               # after installing new plugins
+mico fx add "Input Sensitivity"     # by name or reference (clap:…, lv2:…, ladspa:…)
+mico fx                             # the chain, with every control and its key
+mico fx set input-sensitivity threshold -45
+mico fx set input-sensitivity automatic on
+mico fx off input-sensitivity       # bypass; `on` to resume
+mico fx move "Gate Mono" 1          # reorder (1 = first)
+mico fx remove input-sensitivity
+mico fx test                        # hold the mic open and print levels until Ctrl+C
+```
+
+Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
+
+## Plugins worth installing
+
+| What | Plugin | How to get it |
+|---|---|---|
+| Voice gate | Input Sensitivity | ships with Mico |
+| Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | release archive from github.com/werman/noise-suppression-for-voice, or your distro / AUR |
+| Noise suppression (deep learning, Krisp-like) | *DeepFilterNet* LADSPA | `libdeep_filter_ladspa.so` from github.com/Rikorose/DeepFilterNet releases into `~/.ladspa` |
+| Gates, compressors, EQs | LSP | `lsp-plugins-lv2` (Debian/Ubuntu), `lsp-plugins` (Fedora, Arch) |
+| EQ, compressor, de-esser | x42 | `x42-plugins` |
+| Many classic effects | SWH (LADSPA) | `swh-plugins` |
+
+Then run `mico plugins --rescan` (or press **Rescan** in the picker).
+
+## What Mico supports (and what not)
+
+- Audio effects with 1–8 input and output channels. Your mono mic is copied into every input
+  channel and the first output channel is used.
+- Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
+  draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
+- LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
+  CV ports get empty buffers. Plugins that *require* other features (for example the worker
+  extension) show up as "cannot use: needs LV2 feature …".
+- Only control values are saved, not a plugin's internal state.
+- Gates and compressors from other vendors whose "Threshold" control is in dB get the same
+  level bar as Input Sensitivity.
+
+## How it works
+
+Plugins never run inside the daemon. `micod` starts a separate process, **`mico-fx-host`**,
+that loads the plugins and runs the chain on its own (best-effort real-time) thread:
+
+```
+micod (audio callback)                          mico-fx-host
+  mic ─► BridgeProcessor ── shared memory ──►  [effect] → [effect] → … ─┐
+           ▲  (never waits)                                             │
+           └──────────────── shared memory ◄────────────────────────────┘
+```
+
+- The daemon's audio callback never waits for the host: it pushes each block and plays the
+  processed audio one block later (about 5 ms at the default block size). If the host is
+  late, it plays that block unprocessed (de-clicked) and gives the host more room.
+- If a plugin crashes or hangs, only the host process dies. Your mic keeps flowing to the call
+  unprocessed, the host is restarted with the same effects, and an effect that crashes three
+  times within a minute is turned off and reported.
+- Plugin discovery runs each CLAP and LADSPA library in its own short-lived process (a broken
+  plugin cannot spoil the scan) and is cached in `~/.cache/mico/plugins.json`.
+
+## Writing a plugin
+
+Any CLAP, LV2 or LADSPA effect works; use whatever language and framework you like. In Rust,
+`crates/mico-clap` is a small framework (Input Sensitivity in `plugins/input-sensitivity` is a
+complete example in ~200 lines of plugin code). Name a gate's threshold control "Threshold"
+(in dB) to get the level bar.
+
+## Bridge protocol v1 (for future plugin types)
+
+The daemon ↔ host protocol is format-independent, so a future plugin type (for example a
+standalone executable running a Python ML model) only has to speak it. `crates/mico-bridge`
+is the reference:
+
+- the daemon starts the process with `MICO_BRIDGE=1` and three inherited file descriptors:
+  **3** a stream socket with newline-delimited JSON messages (`hello`, `add`, `remove`, `move`,
+  `enable`, `set`, `shutdown` → `ready`, `loading`, `added`, `failed`, `removed`, `latency`),
+  **4** a shared-memory region and **5** an eventfd the daemon writes once per block;
+- the shared memory holds a versioned header, two single-producer/single-consumer rings of
+  32-bit float samples (daemon → host and host → daemon) with 64-bit monotonic positions, a
+  heartbeat counter, and per-effect telemetry slots (input level, meters);
+- output sample *p* must be the processed input sample *p* (on start the host calls the
+  equivalent of `Region::host_start`), which is what keeps the delay exact.
