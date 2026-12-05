@@ -84,6 +84,7 @@ pub struct Fx {
     backoff: Duration,
     realtime: Option<bool>,
     changed: bool,
+    log_file: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Fx {
@@ -116,7 +117,13 @@ impl Fx {
             backoff: Duration::from_millis(250),
             realtime: None,
             changed: true,
+            log_file: None,
         })
+    }
+
+    /// Sends the host's (and its plugins') stderr to this file instead of the daemon's stderr.
+    pub fn set_log_file(&mut self, p: PathBuf) {
+        self.log_file = Some(p);
     }
 
     pub fn exe(&self) -> &Path {
@@ -479,8 +486,18 @@ impl Fx {
         let mut cmd = Command::new(&self.exe);
         cmd.env(ENV_BRIDGE, API_VERSION.to_string())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
+            .stdout(Stdio::null());
+        let log = self.log_file.as_ref().and_then(|p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(p)
+                .ok()
+        });
+        match log {
+            Some(f) => cmd.stderr(Stdio::from(f)),
+            None => cmd.stderr(Stdio::inherit()),
+        };
         if let Some(p) = &self.plugin_path {
             cmd.env("MICO_PLUGIN_PATH", p);
         }

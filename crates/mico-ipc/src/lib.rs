@@ -263,6 +263,10 @@ pub enum Request {
     HoldMic {
         on: bool,
     },
+    /// Changes what the daemon logs, e.g. `debug` or `info,mico_fx=trace`.
+    SetLogLevel {
+        filter: String,
+    },
 }
 
 /// Error codes.

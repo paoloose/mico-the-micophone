@@ -99,6 +99,7 @@ pub struct Controller {
     warnings_extra: Vec<String>,
     state_dirty: bool,
     running: bool,
+    started: Instant,
     /// Effects supervisor (None when the effects host is not installed: `fx_error` says why).
     fx: Option<Fx>,
     fx_error: Option<String>,
@@ -150,6 +151,9 @@ fn setup_fx(
         .flatten();
     match Fx::new(exe, plugin_path.clone()) {
         Ok(mut fx) => {
+            if let Some(log) = crate::log_path() {
+                fx.set_log_file(log.to_path_buf());
+            }
             fx.load(specs);
             (Some(fx), None, plugin_path)
         }
@@ -368,6 +372,7 @@ impl Controller {
             warnings_extra: warnings,
             state_dirty: true,
             running: true,
+            started: Instant::now(),
             fx,
             fx_error,
             fx_plugin_path,
@@ -1084,6 +1089,10 @@ impl Controller {
                     Ok(id)
                 }))
             }
+            Request::SetLogLevel { filter } => match crate::set_log_level(&filter) {
+                Ok(()) => ok(Response::Ok),
+                Err(e) => Some(ServerEnvelope::err(rid, ErrorCode::BadRequest, e)),
+            },
             Request::HoldMic { on } => {
                 let changed = if on {
                     self.mic_holders.insert(client)
@@ -1416,6 +1425,148 @@ impl Controller {
         n
     }
 
+    /// A checklist for `mico doctor` and the window: `{level: ok|warn|fail, what, detail}`.
+    fn checks(&self) -> Vec<serde_json::Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut v = Vec::new();
+        let mut add = |level: &str, what: &str, detail: String| {
+            v.push(serde_json::json!({ "level": level, "what": what, "detail": detail }));
+        };
+        let running = self.backend.as_ref().is_some_and(|b| !b.is_finished());
+        if running {
+            add("ok", "Sound server", format!("connected ({})", self.server));
+            add(
+                "ok",
+                "Virtual microphone",
+                format!(
+                    "'{}' exists; {} app(s) using it",
+                    self.config.audio.virtual_mic_name, self.consumers
+                ),
+            );
+        } else {
+            add(
+                "fail",
+                "Sound server",
+                "not connected; Mico keeps retrying. Is PipeWire running? (systemctl --user status pipewire)".into(),
+            );
+        }
+        match (&self.mic, self.config.audio.mic.as_str()) {
+            (_, "none") => add("ok", "Microphone", "none chosen (clips only)".into()),
+            (Some(m), _) => add("ok", "Microphone", m.description.clone()),
+            (None, "default") => add("warn", "Microphone", "no microphone found".into()),
+            (None, name) => add("warn", "Microphone", format!("'{name}' is not connected")),
+        }
+        match &self.monitor {
+            Some(m) if m.is_bluetooth() => add(
+                "warn",
+                "Headphones",
+                format!(
+                    "{} is Bluetooth: you hear clips ~200 ms late",
+                    m.description
+                ),
+            ),
+            Some(m) => add("ok", "Headphones", m.description.clone()),
+            None if self.config.audio.monitor == "none" => {
+                add("ok", "Headphones", "off (you do not hear clips)".into())
+            }
+            None => add("warn", "Headphones", "output device not found".into()),
+        }
+        if !self.config_writable {
+            add(
+                "fail",
+                "Settings",
+                format!(
+                    "{} could not be read; changes are not saved",
+                    self.opts.paths.config_file.display()
+                ),
+            );
+        }
+        let failed = self.clips.values().filter(|c| c.error.is_some()).count();
+        if failed > 0 {
+            add(
+                "warn",
+                "Clips",
+                format!("{failed} clip(s) could not be loaded"),
+            );
+        } else {
+            add("ok", "Clips", format!("{} loaded", self.clips.len()));
+        }
+        if self.engine.leaked() > 0 {
+            add(
+                "warn",
+                "Audio engine",
+                format!(
+                    "{} value(s) leaked by the real-time thread",
+                    self.engine.leaked()
+                ),
+            );
+        }
+        match &self.fx {
+            None => add(
+                "warn",
+                "Effects",
+                self.fx_error
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+            ),
+            Some(fx) => {
+                let cat = fx.catalog();
+                let usable = cat
+                    .plugins
+                    .iter()
+                    .filter(|p| p.unsupported.is_none())
+                    .count();
+                add(
+                    "ok",
+                    "Plugins",
+                    if self.scanning {
+                        "scanning…".to_string()
+                    } else {
+                        format!("{usable} usable ({} found)", cat.plugins.len())
+                    },
+                );
+                for (f, why) in &cat.unavailable {
+                    add("warn", "Plugins", format!("{}: {why}", f.to_uppercase()));
+                }
+                for e in fx.info() {
+                    match &e.status {
+                        mico_ipc::EffectStatus::Failed { reason } => {
+                            add("warn", "Effect", format!("{}: {reason}", e.name))
+                        }
+                        mico_ipc::EffectStatus::Missing => add(
+                            "warn",
+                            "Effect",
+                            format!("{}: plugin not installed", e.name),
+                        ),
+                        _ => {}
+                    }
+                }
+                if fx.host_pid().is_some() {
+                    match fx.realtime() {
+                        Some(false) => add(
+                            "warn",
+                            "Effects priority",
+                            "no real-time priority: effects may crackle when the computer is busy (allow rtprio for your user, e.g. via the 'pipewire' or 'audio' group)".into(),
+                        ),
+                        Some(true) => add("ok", "Effects priority", "real-time".into()),
+                        None => {}
+                    }
+                    let under = fx.stats().underruns.load(Relaxed);
+                    let lat = fx.stats().latency.load(Relaxed);
+                    add(
+                        if under > 0 { "warn" } else { "ok" },
+                        "Effects timing",
+                        format!(
+                            "{:.1} ms added; {under} late block(s) since start",
+                            lat as f32 * 1000.0 / ENGINE_RATE as f32
+                        ),
+                    );
+                }
+            }
+        }
+        v
+    }
+
     fn fx_doctor(&self) -> serde_json::Value {
         let Some(fx) = &self.fx else {
             return serde_json::json!({ "available": false, "reason": self.fx_error });
@@ -1468,6 +1619,9 @@ impl Controller {
             "warnings": self.warnings(),
             "notes": self.notes(),
             "effects": self.fx_doctor(),
+            "checks": self.checks(),
+            "log_file": crate::log_path(),
+            "uptime_secs": self.started.elapsed().as_secs(),
         })
     }
 }

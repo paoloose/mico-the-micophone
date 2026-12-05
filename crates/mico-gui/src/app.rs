@@ -54,6 +54,7 @@ pub struct MicoApp {
     pub confirm_remove: Option<String>,
     /// Effects on the microphone.
     pub fx: crate::effects::EffectsState,
+    pub diag: crate::diagnostics::DiagnosticsState,
     /// "Mico Mic is in use" dialog shown when the window is closed during a call.
     pub quit_prompt: bool,
     allow_close: bool,
@@ -190,6 +191,7 @@ impl MicoApp {
             editor: None,
             confirm_remove: None,
             fx: Default::default(),
+            diag: Default::default(),
             quit_prompt: false,
             allow_close: false,
             picker: None,
@@ -270,6 +272,7 @@ impl MicoApp {
                         self.clips.push(info);
                     }
                 }
+                Incoming::Reply(Response::Doctor { report }) => self.diag.report = Some(report),
                 Incoming::Reply(_) => {}
                 Incoming::Error(e) => self.toast(e),
             }
@@ -695,6 +698,7 @@ impl MicoApp {
                         .color(theme::DIM),
                     );
                 }
+                self.diagnostics(ui);
             });
     }
 

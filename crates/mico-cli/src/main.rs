@@ -126,12 +126,45 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<FxCmd>,
     },
-    /// Diagnose problems.
-    Doctor,
+    /// Diagnose problems (a checklist; --report writes everything to one file for a bug report).
+    Doctor {
+        /// Write a full report (checks, settings, recent log, sound-server state) to FILE.
+        #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
+        report: Option<PathBuf>,
+    },
+    /// Show the daemon's log.
+    Logs {
+        /// Keep printing new lines.
+        #[arg(short, long)]
+        follow: bool,
+        /// How many lines to show.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// Debugging tools.
+    Debug {
+        #[command(subcommand)]
+        action: DebugCmd,
+    },
     /// Start, stop or restart the daemon.
     Daemon {
         #[arg(value_enum)]
         action: DaemonAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DebugCmd {
+    /// Change what the daemon logs while it runs: error, warn, info, debug, trace, or a filter
+    /// such as "info,mico_fx=debug".
+    Level { filter: String },
+    /// Record what the call hears (Mico Mic) to a WAV file and measure it.
+    Record {
+        /// Seconds to record.
+        #[arg(long, default_value_t = 5.0)]
+        secs: f32,
+        /// Output file (default: mico-mic-<time>.wav).
+        file: Option<PathBuf>,
     },
 }
 
@@ -504,7 +537,11 @@ fn run(cli: Cli) -> Res<()> {
     let json = cli.json;
     match cli.cmd {
         Cmd::Daemon { action } => return daemon(&paths, action),
-        Cmd::Doctor => return doctor(&paths, json),
+        Cmd::Doctor { report } => return doctor(&paths, json, report),
+        Cmd::Logs { follow, lines } => return logs(&paths, follow, lines),
+        Cmd::Debug {
+            action: DebugCmd::Record { secs, file },
+        } => return record(secs, file, json),
         _ => {}
     }
     let mut c = connect(&paths, autostart)?;
@@ -828,7 +865,18 @@ fn run(cli: Cli) -> Res<()> {
                 _ => {}
             }
         }
-        Cmd::Daemon { .. } | Cmd::Doctor => unreachable!("handled above"),
+        Cmd::Debug {
+            action: DebugCmd::Level { filter },
+        } => {
+            req(&mut c, Request::SetLogLevel { filter })?;
+            println!("Log level changed. See it with: mico logs -f");
+        }
+        Cmd::Daemon { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::Logs { .. }
+        | Cmd::Debug {
+            action: DebugCmd::Record { .. },
+        } => unreachable!("handled above"),
     }
     Ok(())
 }
@@ -873,11 +921,11 @@ fn daemon(paths: &Paths, action: DaemonAction) -> Res<()> {
     Ok(())
 }
 
-fn doctor(paths: &Paths, json: bool) -> Res<()> {
-    let launcher = std::process::Command::new(micod_path())
+fn launcher_backend() -> String {
+    match std::process::Command::new(micod_path())
         .arg("--print-backend")
-        .output();
-    let backend = match &launcher {
+        .output()
+    {
         Ok(o) => String::from_utf8_lossy(if o.status.success() {
             &o.stdout
         } else {
@@ -886,49 +934,288 @@ fn doctor(paths: &Paths, json: bool) -> Res<()> {
         .trim()
         .to_string(),
         Err(e) => format!("cannot run micod: {e}"),
-    };
-    let report = match Client::connect(&paths.socket(), CLIENT) {
-        Ok(mut c) => match c.request(Request::Doctor)? {
-            Response::Doctor { report } => Some(report),
-            _ => None,
-        },
-        Err(_) => None,
-    };
+    }
+}
+
+fn daemon_report(paths: &Paths) -> Option<serde_json::Value> {
+    let mut c = Client::connect(&paths.socket(), CLIENT).ok()?;
+    match c.request(Request::Doctor).ok()? {
+        Response::Doctor { report } => Some(report),
+        _ => None,
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Output of a command, or why it could not run (for reports).
+fn capture(prog: &str, args: &[&str]) -> String {
+    match std::process::Command::new(prog).args(args).output() {
+        Ok(o) => {
+            let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
+            s.push_str(&String::from_utf8_lossy(&o.stderr));
+            s
+        }
+        Err(e) => format!("({prog} not available: {e})\n"),
+    }
+}
+
+fn tail_lines(path: &Path, n: usize) -> Vec<String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
+}
+
+fn doctor(paths: &Paths, json: bool, report_file: Option<PathBuf>) -> Res<()> {
+    let backend = launcher_backend();
+    let report = daemon_report(paths);
+    if let Some(file) = report_file {
+        let file = if file.as_os_str().is_empty() {
+            PathBuf::from(format!("mico-report-{}.txt", now_secs()))
+        } else {
+            file
+        };
+        let mut out = String::new();
+        let section = |out: &mut String, title: &str, body: &str| {
+            out.push_str(&format!("\n===== {title} =====\n{body}\n"));
+        };
+        out.push_str(&format!(
+            "Mico the Micophone report\nmico {}\ntime (unix) {}\n",
+            env!("CARGO_PKG_VERSION"),
+            now_secs()
+        ));
+        section(&mut out, "system", &capture("uname", &["-srmo"]));
+        section(&mut out, "backend choice", &backend);
+        section(
+            &mut out,
+            "daemon",
+            &report.as_ref().map_or("not running".into(), |r| {
+                serde_json::to_string_pretty(r).unwrap_or_default()
+            }),
+        );
+        section(
+            &mut out,
+            "config.toml",
+            &std::fs::read_to_string(&paths.config_file).unwrap_or_else(|e| format!("({e})")),
+        );
+        section(
+            &mut out,
+            "log (last 300 lines)",
+            &tail_lines(&paths.log_file(), 300).join("\n"),
+        );
+        section(&mut out, "wpctl status", &capture("wpctl", &["status"]));
+        section(
+            &mut out,
+            "pactl sources",
+            &capture("pactl", &["list", "short", "sources"]),
+        );
+        std::fs::write(&file, out)
+            .map_err(|e| Failure::Daemon(format!("cannot write {}: {e}", file.display())))?;
+        println!(
+            "Report written to {}\nIt contains your device names and settings; read it before sharing it.",
+            file.display()
+        );
+        return Ok(());
+    }
     if json {
         print_json(&serde_json::json!({ "launcher": backend, "daemon": report }));
         return Ok(());
     }
-    println!("Backend choice: {backend}");
-    match report {
-        None => println!("Daemon: not running (start it with `mico daemon start`)"),
-        Some(r) => {
-            println!(
-                "Daemon: running, version {}",
-                r["daemon_version"].as_str().unwrap_or("?")
-            );
-            println!("Sound server: {}", r["server"].as_str().unwrap_or("?"));
-            println!("Virtual mic: {}", r["virtual_mic"].as_str().unwrap_or("?"));
-            println!(
-                "Microphone: {}",
-                r["mic"]["description"].as_str().unwrap_or("none")
-            );
-            println!(
-                "Monitor: {}",
-                r["monitor"]["description"].as_str().unwrap_or("none")
-            );
-            println!(
-                "Clips: {}/{} loaded",
-                r["clips"]["loaded"], r["clips"]["total"]
-            );
-            if let Some(ws) = r["warnings"].as_array() {
-                for w in ws {
-                    println!("⚠ {}", w.as_str().unwrap_or_default());
-                }
-                if ws.is_empty() {
-                    println!("No problems found.");
+    println!("Backend: {backend}");
+    let Some(r) = report else {
+        println!("✗ Daemon: not running (start it with `mico daemon start`; see `mico logs`)");
+        return Ok(());
+    };
+    println!(
+        "✓ Daemon: running, version {}, up {} s",
+        r["daemon_version"].as_str().unwrap_or("?"),
+        r["uptime_secs"]
+    );
+    let mut problems = 0;
+    for c in r["checks"].as_array().into_iter().flatten() {
+        let mark = match c["level"].as_str() {
+            Some("ok") => "✓",
+            Some("warn") => {
+                problems += 1;
+                "!"
+            }
+            _ => {
+                problems += 1;
+                "✗"
+            }
+        };
+        println!(
+            "{mark} {}: {}",
+            c["what"].as_str().unwrap_or("?"),
+            c["detail"].as_str().unwrap_or("")
+        );
+    }
+    if let Some(log) = r["log_file"].as_str() {
+        println!("  Log: {log}  (mico logs -f)");
+    }
+    if problems == 0 {
+        println!("No problems found.");
+    }
+    Ok(())
+}
+
+fn logs(paths: &Paths, follow: bool, n: usize) -> Res<()> {
+    let p = paths.log_file();
+    if !p.exists() {
+        println!(
+            "No log yet ({}). It appears once the daemon has run.",
+            p.display()
+        );
+        return Ok(());
+    }
+    for l in tail_lines(&p, n) {
+        println!("{l}");
+    }
+    if !follow {
+        return Ok(());
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(&p).map_err(|e| Failure::Daemon(e.to_string()))?;
+    let mut pos = f.seek(SeekFrom::End(0)).unwrap_or(0);
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let len = std::fs::metadata(&p).map_or(0, |m| m.len());
+        if len < pos {
+            // rotated or truncated
+            f = std::fs::File::open(&p).map_err(|e| Failure::Daemon(e.to_string()))?;
+            pos = 0;
+        }
+        let _ = f.seek(SeekFrom::Start(pos));
+        let mut buf = String::new();
+        if f.read_to_string(&mut buf).is_ok() && !buf.is_empty() {
+            print!("{buf}");
+            pos += buf.len() as u64;
+        }
+    }
+}
+
+fn db(x: f64) -> f64 {
+    if x <= 1e-10 {
+        f64::NEG_INFINITY
+    } else {
+        20.0 * x.log10()
+    }
+}
+
+/// Records Mico Mic with pw-record (or parecord) and prints levels and dropouts.
+fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
+    let file = file.unwrap_or_else(|| PathBuf::from(format!("mico-mic-{}.wav", now_secs())));
+    let mut child = std::process::Command::new("pw-record")
+        .args([
+            "--target",
+            "mico_mic",
+            "--rate",
+            "48000",
+            "--channels",
+            "2",
+            "--format",
+            "f32",
+        ])
+        .arg(&file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .or_else(|_| {
+            std::process::Command::new("parecord")
+                .args([
+                    "--device=mico_mic",
+                    "--rate=48000",
+                    "--channels=2",
+                    "--format=float32le",
+                    "--file-format=wav",
+                ])
+                .arg(&file)
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+        })
+        .map_err(|e| Failure::Daemon(format!("need pw-record or parecord: {e}")))?;
+    if !json {
+        eprintln!("Recording Mico Mic for {secs} s…");
+    }
+    std::thread::sleep(Duration::from_secs_f32(secs.max(0.5)));
+    // stop our own recorder politely so it finishes the WAV header
+    // SAFETY: kill(2) on the PID of the child we just spawned.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let _ = child.wait();
+    let mut r = hound::WavReader::open(&file)
+        .map_err(|e| Failure::Daemon(format!("recording failed ({e}); is Mico running?")))?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>()
+                .filter_map(Result::ok)
+                .map(|v| v as f32 / scale)
+                .collect()
+        }
+    };
+    let frames = samples.len() / ch;
+    let mut stats = Vec::new();
+    for c in 0..ch {
+        let x: Vec<f32> = samples.iter().skip(c).step_by(ch).copied().collect();
+        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
+        let rms =
+            (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt();
+        // dropouts: ≥ 2 ms of exact digital silence inside a non-silent recording
+        let mut dropouts = 0;
+        if peak > 1e-4 {
+            let mut run = 0;
+            for v in &x {
+                if *v == 0.0 {
+                    run += 1;
+                } else {
+                    if run >= 96 {
+                        dropouts += 1;
+                    }
+                    run = 0;
                 }
             }
         }
+        stats.push(serde_json::json!({
+            "channel": c, "peak_dbfs": db(peak), "rms_dbfs": db(rms), "dropouts": dropouts
+        }));
+    }
+    if json {
+        print_json(&serde_json::json!({
+            "file": file, "seconds": frames as f64 / spec.sample_rate as f64,
+            "sample_rate": spec.sample_rate, "channels": stats
+        }));
+        return Ok(());
+    }
+    println!(
+        "{}: {:.1} s, {} Hz, {} channel(s)",
+        file.display(),
+        frames as f64 / spec.sample_rate as f64,
+        spec.sample_rate,
+        ch
+    );
+    for s in &stats {
+        let peak = s["peak_dbfs"].as_f64().unwrap_or(f64::NEG_INFINITY);
+        let rms = s["rms_dbfs"].as_f64().unwrap_or(f64::NEG_INFINITY);
+        let note = if !peak.is_finite() || peak < -90.0 {
+            "  (silent)".to_string()
+        } else if s["dropouts"].as_u64().unwrap_or(0) > 0 {
+            format!("  ({} dropout(s): gaps of digital silence)", s["dropouts"])
+        } else {
+            String::new()
+        };
+        println!(
+            "  channel {}: peak {peak:.1} dBFS, rms {rms:.1} dBFS{note}",
+            s["channel"]
+        );
     }
     Ok(())
 }

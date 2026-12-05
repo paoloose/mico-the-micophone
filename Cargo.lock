@@ -2057,6 +2057,8 @@ name = "mico-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hound",
+ "libc",
  "mico-config",
  "mico-ipc",
  "serde",
@@ -2175,6 +2177,7 @@ dependencies = [
  "egui_kittest",
  "mico-config",
  "mico-ipc",
+ "serde_json",
 ]
 
 [[package]]

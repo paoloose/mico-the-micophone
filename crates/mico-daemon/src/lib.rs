@@ -78,14 +78,75 @@ pub mod exit {
     pub const NO_BACKEND: i32 = 4;
 }
 
-/// Sets up logging to stderr (journald captures it under systemd).
-pub fn init_logging() {
+type FilterHandle =
+    tracing_subscriber::reload::Handle<tracing_subscriber::EnvFilter, tracing_subscriber::Registry>;
+
+static LOG_FILTER: std::sync::OnceLock<FilterHandle> = std::sync::OnceLock::new();
+static LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Log files bigger than this are rotated to `micod.log.1` at start.
+const LOG_ROTATE_BYTES: u64 = 4 << 20;
+
+/// Sets up logging to stderr (journald captures it under systemd) and to `log_file` (so a
+/// daemon started by the window, whose stderr goes nowhere, still leaves a trace). The level
+/// comes from `MICO_LOG` (default `info`) and can be changed at run time with
+/// [`set_log_level`]. Panics are logged too.
+pub fn init_logging(log_file: Option<&std::path::Path>) {
+    use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::EnvFilter::try_from_env("MICO_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
+    let (filter, handle) = tracing_subscriber::reload::Layer::new(filter);
+    let file = log_file.and_then(|p| {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::metadata(p).is_ok_and(|m| m.len() > LOG_ROTATE_BYTES) {
+            let _ = std::fs::rename(p, p.with_extension("log.1"));
+        }
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok()?;
+        let _ = LOG_PATH.set(p.to_path_buf());
+        Some(std::sync::Arc::new(f))
+    });
+    let file_layer = file.map(|f| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(f)
+    });
+    let ok = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(file_layer)
+        .try_init()
+        .is_ok();
+    if ok {
+        let _ = LOG_FILTER.set(handle);
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            tracing::error!(%info, "panic");
+            default_hook(info);
+        }));
+    }
+}
+
+/// Changes what is logged while running, e.g. `debug` or `info,mico_fx=trace`.
+pub fn set_log_level(filter: &str) -> Result<(), String> {
+    let f = tracing_subscriber::EnvFilter::try_new(filter).map_err(|e| e.to_string())?;
+    LOG_FILTER
+        .get()
+        .ok_or("logging is not initialised")?
+        .reload(f)
+        .map_err(|e| e.to_string())?;
+    tracing::info!(filter, "log level changed");
+    Ok(())
+}
+
+/// The log file in use, if any.
+pub fn log_path() -> Option<&'static std::path::Path> {
+    LOG_PATH.get().map(|p| p.as_path())
 }
 
 /// Runs the daemon until a shutdown request or SIGTERM/SIGINT. Returns the exit code.

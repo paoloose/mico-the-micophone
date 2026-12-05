@@ -18,6 +18,8 @@ mico-config.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+hound.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true

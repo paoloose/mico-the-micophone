@@ -32,9 +32,10 @@ fn start(
 }
 
 fn main() {
-    mico_daemon::init_logging();
+    let paths = mico_config::Paths::from_env();
+    mico_daemon::init_logging(Some(&paths.log_file()));
     let opts = DaemonOptions {
-        paths: mico_config::Paths::from_env(),
+        paths,
         backend: BackendKind::PipeWire,
         backend_reason: std::env::var("MICO_BACKEND_REASON")
             .unwrap_or_else(|_| "started directly".into()),

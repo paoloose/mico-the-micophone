@@ -73,6 +73,11 @@ impl Paths {
         self.runtime_dir.join("micod.sock")
     }
 
+    /// The daemon's log (also collects the effects host and its plugins).
+    pub fn log_file(&self) -> PathBuf {
+        self.state_dir.join("micod.log")
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.runtime_dir.join("micod.lock")
     }

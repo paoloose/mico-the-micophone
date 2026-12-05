@@ -679,3 +679,56 @@ fn holding_the_mic_opens_it_until_the_client_leaves() {
         "mic left open after the client left"
     );
 }
+
+#[test]
+fn diagnostics_checks_log_file_and_log_level() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    let mut doctor = || match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report,
+        other => panic!("{other:?}"),
+    };
+    // devices are discovered shortly after the virtual mic appears
+    let mut report = doctor();
+    wait_until(Duration::from_secs(3), || {
+        report = doctor();
+        report["mic"].is_object()
+    });
+    let checks = report["checks"].as_array().expect("checks");
+    let level = |what: &str| {
+        checks
+            .iter()
+            .find(|c| c["what"] == what)
+            .and_then(|c| c["level"].as_str())
+            .map(str::to_string)
+    };
+    assert_eq!(level("Sound server").as_deref(), Some("ok"), "{report:#}");
+    assert_eq!(level("Microphone").as_deref(), Some("ok"), "{report:#}");
+    // the log goes to a file even though nobody reads micod's stderr
+    let log = stack.dir().join("state/mico/micod.log");
+    assert_eq!(report["log_file"].as_str(), log.to_str());
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("micod ready")
+    );
+    // log level can be changed while running; nonsense is refused
+    c.request(Request::SetLogLevel {
+        filter: "debug".into(),
+    })
+    .unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("log level changed")
+    }));
+    match c.request(Request::SetLogLevel {
+        filter: "info,=[".into(),
+    }) {
+        Err(e) => assert_eq!(e.code(), Some(ErrorCode::BadRequest)),
+        Ok(r) => panic!("accepted a bad filter: {r:?}"),
+    }
+}
