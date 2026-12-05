@@ -908,6 +908,10 @@ impl Controller {
                     self.send_to(client, ServerEnvelope::event(Event::Status(st)));
                     self.send_to(client, ServerEnvelope::event(Event::Clips { clips }));
                     self.send_to(client, ServerEnvelope::event(Event::Devices { devices }));
+                    if let Some(fx) = &self.fx {
+                        let effects = fx.info();
+                        self.send_to(client, ServerEnvelope::event(Event::Effects { effects }));
+                    }
                     return None;
                 }
                 ok(Response::Ok)

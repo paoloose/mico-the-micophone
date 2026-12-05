@@ -2,6 +2,7 @@
 //! be tested with a mock daemon connection.
 
 pub mod app;
+pub mod effects;
 pub mod link;
 pub mod theme;
 

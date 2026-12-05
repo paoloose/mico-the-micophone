@@ -52,6 +52,8 @@ pub struct MicoApp {
     pub toasts: Vec<(String, Instant)>,
     pub editor: Option<ClipEditor>,
     pub confirm_remove: Option<String>,
+    /// Effects on the microphone.
+    pub fx: crate::effects::EffectsState,
     /// "Mico Mic is in use" dialog shown when the window is closed during a call.
     pub quit_prompt: bool,
     allow_close: bool,
@@ -142,7 +144,7 @@ fn retrigger_label(r: RetriggerName) -> &'static str {
 }
 
 /// A left-aligned label in a fixed-width column, so faders and meters line up.
-fn field_label(ui: &mut Ui, text: RichText) {
+pub(crate) fn field_label(ui: &mut Ui, text: RichText) {
     ui.allocate_ui_with_layout(
         Vec2::new(130.0, 20.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -187,6 +189,7 @@ impl MicoApp {
             toasts: Vec::new(),
             editor: None,
             confirm_remove: None,
+            fx: Default::default(),
             quit_prompt: false,
             allow_close: false,
             picker: None,
@@ -212,6 +215,7 @@ impl MicoApp {
         self.link.set_power(false);
         self.status = None;
         self.meters = Meters::default();
+        self.fx.testing = false;
         for c in &mut self.clips {
             c.playing = false;
         }
@@ -243,7 +247,21 @@ impl MicoApp {
                 Incoming::Event(Event::ImportFailed { path, error }) => {
                     self.toast(format!("Could not add {path}: {error}"))
                 }
+                Incoming::Event(Event::Effects { effects }) => self.fx.effects = effects,
+                Incoming::Event(Event::PluginsScanned) => {
+                    if self.fx.picker_open {
+                        self.link.send(Request::ListPlugins);
+                    }
+                }
                 Incoming::Event(_) => {}
+                Incoming::Reply(Response::Plugins(l)) => self.fx.plugins = Some(l),
+                Incoming::Reply(Response::Effects { effects }) => self.fx.effects = effects,
+                Incoming::Reply(Response::Effect(e)) => {
+                    match self.fx.effects.iter_mut().find(|x| x.id == e.id) {
+                        Some(x) => *x = e,
+                        None => self.fx.effects.push(e),
+                    }
+                }
                 Incoming::Reply(Response::Clip(info)) => {
                     if let Some(c) = self.clips.iter_mut().find(|c| c.id == info.id) {
                         *c = info;
@@ -539,6 +557,7 @@ impl MicoApp {
             );
             meter(ui, self.meters.mic.peak, self.meters.mic.rms, "Microphone");
         });
+        self.effects_section(ui);
     }
 
     fn pads(&mut self, ui: &mut Ui) {
@@ -902,6 +921,10 @@ impl MicoApp {
             self.import(dropped);
         }
         let running = self.running();
+        if !running {
+            // a new daemon knows nothing about our test
+            self.fx.testing = false;
+        }
         egui::Panel::top("header")
             .frame(
                 egui::Frame::new()
@@ -954,6 +977,7 @@ impl MicoApp {
         self.editor_window(&ctx);
         self.remove_dialog(&ctx);
         self.quit_dialog(&ctx);
+        self.plugin_picker(&ctx);
         // meters arrive ~30×/s; keep the window fresh while connected
         ctx.request_repaint_after(Duration::from_millis(if running { 33 } else { 250 }));
     }

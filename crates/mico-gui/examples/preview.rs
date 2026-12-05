@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
-    ClipInfo, Device, Event, Level, MeterPair, Meters, Request, RetriggerName, RouteName, Status,
-    Target,
+    ClipInfo, Device, EffectInfo, EffectMeters, EffectStatus, Event, Level, MeterPair, Meters,
+    ParamInfo, ParamKind, Request, RetriggerName, RouteName, Status, Target, Widget,
 };
 
 struct Fake {
@@ -78,6 +78,115 @@ impl Fake {
     }
 }
 
+fn param(key: &str, name: &str, min: f32, max: f32, unit: &str, kind: ParamKind) -> ParamInfo {
+    ParamInfo {
+        key: key.into(),
+        name: name.into(),
+        min,
+        max,
+        default: min,
+        unit: unit.into(),
+        kind,
+        choices: vec![],
+        widget: None,
+        log: false,
+    }
+}
+
+fn plugin_list() -> mico_ipc::PluginList {
+    use mico_ipc::{PluginFormat, PluginInfo};
+    let p = |r: &str, f: PluginFormat, name: &str, vendor: &str, bad: Option<&str>| PluginInfo {
+        reference: r.into(),
+        format: f,
+        name: name.into(),
+        vendor: vendor.into(),
+        path: String::new(),
+        audio_inputs: 1,
+        audio_outputs: 1,
+        params: vec![],
+        meters: vec![],
+        unsupported: bad.map(Into::into),
+    };
+    mico_ipc::PluginList {
+        plugins: vec![
+            p(
+                "clap:site.paoloose.apps.mico.input-sensitivity",
+                PluginFormat::Clap,
+                "Input Sensitivity",
+                "Mico the Micophone",
+                None,
+            ),
+            p(
+                "lv2:rnnoise",
+                PluginFormat::Lv2,
+                "RNNoise suppression for voice",
+                "werman",
+                None,
+            ),
+            p("lv2:lsp-gate", PluginFormat::Lv2, "Gate Mono", "LSP", None),
+            p(
+                "lv2:x42-eq",
+                PluginFormat::Lv2,
+                "x42-eq Parametric Equalizer",
+                "x42",
+                None,
+            ),
+            p(
+                "lv2:synth",
+                PluginFormat::Lv2,
+                "Helm",
+                "Matt Tytel",
+                Some("not an audio effect (needs audio input and output)"),
+            ),
+            p(
+                "ladspa:1",
+                PluginFormat::Ladspa,
+                "DeepFilterNet Mono",
+                "Rikorose",
+                None,
+            ),
+        ],
+        ..Default::default()
+    }
+}
+
+fn effects() -> Vec<EffectInfo> {
+    let mut thr = param("0", "Threshold", -80.0, 0.0, "dB", ParamKind::Float);
+    thr.widget = Some(Widget::Threshold);
+    vec![
+        EffectInfo {
+            id: "A".into(),
+            plugin: "lv2:https://github.com/werman/noise-suppression-for-voice#mono".into(),
+            name: "RNNoise suppression for voice".into(),
+            enabled: true,
+            status: EffectStatus::Running,
+            params: vec![param(
+                "vad",
+                "VAD Threshold (%)",
+                0.0,
+                99.0,
+                "%",
+                ParamKind::Float,
+            )],
+            values: vec![50.0],
+            meters: vec![],
+        },
+        EffectInfo {
+            id: "B".into(),
+            plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
+            name: "Input Sensitivity".into(),
+            enabled: true,
+            status: EffectStatus::Running,
+            params: vec![
+                thr,
+                param("1", "Automatic", 0.0, 1.0, "", ParamKind::Toggle),
+            ],
+            values: vec![-38.0, 0.0],
+            meters: vec![],
+        },
+    ]
+}
+
 impl DaemonLink for Fake {
     fn send(&mut self, req: Request) {
         eprintln!("-> {req:?}");
@@ -105,6 +214,9 @@ impl DaemonLink for Fake {
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
             }));
+            if self.mode != "nofx" {
+                out.push(Incoming::Event(Event::Effects { effects: effects() }));
+            }
         }
         let t = self.started.elapsed().as_secs_f32();
         let mic = if self.mode == "muted" {
@@ -121,6 +233,20 @@ impl DaemonLink for Fake {
                 peak: -6.0 + 3.0 * (t * 2.3).sin(),
                 rms: -12.0 + 3.0 * (t * 2.3).sin(),
             },
+            effects: vec![
+                EffectMeters {
+                    id: "A".into(),
+                    input_rms: mic,
+                    input_peak: mic + 6.0,
+                    meters: vec![],
+                },
+                EffectMeters {
+                    id: "B".into(),
+                    input_rms: mic - 2.0,
+                    input_peak: mic + 4.0,
+                    meters: vec![],
+                },
+            ],
             ..Default::default()
         })));
         out
@@ -153,12 +279,18 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             mico_gui::theme::apply(&cc.egui_ctx);
-            Ok(Box::new(MicoApp::new(Box::new(Fake {
+            let picker = mode == "picker";
+            let mut app = MicoApp::new(Box::new(Fake {
                 on: mode != "off",
                 mode,
                 started: Instant::now(),
                 sent_initial: false,
-            }))))
+            }));
+            if picker {
+                app.fx.picker_open = true;
+                app.fx.plugins = Some(plugin_list());
+            }
+            Ok(Box::new(app))
         }),
     )
 }
