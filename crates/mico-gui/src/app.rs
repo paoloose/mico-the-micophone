@@ -62,6 +62,7 @@ pub struct MicoApp {
     pub picker_missing: bool,
     /// Local copies of slider values so dragging feels immediate.
     levels: std::collections::HashMap<Target, f32>,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl std::fmt::Debug for MicoApp {
@@ -197,10 +198,11 @@ impl MicoApp {
             picker: None,
             picker_missing: false,
             levels: Default::default(),
+            logo: None,
         }
     }
 
-    fn toast(&mut self, msg: impl Into<String>) {
+    pub(crate) fn toast(&mut self, msg: impl Into<String>) {
         self.toasts.push((msg.into(), Instant::now()));
     }
 
@@ -363,7 +365,23 @@ impl MicoApp {
     // ------------------------------------------------------------------ sections
 
     fn header(&mut self, ui: &mut Ui) {
+        let logo = self.logo.get_or_insert_with(|| {
+            let png = include_bytes!("../assets/mico-logo.png");
+            let icon = eframe::icon_data::from_png_bytes(png).expect("valid embedded Mico logo");
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            ui.ctx().load_texture(
+                "Mico logo",
+                image,
+                egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+            )
+        });
+        let logo = egui::load::SizedTexture::from_handle(logo);
         ui.horizontal(|ui| {
+            let size = logo.size * (48.0 / logo.size.y);
+            ui.add(egui::Image::from_texture(logo).fit_to_exact_size(size));
             ui.label(RichText::new("Mico").size(22.0).strong());
             ui.label(RichText::new("the Micophone").size(15.0).color(theme::DIM));
             ui.with_layout(
