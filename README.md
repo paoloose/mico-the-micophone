@@ -36,16 +36,22 @@ microphone.
 
 ### The window (`mico-gui`)
 
-- **Your microphone**: choose which real mic to use, mute it, set its volume.
+Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone lists. The
+light in the top-right corner shows *READY* (nobody is using it yet) or *ON AIR* (a call or
+recording is using Mico Mic right now).
+
+- **Microphone**: mute your real mic, choose which one to use, set its volume.
 - **Soundboard**: click a pad to play it. Right-click a pad to rename it, change its volume,
   set where it plays (call, headphones or both), or remove it. Add clips with **Add clips…** or
   by dragging WAV / MP3 / OGG / FLAC files onto the window.
 - **Clip volume**: how loud clips are in the call and in your headphones. Untick
   *Hear clips in my headphones* if you don't want to hear them yourself.
-- **What the call hears**: a meter of the final Mico Mic output.
+- **To the call** (bottom): a meter of exactly what the call receives.
 
-Closing the window does not stop Mico Mic. The daemon keeps running, so shortcuts keep working
-and your call isn't interrupted.
+**Turning it off.** Use **Turn off** in the top-right corner, or close the window. Either way
+Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
+If a call is using Mico Mic when you close the window, Mico asks first and lets you
+*keep it running* in the background instead. From a terminal: `mico daemon stop`.
 
 ### The command line (`mico`)
 
@@ -79,7 +85,7 @@ mico stop
 mico mute mic
 ```
 
-`mico` starts the daemon if needed and returns in a few milliseconds.
+`mico` starts Mico if it isn't running and returns in a few milliseconds.
 
 ## Tips
 

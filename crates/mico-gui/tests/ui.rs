@@ -32,6 +32,13 @@ impl DaemonLink for Mock {
             backend: "mock".into(),
         })
     }
+    fn set_power(&mut self, on: bool) {
+        *self.state.borrow_mut() = Some(if on {
+            LinkState::Connecting
+        } else {
+            LinkState::Off
+        });
+    }
 }
 
 impl Mock {
@@ -193,11 +200,13 @@ fn hear_clips_checkbox_mutes_the_monitor() {
 fn shows_whether_apps_are_using_the_virtual_mic() {
     let mock = Mock::default();
     let h = loaded(&mock, 0);
-    h.get_by_label_contains("ready — select it in Meet / Discord");
+    h.get_by_label_contains("in Meet or Discord");
+    h.get_by_label("READY");
     drop(h);
     let mock = Mock::default();
     let h = loaded(&mock, 2);
-    h.get_by_label_contains("live in 2 apps");
+    h.get_by_label_contains("In use by 2 apps");
+    h.get_by_label("ON AIR");
 }
 
 #[test]

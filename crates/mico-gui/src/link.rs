@@ -13,8 +13,12 @@ const CLIENT: &str = concat!("mico-gui/", env!("CARGO_PKG_VERSION"));
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkState {
     Connecting,
-    Connected { backend: String },
+    Connected {
+        backend: String,
+    },
     Disconnected(String),
+    /// The user turned Mico off: the daemon is stopped and Mico Mic does not exist.
+    Off,
 }
 
 /// Something that happened on the connection.
@@ -32,6 +36,8 @@ pub trait DaemonLink {
     /// Everything received since the last call (also drives reconnection).
     fn poll(&mut self) -> Vec<Incoming>;
     fn state(&self) -> LinkState;
+    /// Turns Mico on (starts the daemon) or off (stops it, which removes Mico Mic).
+    fn set_power(&mut self, on: bool);
 }
 
 type Pending = mpsc::Receiver<Result<Response, ClientError>>;
@@ -45,6 +51,8 @@ pub struct SocketLink {
     state: LinkState,
     next_attempt: Instant,
     tried_start: bool,
+    /// False after the user turned Mico off: no automatic daemon start until turned on.
+    wanted: bool,
 }
 
 impl std::fmt::Debug for SocketLink {
@@ -71,6 +79,7 @@ impl SocketLink {
             state: LinkState::Connecting,
             next_attempt: Instant::now(),
             tried_start: false,
+            wanted: true,
         }
     }
 
@@ -86,7 +95,14 @@ impl SocketLink {
                 }
                 self.client = Some(client);
                 self.events = Some(events);
+                // started by someone else (e.g. `mico play`) while we were off
+                self.wanted = true;
                 self.state = LinkState::Connected { backend };
+                Vec::new()
+            }
+            Err(ClientError::NotRunning(_)) if !self.wanted => {
+                self.state = LinkState::Off;
+                self.next_attempt = Instant::now() + Duration::from_secs(1);
                 Vec::new()
             }
             Err(ClientError::NotRunning(_)) if !self.tried_start => {
@@ -107,12 +123,11 @@ impl SocketLink {
 
 impl DaemonLink for SocketLink {
     fn send(&mut self, req: Request) {
-        match &self.client {
-            Some(c) => match c.send(req) {
+        if let Some(c) = &self.client {
+            match c.send(req) {
                 Ok(rx) => self.pending.push(rx),
                 Err(_) => self.client = None,
-            },
-            None => {}
+            }
         }
     }
 
@@ -121,7 +136,11 @@ impl DaemonLink for SocketLink {
         if self.client.as_ref().is_some_and(|c| !c.is_alive()) {
             self.client = None;
             self.events = None;
-            self.state = LinkState::Disconnected("connection to the Mico daemon lost".into());
+            self.state = if self.wanted {
+                LinkState::Disconnected("connection to the Mico daemon lost".into())
+            } else {
+                LinkState::Off
+            };
             self.next_attempt = Instant::now() + Duration::from_millis(500);
             self.tried_start = false;
         }
@@ -150,6 +169,26 @@ impl DaemonLink for SocketLink {
 
     fn state(&self) -> LinkState {
         self.state.clone()
+    }
+
+    fn set_power(&mut self, on: bool) {
+        if on {
+            self.wanted = true;
+            self.tried_start = false;
+            self.state = LinkState::Connecting;
+            self.next_attempt = Instant::now();
+            return;
+        }
+        self.wanted = false;
+        if let Some(c) = self.client.take() {
+            // wait briefly for the reply so the request is not lost if the window exits now
+            let _ = c.request(Request::Shutdown, Duration::from_millis(500));
+        }
+        self.events = None;
+        self.pending.clear();
+        self.state = LinkState::Off;
+        // give the daemon time to exit before looking for it again
+        self.next_attempt = Instant::now() + Duration::from_secs(2);
     }
 }
 

@@ -5,7 +5,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Mico the Micophone")
             .with_app_id("site.paoloose.apps.mico")
-            .with_inner_size([560.0, 680.0])
+            .with_inner_size([600.0, 720.0])
             .with_min_inner_size([420.0, 420.0])
             .with_drag_and_drop(true),
         ..Default::default()
@@ -13,7 +13,8 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Mico the Micophone",
         options,
-        Box::new(|_cc| {
+        Box::new(|cc| {
+            mico_gui::theme::apply(&cc.egui_ctx);
             Ok(Box::new(mico_gui::MicoApp::new(Box::new(
                 mico_gui::SocketLink::default(),
             ))))

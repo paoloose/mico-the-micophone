@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod link;
+pub mod theme;
 
 pub use app::MicoApp;
 pub use link::{DaemonLink, Incoming, LinkState, SocketLink};
