@@ -114,6 +114,25 @@ mico mute mic
 - Mico never becomes your system default microphone on its own, and it only opens your real
   mic while some app is actually recording Mico Mic.
 
+## Troubleshooting
+
+```sh
+mico doctor                  # a checklist: sound server, mics, headphones, plugins, effects
+mico logs -f                 # the daemon's log (~/.local/state/mico/micod.log)
+mico debug level debug       # log more while it runs (error, warn, info, debug, trace)
+mico debug record --secs 5   # record exactly what the call hears, with levels and gaps
+mico doctor --report         # everything above in one file, to attach to a bug report
+```
+
+The window has the same in **Advanced → Diagnostics** (checklist, log level, open log,
+copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the start.
+
+- **"No real-time priority" for effects**: Mico asks rtkit (like PipeWire does); if that fails,
+  allow real-time priority for your user (for example by joining the `pipewire` or `audio`
+  group). Without it, effects may crackle when the computer is very busy.
+- **A short silence when an app starts using Mico Mic** is normal: your real mic is only opened
+  while an app is listening (turn on **Test mic** to keep it open).
+
 ## What works
 
 | | |
@@ -132,7 +151,8 @@ mico mute mic
 ## Building
 
 You need Rust (the exact version is pinned in `rust-toolchain.toml` and installed automatically
-by rustup), plus the PipeWire development files:
+by rustup), plus the PipeWire development files. **Install these first**: without them the build
+stops with `The system library libpipewire-0.3 required by crate libspa-sys was not found`.
 
 ```sh
 # Debian / Ubuntu
@@ -153,8 +173,8 @@ the same directory: `micod` looks for its helpers next to itself. LV2 support us
 at run time if it is installed (no build dependency).
 
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
-into `target/devroot` and sets up the environment, so `cargo build` works without installing
-anything system-wide.
+into `target/devroot` and sets up the environment for the current shell only (run it again in
+every new terminal), so `cargo build` works without installing anything system-wide.
 
 ## Testing
 

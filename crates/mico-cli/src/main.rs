@@ -1169,23 +1169,28 @@ fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
         let peak = x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
         let rms =
             (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt();
-        // dropouts: ≥ 2 ms of exact digital silence inside a non-silent recording
-        let mut dropouts = 0;
-        if peak > 1e-4 {
+        // gaps: ≥ 2 ms of exact digital silence between sound (leading silence is the mic
+        // opening, trailing silence the recorder stopping; neither counts)
+        let mut gaps = 0;
+        let first = x.iter().position(|v| *v != 0.0);
+        let last = x.iter().rposition(|v| *v != 0.0);
+        if let (Some(a), Some(b)) = (first, last) {
             let mut run = 0;
-            for v in &x {
+            for v in &x[a..=b] {
                 if *v == 0.0 {
                     run += 1;
                 } else {
                     if run >= 96 {
-                        dropouts += 1;
+                        gaps += 1;
                     }
                     run = 0;
                 }
             }
         }
+        let lead_ms = first.map_or(0.0, |a| a as f64 * 1000.0 / spec.sample_rate as f64);
         stats.push(serde_json::json!({
-            "channel": c, "peak_dbfs": db(peak), "rms_dbfs": db(rms), "dropouts": dropouts
+            "channel": c, "peak_dbfs": db(peak), "rms_dbfs": db(rms), "silent_gaps": gaps,
+            "leading_silence_ms": lead_ms
         }));
     }
     if json {
@@ -1207,8 +1212,11 @@ fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
         let rms = s["rms_dbfs"].as_f64().unwrap_or(f64::NEG_INFINITY);
         let note = if !peak.is_finite() || peak < -90.0 {
             "  (silent)".to_string()
-        } else if s["dropouts"].as_u64().unwrap_or(0) > 0 {
-            format!("  ({} dropout(s): gaps of digital silence)", s["dropouts"])
+        } else if s["silent_gaps"].as_u64().unwrap_or(0) > 0 {
+            format!(
+                "  ({} silent gap(s): dropouts, or a gate closing)",
+                s["silent_gaps"]
+            )
         } else {
             String::new()
         };
