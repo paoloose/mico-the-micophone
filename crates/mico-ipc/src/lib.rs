@@ -15,10 +15,15 @@
 //! unknown event types. A different `major` is refused during `hello`.
 
 pub mod client;
+pub mod fx;
 
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError, SharedClient, Welcome};
+pub use fx::{
+    EffectInfo, EffectMeters, EffectStatus, MeterInfo, ParamInfo, ParamKind, PluginFormat,
+    PluginInfo, Widget,
+};
 
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
@@ -257,7 +262,7 @@ pub struct Level {
     pub db: f32,
 }
 
-mod db_or_null {
+pub(crate) mod db_or_null {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {

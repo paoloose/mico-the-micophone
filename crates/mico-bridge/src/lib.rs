@@ -1,0 +1,171 @@
+//! Bridge protocol v1 between `micod` and `mico-fx-host`, the process that runs effect
+//! plugins (CLAP, LV2, LADSPA) away from the daemon, so a crashing or hanging plugin can never
+//! take Mico Mic down.
+//!
+//! The daemon starts the host with these inherited file descriptors:
+//!
+//! | fd | what |
+//! |----|------|
+//! | 3  | control socket (stream): newline-delimited JSON, [`ToHost`] / [`FromHost`] |
+//! | 4  | shared memory ([`shm::Region`]): audio rings and telemetry |
+//! | 5  | eventfd: "new audio in the input ring" ([`eventfd::EventFd`]) |
+//!
+//! Audio flow per block: the daemon's audio callback pushes the block into the input ring and
+//! notifies fd 5; the host's audio thread wakes, runs the effect chain over everything in the
+//! input ring and pushes the result into the output ring; the daemon takes that output one
+//! block later. The daemon never waits for the host.
+//!
+//! The protocol is deliberately independent of plugin formats: a future "executable plugin"
+//! (for example a Python noise remover) only has to speak this protocol.
+
+pub mod eventfd;
+pub mod shm;
+
+use std::collections::BTreeMap;
+
+use mico_ipc::PluginInfo;
+use serde::{Deserialize, Serialize};
+
+pub use eventfd::EventFd;
+pub use shm::Region;
+
+/// Version of the control protocol and shared-memory layout.
+pub const API_VERSION: u32 = 1;
+pub const CONTROL_FD: i32 = 3;
+pub const SHM_FD: i32 = 4;
+pub const WAKE_FD: i32 = 5;
+/// Set in the host's environment by the daemon; the value is [`API_VERSION`].
+pub const ENV_BRIDGE: &str = "MICO_BRIDGE";
+
+/// Daemon → host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToHost {
+    Hello {
+        api: u32,
+        sample_rate: u32,
+        max_block: u32,
+    },
+    /// Inserts an effect at `index` of the chain.
+    Add {
+        id: String,
+        plugin: String,
+        index: usize,
+        enabled: bool,
+        #[serde(default)]
+        params: BTreeMap<String, f32>,
+    },
+    Remove {
+        id: String,
+    },
+    Move {
+        id: String,
+        to: usize,
+    },
+    Enable {
+        id: String,
+        on: bool,
+    },
+    Set {
+        id: String,
+        key: String,
+        value: f32,
+    },
+    Shutdown,
+}
+
+/// Host → daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromHost {
+    Ready {
+        api: u32,
+        /// Whether the audio thread got real-time priority.
+        realtime: bool,
+        /// Formats that cannot be loaded on this system, with the reason.
+        #[serde(default)]
+        unavailable: BTreeMap<String, String>,
+    },
+    /// About to load a plugin (if the host dies before `Added`, that plugin is to blame).
+    Loading {
+        id: String,
+    },
+    Added {
+        id: String,
+        /// Telemetry slot of this effect in the shared memory.
+        slot: usize,
+        info: PluginInfo,
+        /// Current values of all params, in `info.params` order.
+        values: Vec<f32>,
+        latency: u32,
+    },
+    Failed {
+        id: String,
+        error: String,
+    },
+    Removed {
+        id: String,
+    },
+    /// Latency of the whole chain changed (samples).
+    Latency {
+        samples: u32,
+    },
+    Log {
+        message: String,
+    },
+}
+
+/// Encodes one message as a line (with trailing newline).
+pub fn encode<T: Serialize>(msg: &T) -> String {
+    let mut s = serde_json::to_string(msg).expect("bridge messages always serialise");
+    s.push('\n');
+    s
+}
+
+pub fn decode<'a, T: Deserialize<'a>>(line: &'a str) -> Result<T, serde_json::Error> {
+    serde_json::from_str(line.trim_end())
+}
+
+/// Splits a plugin reference (`clap:<id>`, `lv2:<uri>`, `ladspa:<id>`) into format and rest.
+pub fn split_reference(r: &str) -> Option<(mico_ipc::PluginFormat, &str)> {
+    use mico_ipc::PluginFormat as F;
+    let (f, rest) = r.split_once(':')?;
+    let f = match f {
+        "clap" => F::Clap,
+        "lv2" => F::Lv2,
+        "ladspa" => F::Ladspa,
+        _ => return None,
+    };
+    (!rest.is_empty()).then_some((f, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip() {
+        let m = ToHost::Add {
+            id: "01J".into(),
+            plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
+            index: 0,
+            enabled: true,
+            params: [("threshold".to_string(), -45.0)].into(),
+        };
+        let line = encode(&m);
+        assert!(line.ends_with('\n'));
+        assert_eq!(decode::<ToHost>(&line).unwrap(), m);
+    }
+
+    #[test]
+    fn references_split() {
+        use mico_ipc::PluginFormat as F;
+        assert_eq!(
+            split_reference("lv2:http://example.org/gain"),
+            Some((F::Lv2, "http://example.org/gain"))
+        );
+        assert_eq!(split_reference("ladspa:1234"), Some((F::Ladspa, "1234")));
+        assert_eq!(split_reference("vst:x"), None);
+        assert_eq!(split_reference("clap:"), None);
+    }
+}

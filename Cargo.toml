@@ -20,6 +20,8 @@ mico-config = { path = "crates/mico-config" }
 mico-ipc = { path = "crates/mico-ipc" }
 mico-backend = { path = "crates/mico-backend" }
 mico-testkit = { path = "crates/mico-testkit" }
+mico-bridge = { path = "crates/mico-bridge" }
+mico-fx = { path = "crates/mico-fx" }
 
 # audio / dsp
 rtrb = "0.4.1"

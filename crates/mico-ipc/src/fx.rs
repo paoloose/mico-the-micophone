@@ -1,0 +1,155 @@
+//! Effects: installed plugins, their controls, and the effects inserted on the microphone.
+
+use serde::{Deserialize, Serialize};
+
+/// Plugin format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFormat {
+    Clap,
+    Lv2,
+    Ladspa,
+}
+
+impl PluginFormat {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            PluginFormat::Clap => "clap",
+            PluginFormat::Lv2 => "lv2",
+            PluginFormat::Ladspa => "ladspa",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PluginFormat::Clap => "CLAP",
+            PluginFormat::Lv2 => "LV2",
+            PluginFormat::Ladspa => "LADSPA",
+        }
+    }
+}
+
+/// What kind of value a control holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamKind {
+    #[default]
+    Float,
+    Int,
+    Toggle,
+    /// Integer index into `choices`.
+    Enum,
+}
+
+/// A richer way to draw a control than a plain slider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Widget {
+    /// A level bar with a draggable threshold (in dB). The bar shows the level measured at
+    /// the effect's input.
+    Threshold,
+}
+
+/// One input control of a plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParamInfo {
+    /// Stable key: the CLAP param id, the LV2 port symbol, or the LADSPA port index.
+    pub key: String,
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    #[serde(default)]
+    pub kind: ParamKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget: Option<Widget>,
+    /// Logarithmic scale (frequencies, times).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log: bool,
+}
+
+/// A read-only value a plugin reports (LV2 / LADSPA output control ports).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeterInfo {
+    pub key: String,
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// An installed plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    /// `clap:<id>`, `lv2:<uri>` or `ladspa:<unique id>`.
+    pub reference: String,
+    pub format: PluginFormat,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vendor: String,
+    /// File or bundle the plugin comes from.
+    pub path: String,
+    pub audio_inputs: u32,
+    pub audio_outputs: u32,
+    pub params: Vec<ParamInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meters: Vec<MeterInfo>,
+    /// Why Mico cannot run this plugin, if it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+}
+
+impl PluginInfo {
+    pub fn param(&self, key: &str) -> Option<&ParamInfo> {
+        self.params.iter().find(|p| p.key == key)
+    }
+}
+
+/// Health of an inserted effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EffectStatus {
+    Starting,
+    Running,
+    /// The effects process stopped; it is being restarted. Your mic passes through unprocessed.
+    Restarting,
+    /// The effect was turned off after it failed.
+    Failed {
+        reason: String,
+    },
+    /// The plugin is not installed (any more).
+    Missing,
+}
+
+/// One effect on the microphone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectInfo {
+    /// Stable id of this instance.
+    pub id: String,
+    pub plugin: String,
+    pub name: String,
+    pub enabled: bool,
+    pub status: EffectStatus,
+    /// Controls with their current values.
+    pub params: Vec<ParamInfo>,
+    pub values: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meters: Vec<MeterInfo>,
+}
+
+/// Live readings of one effect, sent with the meters.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct EffectMeters {
+    pub id: String,
+    /// Level at the effect's input, dBFS (`null` = silence).
+    #[serde(with = "crate::db_or_null")]
+    pub input_rms: f32,
+    #[serde(with = "crate::db_or_null")]
+    pub input_peak: f32,
+    /// Values of the plugin's meters, in the order of [`EffectInfo::meters`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meters: Vec<f32>,
+}

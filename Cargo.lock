@@ -2029,6 +2029,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mico-ipc",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mico-cli"
 version = "0.1.0"
 dependencies = [
