@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use mico_backend::{
     BackendConfig, BackendEvent, BackendRequest, DeviceClass, DeviceInfo, DeviceSelector,
@@ -88,6 +88,9 @@ pub struct Controller {
     /// The engine's mic chain holds the effects bridge.
     bridge_in: bool,
     scanning: bool,
+    managed_revision: Option<SystemTime>,
+    scan_revision: Option<SystemTime>,
+    next_plugin_check: Instant,
     /// Clients holding the mic open ("Test mic").
     mic_holders: HashSet<ClientId>,
     /// Debounced configuration save (effect controls change many times a second).
@@ -111,7 +114,7 @@ fn dev_plugin_dir(cache_dir: &Path) -> Option<PathBuf> {
 }
 
 fn setup_fx(
-    cache_dir: &Path,
+    paths: &mico_config::Paths,
     specs: Vec<EffectSpec>,
 ) -> (Option<Fx>, Option<String>, Option<std::ffi::OsString>) {
     let Some(exe) = crate::find_helper("mico-fx-host") else {
@@ -124,7 +127,13 @@ fn setup_fx(
     let mut dirs: Vec<PathBuf> = std::env::var_os("MICO_PLUGIN_PATH")
         .map(|v| std::env::split_paths(&v).collect())
         .unwrap_or_default();
-    if let Some(d) = dev_plugin_dir(cache_dir) {
+    dirs.insert(0, paths.plugins_dir.clone());
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin) = exe.parent()
+    {
+        dirs.push(bin.join("plugins"));
+    }
+    if let Some(d) = dev_plugin_dir(&paths.cache_dir) {
         dirs.push(d);
     }
     let plugin_path = (!dirs.is_empty())
@@ -242,7 +251,8 @@ impl Controller {
         );
         warnings.extend(library_warning);
 
-        let (fx, fx_error, fx_plugin_path) = setup_fx(&opts.paths.cache_dir, specs_of(&config));
+        let (fx, fx_error, fx_plugin_path) = setup_fx(&opts.paths, specs_of(&config));
+        let managed_revision = mico_config::plugins::revision(&opts.paths.plugins_dir);
         let (engine, rt) = new_engine(Self::engine_config(&config));
         let mut c = Self {
             opts,
@@ -271,6 +281,9 @@ impl Controller {
             fx_plugin_path,
             bridge_in: false,
             scanning: false,
+            managed_revision,
+            scan_revision: managed_revision,
+            next_plugin_check: Instant::now(),
             mic_holders: HashSet::new(),
             config_save_at: None,
         };
@@ -424,6 +437,13 @@ impl Controller {
 
     fn tick(&mut self) {
         self.engine.collect_garbage();
+        if self.fx.is_some() && !self.scanning && Instant::now() >= self.next_plugin_check {
+            self.next_plugin_check = Instant::now() + Duration::from_millis(500);
+            if mico_config::plugins::revision(&self.opts.paths.plugins_dir) != self.managed_revision
+            {
+                self.start_scan();
+            }
+        }
         self.fx_tick();
         let mut events = Vec::new();
         self.engine.poll_events(|e| events.push(e));
@@ -745,6 +765,12 @@ impl Controller {
                     .map_err(|e| (ErrorCode::PluginNotFound, e))?;
                 Ok(id)
             })),
+            Request::AddEffectWithPreset { plugin, preset } => {
+                Some(self.effect_request(rid, |fx| {
+                    fx.add_with_preset(&plugin, Some(&preset))
+                        .map_err(|e| (ErrorCode::BadRequest, e))
+                }))
+            }
             Request::RemoveEffect { effect } => Some(self.effect_request(rid, |fx| {
                 let id = find_effect(fx, &effect)?;
                 fx.remove(&id).map_err(|e| (ErrorCode::EffectNotFound, e))?;
@@ -819,6 +845,7 @@ impl Controller {
             return;
         }
         self.scanning = true;
+        self.scan_revision = mico_config::plugins::revision(&self.opts.paths.plugins_dir);
         let exe = fx.exe().to_path_buf();
         let path = self.fx_plugin_path.clone();
         let cache = self.opts.paths.cache_dir.join("plugins.json");
@@ -842,8 +869,15 @@ impl Controller {
                     "plugin scan finished"
                 );
                 if let Some(fx) = self.fx.as_mut() {
+                    let root = &self.opts.paths.plugins_dir;
+                    let changed = self.scan_revision != self.managed_revision;
+                    let was_managed = changed && fx.uses_plugins_in(root);
                     fx.set_catalog(cat);
+                    if changed && (was_managed || fx.uses_plugins_in(root)) {
+                        fx.reload_host();
+                    }
                 }
+                self.managed_revision = self.scan_revision;
             }
             Err(e) => tracing::warn!(error = %e, "plugin scan failed"),
         }
@@ -851,8 +885,12 @@ impl Controller {
     }
 
     fn plugin_list(&self) -> PluginList {
+        let picks = mico_fx::picks::bundled().picks.clone();
         let Some(fx) = &self.fx else {
-            let mut l = PluginList::default();
+            let mut l = PluginList {
+                picks,
+                ..PluginList::default()
+            };
             if let Some(e) = &self.fx_error {
                 l.unavailable.insert("all".into(), e.clone());
             }
@@ -860,6 +898,7 @@ impl Controller {
         };
         let cat = fx.catalog();
         PluginList {
+            picks,
             plugins: cat
                 .plugins
                 .iter()

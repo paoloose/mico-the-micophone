@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod hints;
+pub mod picks;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -177,6 +178,20 @@ impl Fx {
         &self.catalog
     }
 
+    pub fn uses_plugins_in(&self, root: &Path) -> bool {
+        self.effects.iter().any(|effect| {
+            self.catalog
+                .find(&effect.spec.plugin)
+                .is_some_and(|plugin| Path::new(&plugin.path).starts_with(root))
+        })
+    }
+
+    pub fn reload_host(&mut self) {
+        self.stop_host();
+        self.restart_at = None;
+        self.resync();
+    }
+
     /// Replaces the effect list (start-up, from the configuration).
     pub fn load(&mut self, specs: Vec<EffectSpec>) {
         self.stop_host();
@@ -263,6 +278,14 @@ impl Fx {
 
     /// Adds `plugin` (a reference or a unique, case-insensitive name) at the end of the chain.
     pub fn add(&mut self, plugin: &str) -> Result<String, String> {
+        self.add_with_preset(plugin, None)
+    }
+
+    pub fn add_with_preset(
+        &mut self,
+        plugin: &str,
+        preset: Option<&str>,
+    ) -> Result<String, String> {
         let info = self
             .resolve(plugin)
             .ok_or_else(|| format!("no installed plugin '{plugin}' (try `mico plugins`)"))?;
@@ -272,13 +295,17 @@ impl Fx {
         if self.effects.len() >= mico_bridge::shm::MAX_EFFECTS {
             return Err("too many effects".into());
         }
+        let params = match preset {
+            Some(id) => picks::bundled().preset_values(&info, id)?,
+            None => BTreeMap::new(),
+        };
         let id = new_id();
         self.effects.push(Effect {
             spec: EffectSpec {
                 id: id.clone(),
                 plugin: info.reference.clone(),
                 enabled: true,
-                params: BTreeMap::new(),
+                params,
             },
             info: Some(info),
             values: Vec::new(),

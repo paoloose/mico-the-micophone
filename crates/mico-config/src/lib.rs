@@ -5,6 +5,7 @@
 //! by a *newer* Mico is never overwritten.
 
 pub mod paths;
+pub mod plugins;
 
 use std::path::{Path, PathBuf};
 

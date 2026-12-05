@@ -56,8 +56,8 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// Opens the plugin picker, types `query` into its search box and picks `name`.
-fn add_effect(h: &mut Harness<'static, MicoApp>, query: &str, name: &str) {
+/// Opens the plugin picker and types into its search box.
+fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
     settle(h);
     h.get_by_label("Add effect…").click();
     run_until(h, 5, "the picker", |h| {
@@ -67,16 +67,13 @@ fn add_effect(h: &mut Harness<'static, MicoApp>, query: &str, name: &str) {
     let search = h.get_by_role(egui::accesskit::Role::TextInput);
     search.click();
     search.type_text(query);
-    // a picker entry reads "<name> <vendor>"
+}
+
+fn add_button(name: &str) -> By<'static> {
     let prefix = format!("{name} ");
-    let exact = By::new()
+    By::new()
         .role(egui::accesskit::Role::Button)
-        .predicate(move |n| n.label().is_some_and(|l| l.starts_with(&prefix)));
-    run_until(h, 30, &format!("{name} in the picker"), |h| {
-        h.query(exact.clone()).is_some()
-    });
-    settle(h);
-    h.get(exact).click();
+        .predicate(move |n| n.label().is_some_and(|l| l.starts_with(&prefix)))
 }
 
 /// Lets the window catch up with what the daemon sent, as a person looks at the screen before
@@ -105,22 +102,16 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     }
     let stack = AudioStack::start(StackOptions::default()).expect("private PipeWire");
     let lsp = bins::fetched("lsp-1.2.37/extracted/usr/lib/clap");
+    let test_lsp = lsp.is_some();
     // a quiet mic, so the clip stands out
     let _mic = stack
         .fake_mic("test_mic", &sine(1000.0, -40.0, 48_000))
         .unwrap();
-    let plugin_path = lsp
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
     let d = stack
         .spawn_micod_with(
             &bins::micod(),
             CONFIG,
-            &[
-                ("MICO_PLUGIN_PATH", &plugin_path),
-                ("MICO_PLUGIN_PATH_ONLY", "1"),
-            ],
+            &[("MICO_PLUGIN_PATH", ""), ("MICO_PLUGIN_PATH_ONLY", "1")],
         )
         .unwrap();
     assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
@@ -151,19 +142,60 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
 
     // --- add Mico's own Input Sensitivity through the picker, searching like a user would
     let mut c = Client::connect(&d.socket, "e2e").unwrap();
-    add_effect(&mut h, "sensitivity", "Input Sensitivity");
+    let gate = "clap:site.paoloose.apps.mico.input-sensitivity";
+    assert!(
+        c.request(Request::AddEffectWithPreset {
+            plugin: gate.into(),
+            preset: "unknown".into(),
+        })
+        .is_err()
+    );
+    assert!(effects(&mut c).is_empty());
+    search_picker(&mut h, "sensitivity");
+    run_until(&mut h, 10, "preset menu", |h| {
+        h.query_by_label("Presets").is_some()
+    });
+    settle(&mut h);
+    h.get_by_label("Presets").click();
+    run_until(&mut h, 5, "automatic preset", |h| {
+        h.query_by_label("Automatic threshold").is_some()
+    });
+    h.get_by_label("Automatic threshold").click();
     run_until(&mut h, 10, "Input Sensitivity running", |_| {
-        effects(&mut c)
-            .iter()
-            .any(|e| e.name == "Input Sensitivity" && e.status == EffectStatus::Running)
+        effects(&mut c).iter().any(|e| {
+            e.plugin == gate && e.status == EffectStatus::Running && e.values.get(1) == Some(&1.0)
+        })
     });
     run_until(&mut h, 5, "its card", |h| {
         h.query_all_by_label("Threshold").count() > 0
     });
 
     // --- a real community plugin from a big bundle: LSP Compressor Mono
-    if lsp.is_some() {
-        add_effect(&mut h, "compressor mono", "Compressor Mono");
+    search_picker(&mut h, "compressor mono");
+    run_until(&mut h, 10, "the install link for a missing effect", |h| {
+        h.query_by_label("How to install").is_some()
+    });
+    let add = add_button("Compressor Mono");
+    assert!(h.query(add.clone()).is_none());
+    if let Some(lsp) = lsp {
+        let cli = bins::mico_bin_dir().join("mico");
+        let result = stack
+            .cmd(&cli)
+            .args(["plugin", "install"])
+            .arg(lsp.join("lsp-plugins.clap"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        run_until(&mut h, 20, "the installed compressor", |h| {
+            h.query(add.clone()).is_some()
+        });
+        settle(&mut h);
+        assert_eq!(h.query_all(add.clone()).count(), 1);
+        h.get(add).click();
         run_until(&mut h, 15, "Compressor Mono running", |_| {
             effects(&mut c)
                 .iter()
@@ -178,4 +210,32 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
         other => panic!("{other:?}"),
     };
     assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+    if test_lsp {
+        let cli = bins::mico_bin_dir().join("mico");
+        search_picker(&mut h, "compressor mono");
+        run_until(&mut h, 5, "catalog before removal", |h| {
+            h.query(add_button("Compressor Mono")).is_some()
+        });
+        let result = stack
+            .cmd(&cli)
+            .args(["plugin", "remove", "lsp-plugins.clap"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        run_until(&mut h, 10, "hot removal", |h| {
+            let active = effects(&mut c);
+            h.query_by_label("How to install").is_some()
+                && active.iter().any(|effect| {
+                    effect.plugin == "clap:in.lsp-plug.compressor_mono"
+                        && effect.status == EffectStatus::Missing
+                })
+                && active
+                    .iter()
+                    .any(|effect| effect.plugin == gate && effect.status == EffectStatus::Running)
+        });
+    }
 }

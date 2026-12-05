@@ -109,6 +109,14 @@ pub enum Cmd {
         /// Also list plugins Mico cannot use, with the reason.
         #[arg(long)]
         all: bool,
+        /// Show Mico Picks and where to get missing plugins.
+        #[arg(long)]
+        catalog: bool,
+    },
+    /// Manage native effect files in Mico's local plugin directory.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCmd,
     },
     /// Effects on your microphone (list them when no action is given).
     Fx {
@@ -158,12 +166,29 @@ pub enum DebugCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum PluginCmd {
+    /// Print the Mico plugin directory.
+    Dir,
+    /// List files managed by Mico.
+    List,
+    /// Copy a trusted local .clap, .so, or .lv2 artifact into Mico.
+    Install { path: PathBuf },
+    /// Remove a managed artifact by filename.
+    Remove { name: std::ffi::OsString },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum FxCmd {
     /// List effects and their controls.
     #[command(alias = "ls")]
     List,
     /// Add an effect at the end of the chain (plugin name or reference, see `mico plugins`).
-    Add { plugin: String },
+    Add {
+        plugin: String,
+        /// Start with a preset from `mico plugins --catalog`.
+        #[arg(long)]
+        preset: Option<String>,
+    },
     /// Remove an effect (by name or id).
     #[command(alias = "rm")]
     Remove { effect: String },

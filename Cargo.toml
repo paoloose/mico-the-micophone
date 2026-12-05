@@ -47,6 +47,7 @@ blake3 = "1.8.9"
 libc = "0.2"
 clap-sys = "0.6.0"
 libloading = "0.8.9"
+url = "2"
 
 # tests
 proptest = "1.12.0"

@@ -1,5 +1,7 @@
 //! Effects: installed plugins, their controls, and the effects inserted on the microphone.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Plugin format.
@@ -106,6 +108,53 @@ impl PluginInfo {
     pub fn param(&self, key: &str) -> Option<&ParamInfo> {
         self.params.iter().find(|p| p.key == key)
     }
+}
+
+/// A reviewed entry in the catalog shipped with Mico.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginPick {
+    pub reference: String,
+    pub name: String,
+    pub publisher: String,
+    pub description: String,
+    pub tested_version: String,
+    #[serde(default)]
+    pub bundled: bool,
+    #[serde(default)]
+    pub sources: Vec<PluginSource>,
+    #[serde(default)]
+    pub presets: Vec<PluginPreset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginSource {
+    pub label: String,
+    pub url: String,
+}
+
+impl PluginSource {
+    /// URLs are handed off to the desktop browser only after a user clicks.
+    pub fn https_url(&self) -> Option<url::Url> {
+        if !self.url.starts_with("https://")
+            || self.url.contains('\\')
+            || self
+                .url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        let url = url::Url::parse(&self.url).ok()?;
+        (url.domain().is_some() && url.username().is_empty() && url.password().is_none())
+            .then_some(url)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginPreset {
+    pub id: String,
+    pub name: String,
+    pub values: BTreeMap<String, f32>,
 }
 
 /// Health of an inserted effect.

@@ -1,12 +1,13 @@
 //! The Effects area of the Microphone card: the chain, generic controls built from each
 //! plugin's description, the Discord-style threshold bar, "Test mic" and the plugin picker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, Ui, Vec2};
 use mico_ipc::{
-    EffectInfo, EffectStatus, ParamInfo, ParamKind, PluginFormat, PluginList, Request, Widget,
+    EffectInfo, EffectStatus, ParamInfo, ParamKind, PluginFormat, PluginList, PluginPick, Request,
+    Widget,
 };
 
 use crate::app::MicoApp;
@@ -22,6 +23,8 @@ pub struct EffectsState {
     pub plugins: Option<PluginList>,
     pub picker_open: bool,
     pub query: String,
+    format: Option<PluginFormat>,
+    focus_search: bool,
     /// "Test mic" is on (this window holds the mic open).
     pub testing: bool,
     last_sent: HashMap<(String, String), Instant>,
@@ -103,6 +106,82 @@ fn status_line(e: &EffectInfo) -> Option<(String, Color32)> {
         EffectStatus::Failed { reason } => Some((format!("failed: {reason}"), theme::LIVE)),
         EffectStatus::Missing => Some(("plugin not installed".into(), theme::LIVE)),
     }
+}
+
+fn pick_row(
+    ui: &mut Ui,
+    list: &PluginList,
+    pick: &PluginPick,
+    chosen: &mut Option<Request>,
+    install_url: &mut Option<String>,
+) {
+    let installed = list.installed(&pick.reference);
+    ui.push_id(&pick.reference, |ui| {
+        egui::Frame::new()
+            .fill(theme::CONTROL.gamma_multiply(0.6))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::same(9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| match installed {
+                    Some(plugin) if plugin.unsupported.is_none() => {
+                        if ui
+                            .add(egui::Button::new(&pick.name).right_text("Add"))
+                            .on_hover_text(&pick.reference)
+                            .clicked()
+                        {
+                            *chosen = Some(Request::AddEffect {
+                                plugin: pick.reference.clone(),
+                            });
+                        }
+                        if !pick.presets.is_empty() {
+                            ui.menu_button("Presets", |ui| {
+                                for preset in &pick.presets {
+                                    if ui.button(&preset.name).clicked() {
+                                        *chosen = Some(Request::AddEffectWithPreset {
+                                            plugin: pick.reference.clone(),
+                                            preset: preset.id.clone(),
+                                        });
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    _ => {
+                        ui.label(RichText::new(&pick.name).strong());
+                        if installed.is_none() && !list.scanning && !pick.sources.is_empty() {
+                            ui.menu_button("How to install", |ui| {
+                                for source in &pick.sources {
+                                    if let Some(url) = source.https_url()
+                                        && ui
+                                            .button(&source.label)
+                                            .on_hover_text(url.as_str())
+                                            .clicked()
+                                    {
+                                        *install_url = Some(url.into());
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+                ui.label(&pick.description);
+                let detail = format!("{} · tested {}", pick.publisher, pick.tested_version);
+                ui.label(RichText::new(detail).small().color(theme::DIM));
+                if let Some(reason) = installed.and_then(|plugin| plugin.unsupported.as_deref()) {
+                    ui.label(RichText::new(reason).small().color(theme::WARN));
+                } else if installed.is_none() && !list.scanning {
+                    let message = if pick.bundled {
+                        "Install the bundled effect with Mico, then rescan."
+                    } else {
+                        "Rescan after installing."
+                    };
+                    ui.label(RichText::new(message).small().color(theme::DIM));
+                }
+            });
+    });
 }
 
 impl MicoApp {
@@ -207,6 +286,8 @@ impl MicoApp {
                 if ui.button("Add effect…").clicked() {
                     self.fx.picker_open = true;
                     self.fx.query.clear();
+                    self.fx.format = None;
+                    self.fx.focus_search = true;
                     self.link.send(Request::ListPlugins);
                 }
                 let label = if self.fx.testing {
@@ -294,18 +375,37 @@ impl MicoApp {
         }
         let mut open = true;
         let mut chosen = None;
+        let mut install_url = None;
         egui::Window::new("Add effect")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([380.0, 420.0])
+            .default_size([440.0, 465.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let search = ui.add(
                         egui::TextEdit::singleline(&mut self.fx.query)
-                            .hint_text("Search")
-                            .desired_width(ui.available_width() - 90.0),
+                            .hint_text("Search effects")
+                            .desired_width((ui.available_width() - 195.0).max(100.0)),
                     );
+                    if std::mem::take(&mut self.fx.focus_search) {
+                        search.request_focus();
+                    }
+                    egui::ComboBox::from_id_salt("plugin-format")
+                        .selected_text(self.fx.format.map_or("All formats", PluginFormat::label))
+                        .width(87.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.fx.format, None, "All formats");
+                            for format in
+                                [PluginFormat::Clap, PluginFormat::Lv2, PluginFormat::Ladspa]
+                            {
+                                ui.selectable_value(
+                                    &mut self.fx.format,
+                                    Some(format),
+                                    format.label(),
+                                );
+                            }
+                        });
                     if ui.button("Rescan").clicked() {
                         self.link.send(Request::RescanPlugins);
                         if let Some(l) = self.fx.plugins.as_mut() {
@@ -326,18 +426,57 @@ impl MicoApp {
                     );
                 }
                 let q = self.fx.query.to_lowercase();
+                let matches = |text: &str| q.is_empty() || text.to_lowercase().contains(&q);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let pick_refs: HashSet<_> = list
+                        .picks
+                        .iter()
+                        .map(|pick| pick.reference.as_str())
+                        .collect();
+                    let mut shown_picks = false;
+                    for pick in &list.picks {
+                        if self.fx.format.is_some_and(|format| {
+                            pick.reference.split_once(':').map(|(prefix, _)| prefix)
+                                != Some(format.prefix())
+                        }) {
+                            continue;
+                        }
+                        if !matches(&pick.name)
+                            && !matches(&pick.publisher)
+                            && !matches(&pick.reference)
+                            && !list
+                                .installed(&pick.reference)
+                                .is_some_and(|p| matches(&p.name))
+                        {
+                            continue;
+                        }
+                        if !shown_picks {
+                            ui.label(theme::caption("Mico Picks").color(theme::ACCENT));
+                            shown_picks = true;
+                        }
+                        pick_row(ui, list, pick, &mut chosen, &mut install_url);
+                    }
+                    let mut shown_installed = false;
                     for fmt in [PluginFormat::Clap, PluginFormat::Lv2, PluginFormat::Ladspa] {
+                        if self.fx.format.is_some_and(|filter| filter != fmt) {
+                            continue;
+                        }
                         let items: Vec<_> = list
                             .plugins
                             .iter()
                             .filter(|p| p.format == fmt)
-                            .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+                            .filter(|p| !pick_refs.contains(p.reference.as_str()))
+                            .filter(|p| matches(&p.name))
                             .collect();
                         if items.is_empty() {
                             continue;
                         }
+                        if !shown_installed && !list.picks.is_empty() {
+                            ui.add_space(5.0);
+                            ui.label(theme::caption("Other installed effects"));
+                        }
+                        shown_installed = true;
                         ui.add_space(4.0);
                         ui.label(theme::caption(fmt.label()));
                         for p in items {
@@ -349,7 +488,9 @@ impl MicoApp {
                                         ))
                                         .on_hover_text(&p.reference);
                                     if r.clicked() {
-                                        chosen = Some(p.reference.clone());
+                                        chosen = Some(Request::AddEffect {
+                                            plugin: p.reference.clone(),
+                                        });
                                     }
                                 }
                                 Some(why) => {
@@ -361,20 +502,24 @@ impl MicoApp {
                             }
                         }
                     }
-                    if list.plugins.is_empty() && !list.scanning {
-                        ui.label(
-                            RichText::new(
-                                "No plugins found. Install LV2, LADSPA or CLAP plugins (for \
-                                 example noise-suppression-for-voice) and press Rescan.",
-                            )
-                            .color(theme::DIM),
-                        );
+                    if !shown_picks && !shown_installed && !list.scanning {
+                        ui.label(RichText::new("No matching plugins.").color(theme::DIM));
                     }
                 });
             });
-        if let Some(plugin) = chosen {
-            self.link.send(Request::AddEffect { plugin });
+        if let Some(request) = chosen {
+            self.link.send(request);
             open = false;
+        }
+        if let Some(url) = install_url {
+            match std::process::Command::new("xdg-open").arg(url).spawn() {
+                Ok(mut browser) => {
+                    std::thread::spawn(move || {
+                        let _ = browser.wait();
+                    });
+                }
+                Err(e) => self.toast(format!("Could not open the browser: {e}")),
+            }
         }
         self.fx.picker_open = open;
     }

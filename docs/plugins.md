@@ -23,12 +23,40 @@ removed, and tuned with the controls the plugin offers. Turn on **Test mic** to 
 and tune the effects before a call (the mic stays open while it is on; nobody hears you unless
 an app is using Mico Mic). While effects are on, *Hear myself* plays your processed voice.
 
+**Mico Picks** appears at the top of the picker. Use **How to install** to open a package
+page or upstream release for a missing effect. After installing, press **Rescan** and add
+the effect. The **Presets** menu, where available, adds an effect with preset settings.
+Each Mico release includes an offline copy of the catalog.
+
+Linux CLAP, LV2, and LADSPA plugins you use with Carla can appear here too. Mico scans
+the same plugin files in the standard directories. If Carla uses a custom plugin
+directory, set `MICO_PLUGIN_PATH` when starting Mico to include it.
+
+### Mico's managed plugin directory
+
+```sh
+mico plugin dir
+mico plugin list
+mico plugin install ~/Downloads/my-effect.clap
+mico plugin remove my-effect.clap
+```
+
+The managed directory defaults to `$XDG_DATA_HOME/mico/plugins`, usually
+`~/.local/share/mico/plugins`. Set an absolute `MICO_HOME` for a portable profile with
+`plugins/`, `clips/`, `cache/`, `state/`, `run/`, and its own configuration and clip
+library. Set it in the environment for both the daemon and clients. The manager accepts
+trusted local CLAP files, LADSPA libraries, and complete LV2 bundles. When the managed
+directory changes, the running daemon refreshes the picker automatically and reloads
+affected effects. System package installs and custom Carla paths still use **Rescan**.
+
 From a terminal:
 
 ```sh
 mico plugins                        # what is installed (--all also lists unusable ones)
 mico plugins --rescan               # after installing new plugins
+mico plugins --catalog              # Mico Picks, including effects you can install
 mico fx add "Input Sensitivity"     # by name or reference (clap:…, lv2:…, ladspa:…)
+mico fx add "Input Sensitivity" --preset automatic
 mico fx                             # the chain, with every control and its key
 mico fx set input-sensitivity threshold -45
 mico fx set input-sensitivity automatic on
@@ -156,6 +184,8 @@ micod (audio callback)                          mico-fx-host
   times within a minute is turned off and reported.
 - Plugin discovery runs each CLAP and LADSPA library in its own short-lived process (a broken
   plugin cannot spoil the scan) and is cached in `~/.cache/mico/plugins.json`.
+- Native plugins run with your user account's permissions during scanning and playback.
+  Install plugins from publishers or package repositories you trust.
 
 ## Writing a plugin
 

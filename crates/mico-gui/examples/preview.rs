@@ -108,6 +108,7 @@ fn plugin_list() -> mico_ipc::PluginList {
         unsupported: bad.map(Into::into),
     };
     mico_ipc::PluginList {
+        picks: mico_fx::picks::bundled().picks.clone(),
         plugins: vec![
             p(
                 "clap:site.paoloose.apps.mico.input-sensitivity",
@@ -117,7 +118,7 @@ fn plugin_list() -> mico_ipc::PluginList {
                 None,
             ),
             p(
-                "lv2:rnnoise",
+                "lv2:https://github.com/werman/noise-suppression-for-voice#mono",
                 PluginFormat::Lv2,
                 "RNNoise suppression for voice",
                 "werman",

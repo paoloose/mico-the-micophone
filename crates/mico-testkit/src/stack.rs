@@ -295,6 +295,7 @@ impl AudioStack {
             "PIPEWIRE_REMOTE",
             "PIPEWIRE_CORE",
             "MICO_BACKEND",
+            "MICO_HOME",
             "NOTIFY_SOCKET",
         ] {
             c.env_remove(k);

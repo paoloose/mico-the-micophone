@@ -8,7 +8,7 @@ pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Builds the daemon, the effects host and Mico's own plugin (debug, as users would run a
+/// Builds the CLI, daemon, effects host and Mico's own plugin (debug, as users would run a
 /// development build) once per test process, and returns the directory holding them.
 /// `MICO_BIN_DIR` points at already-built binaries instead (for example installed ones).
 pub fn mico_bin_dir() -> PathBuf {
@@ -20,6 +20,8 @@ pub fn mico_bin_dir() -> PathBuf {
         let st = std::process::Command::new(env!("CARGO"))
             .args(["build", "-q"])
             .args([
+                "-p",
+                "mico-cli",
                 "-p",
                 "mico-daemon",
                 "-p",

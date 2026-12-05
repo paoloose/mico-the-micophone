@@ -1,0 +1,50 @@
+version = 1
+
+[[picks]]
+reference = "clap:site.paoloose.apps.mico.input-sensitivity"
+name = "Input Sensitivity"
+publisher = "Mico the Micophone"
+description = "Silence background noise whenever you stop talking."
+tested_version = "0.1.0"
+bundled = true
+
+[[picks.presets]]
+id = "automatic"
+name = "Automatic threshold"
+values = { "1" = 1.0 }
+
+[[picks]]
+reference = "clap:in.lsp-plug.compressor_mono"
+name = "Compressor Mono"
+publisher = "LSP Plugins"
+description = "Even out loud and quiet parts of your voice."
+tested_version = "1.2.37"
+sources = [
+  { label = "Debian · lsp-plugins-clap", url = "https://packages.debian.org/sid/lsp-plugins-clap" },
+  { label = "LSP downloads", url = "https://lsp-plug.in/?page=download" },
+]
+
+[[picks]]
+reference = "lv2:https://github.com/werman/noise-suppression-for-voice#mono"
+name = "RNNoise (LV2)"
+publisher = "werman"
+description = "Reduce background noise while keeping speech clear."
+tested_version = "1.22"
+sources = [
+  { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
+]
+
+[[picks]]
+reference = "ladspa:9354877"
+name = "RNNoise (LADSPA)"
+publisher = "werman"
+description = "Reduce background noise with the LADSPA build of RNNoise."
+tested_version = "1.22"
+sources = [
+  { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
+]
+
+[[picks.presets]]
+id = "lower-latency"
+name = "Lower latency"
+values = { "4" = 0.0 }

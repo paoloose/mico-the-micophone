@@ -11,6 +11,8 @@ pub struct Paths {
     pub library_file: PathBuf,
     /// `$XDG_DATA_HOME/mico/clips/` — imported clip files are copied here.
     pub clips_dir: PathBuf,
+    /// Native effects installed by the user through Mico.
+    pub plugins_dir: PathBuf,
     /// `$XDG_CACHE_HOME/mico/pcm/` — decoded audio, safe to delete.
     pub cache_dir: PathBuf,
     /// `$XDG_STATE_HOME/mico/` — logs.
@@ -32,6 +34,17 @@ fn home() -> PathBuf {
 impl Paths {
     /// Resolves locations from the XDG environment variables.
     pub fn from_env() -> Self {
+        if let Some(root) = env_dir("MICO_HOME") {
+            return Self {
+                config_file: root.join("config.toml"),
+                library_file: root.join("library.toml"),
+                clips_dir: root.join("clips"),
+                plugins_dir: root.join("plugins"),
+                cache_dir: root.join("cache"),
+                state_dir: root.join("state"),
+                runtime_dir: root.join("run"),
+            };
+        }
         let h = home();
         let config = env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| h.join(".config"));
         let data = env_dir("XDG_DATA_HOME").unwrap_or_else(|| h.join(".local/share"));
@@ -52,6 +65,7 @@ impl Paths {
             config_file: config.join("mico").join("config.toml"),
             library_file: data.join("mico").join("library.toml"),
             clips_dir: data.join("mico").join("clips"),
+            plugins_dir: data.join("mico").join("plugins"),
             cache_dir: cache.join("mico").join("pcm"),
             state_dir: state.join("mico"),
             runtime_dir: runtime.join("mico"),

@@ -190,6 +190,47 @@ fn print_plugins(l: &PluginList, query: Option<&str>, all: bool) {
     }
 }
 
+fn print_picks(list: &PluginList, query: Option<&str>) {
+    let query = query.map(str::to_lowercase);
+    let mut matched = false;
+    for pick in &list.picks {
+        if query.as_ref().is_some_and(|q| {
+            [&pick.name, &pick.publisher, &pick.reference]
+                .into_iter()
+                .all(|field| !field.to_lowercase().contains(q))
+        }) {
+            continue;
+        }
+        matched = true;
+        let installed = list.installed(&pick.reference);
+        let status = match installed {
+            Some(plugin) => plugin.unsupported.as_deref().unwrap_or("installed"),
+            None if list.scanning => "checking installed plugins",
+            None => "not installed",
+        };
+        println!("{} · {} ({status})", pick.name, pick.publisher);
+        println!("  {}", pick.description);
+        println!(
+            "  {} · tested version {}",
+            pick.reference, pick.tested_version
+        );
+        if installed.is_none() && !list.scanning {
+            for source in &pick.sources {
+                println!("  {}  {}", source.label, source.url);
+            }
+            if pick.bundled {
+                println!("  Install the bundled effect with Mico.");
+            }
+        }
+        for preset in &pick.presets {
+            println!("  Preset: {} ({})", preset.name, preset.id);
+        }
+    }
+    if !matched {
+        println!("No matching Mico Picks.");
+    }
+}
+
 /// Parses "on"/"off"/numbers for `mico fx set`.
 fn parse_value(s: &str) -> Res<f32> {
     match s.to_ascii_lowercase().as_str() {
@@ -286,6 +327,7 @@ fn run(cli: Cli) -> Res<()> {
     match cli.cmd {
         Cmd::Daemon { action } => return daemon(&paths, action),
         Cmd::Doctor { report } => return doctor(&paths, json, report),
+        Cmd::Plugin { action } => return plugin(&paths.plugins_dir, action, json),
         Cmd::Logs { follow, lines } => return logs(&paths, follow, lines),
         Cmd::Debug {
             action: DebugCmd::Record { secs, file },
@@ -510,7 +552,12 @@ fn run(cli: Cli) -> Res<()> {
                 }
             }
         }
-        Cmd::Plugins { query, rescan, all } => {
+        Cmd::Plugins {
+            query,
+            rescan,
+            all,
+            catalog,
+        } => {
             if rescan {
                 req(
                     &mut c,
@@ -528,9 +575,14 @@ fn run(cli: Cli) -> Res<()> {
                     }
                 }
             }
-            if let Response::Plugins(l) = req(&mut c, Request::ListPlugins)? {
+            if let Response::Plugins(mut l) = req(&mut c, Request::ListPlugins)? {
                 if json {
+                    if !catalog {
+                        l.picks.clear();
+                    }
                     print_json(&l)
+                } else if catalog {
+                    print_picks(&l, query.as_deref())
                 } else {
                     print_plugins(&l, query.as_deref(), all)
                 }
@@ -540,7 +592,13 @@ fn run(cli: Cli) -> Res<()> {
             let action = action.unwrap_or(FxCmd::List);
             let r = match action {
                 FxCmd::List => req(&mut c, Request::ListEffects)?,
-                FxCmd::Add { plugin } => req(&mut c, Request::AddEffect { plugin })?,
+                FxCmd::Add { plugin, preset } => {
+                    let request = match preset {
+                        Some(preset) => Request::AddEffectWithPreset { plugin, preset },
+                        None => Request::AddEffect { plugin },
+                    };
+                    req(&mut c, request)?
+                }
                 FxCmd::Remove { effect } => req(&mut c, Request::RemoveEffect { effect })?,
                 FxCmd::On { effect } => {
                     req(&mut c, Request::SetEffectEnabled { effect, on: true })?
@@ -620,11 +678,52 @@ fn run(cli: Cli) -> Res<()> {
             println!("Log level changed. See it with: mico logs -f");
         }
         Cmd::Daemon { .. }
+        | Cmd::Plugin { .. }
         | Cmd::Doctor { .. }
         | Cmd::Logs { .. }
         | Cmd::Debug {
             action: DebugCmd::Record { .. },
         } => unreachable!("handled above"),
+    }
+    Ok(())
+}
+
+fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
+    use mico_config::plugins;
+    let print_path = |path: &Path| {
+        if json {
+            print_json(&path.to_string_lossy());
+        } else {
+            println!("{}", path.display());
+        }
+    };
+    let plugin_error = |err: std::io::Error| Failure::Usage(err.to_string());
+    match action {
+        PluginCmd::Dir => print_path(root),
+        PluginCmd::List => {
+            let paths = plugins::artifacts(root).map_err(plugin_error)?;
+            if json {
+                print_json(
+                    &paths
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>(),
+                );
+            } else {
+                for path in paths {
+                    print_path(&path);
+                }
+            }
+        }
+        PluginCmd::Install { path } => {
+            print_path(&plugins::install(root, &path).map_err(plugin_error)?);
+        }
+        PluginCmd::Remove { name } => {
+            plugins::remove(root, &name).map_err(plugin_error)?;
+            if json {
+                print_json(&name.to_string_lossy());
+            }
+        }
     }
     Ok(())
 }
