@@ -22,6 +22,7 @@ mico-backend = { path = "crates/mico-backend" }
 mico-testkit = { path = "crates/mico-testkit" }
 mico-bridge = { path = "crates/mico-bridge" }
 mico-fx = { path = "crates/mico-fx" }
+mico-clap = { path = "crates/mico-clap" }
 
 # audio / dsp
 rtrb = "0.4.1"
@@ -43,6 +44,8 @@ clap = { version = "4.6.10", features = ["derive"] }
 ulid = { version = "3.0.0", features = ["serde"] }
 blake3 = "1.8.9"
 libc = "0.2"
+clap-sys = "0.6.0"
+libloading = "0.8.9"
 
 # tests
 proptest = "1.12.0"

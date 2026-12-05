@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(std::mem::align_of::<Header>(), 64);
         assert_eq!(IN_OFF % 64, 0);
         assert_eq!(OUT_OFF % 64, 0);
-        assert!(REGION_LEN >= OUT_OFF + RING_BYTES);
+        const { assert!(REGION_LEN >= OUT_OFF + RING_BYTES) };
     }
 
     #[test]

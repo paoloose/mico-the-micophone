@@ -1,0 +1,15 @@
+[package]
+name = "mico-clap"
+description = "A tiny framework for writing CLAP audio effects in Rust (used by Mico's own plugins)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+clap-sys = { workspace = true }
+
+[lints]
+workspace = true

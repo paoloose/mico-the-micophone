@@ -1,0 +1,356 @@
+//! Plugins used by Mico's tests:
+//!
+//! - CLAP `mico.test.gain` (param 0 = gain in dB), `mico.test.delay` (reports 64 samples of
+//!   latency and delays by that much), `mico.test.crash` (aborts on its 10th block),
+//!   `mico.test.hang` (stops returning from `process` on its 10th block);
+//! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
+//! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port), whose
+//!   bundle is in `lv2/` next to this crate (the test copies the library into it).
+
+use std::ffi::{c_char, c_int, c_ulong, c_void};
+
+use mico_clap::{Info, Param, Plugin, export_clap};
+
+pub struct Gain {
+    g: f32,
+}
+
+impl Plugin for Gain {
+    const INFO: Info = Info {
+        id: c"mico.test.gain",
+        name: c"Test gain",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[Param {
+        id: 0,
+        name: "Gain",
+        min: -60.0,
+        max: 12.0,
+        default: 0.0,
+        stepped: false,
+        unit: "dB",
+    }];
+    fn new(_sr: f32, _max: u32) -> Self {
+        Gain { g: 1.0 }
+    }
+    fn set_param(&mut self, _id: u32, v: f64) {
+        self.g = 10f32.powf(v as f32 / 20.0);
+    }
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        for (o, i) in o[0].iter_mut().zip(i[0]) {
+            *o = i * self.g;
+        }
+    }
+}
+
+pub struct Delay {
+    line: Vec<f32>,
+    pos: usize,
+}
+
+impl Plugin for Delay {
+    const INFO: Info = Info {
+        id: c"mico.test.delay",
+        name: c"Test delay",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[];
+    fn new(_sr: f32, _max: u32) -> Self {
+        Delay {
+            line: vec![0.0; 64],
+            pos: 0,
+        }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        for (o, i) in o[0].iter_mut().zip(i[0]) {
+            *o = self.line[self.pos];
+            self.line[self.pos] = *i;
+            self.pos = (self.pos + 1) % 64;
+        }
+    }
+    fn latency(&self) -> u32 {
+        64
+    }
+}
+
+pub struct Crash {
+    blocks: u32,
+}
+
+impl Plugin for Crash {
+    const INFO: Info = Info {
+        id: c"mico.test.crash",
+        name: c"Test crash",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[];
+    fn new(_sr: f32, _max: u32) -> Self {
+        Crash { blocks: 0 }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        self.blocks += 1;
+        if self.blocks == 10 {
+            std::process::abort();
+        }
+        o[0].copy_from_slice(i[0]);
+    }
+}
+
+pub struct Hang {
+    blocks: u32,
+}
+
+impl Plugin for Hang {
+    const INFO: Info = Info {
+        id: c"mico.test.hang",
+        name: c"Test hang",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[];
+    fn new(_sr: f32, _max: u32) -> Self {
+        Hang { blocks: 0 }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        self.blocks += 1;
+        if self.blocks >= 10 {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        o[0].copy_from_slice(i[0]);
+    }
+}
+
+export_clap!(Gain, Delay, Crash, Hang);
+
+// ------------------------------------------------------------------------- LADSPA
+
+#[repr(C)]
+pub struct RangeHint {
+    hint: c_int,
+    lower: f32,
+    upper: f32,
+}
+
+#[repr(C)]
+pub struct Descriptor {
+    unique_id: c_ulong,
+    label: *const c_char,
+    properties: c_int,
+    name: *const c_char,
+    maker: *const c_char,
+    copyright: *const c_char,
+    port_count: c_ulong,
+    port_descriptors: *const c_int,
+    port_names: *const *const c_char,
+    port_range_hints: *const RangeHint,
+    implementation_data: *mut c_void,
+    instantiate: unsafe extern "C" fn(*const Descriptor, c_ulong) -> *mut c_void,
+    connect_port: unsafe extern "C" fn(*mut c_void, c_ulong, *mut f32),
+    activate: Option<unsafe extern "C" fn(*mut c_void)>,
+    run: unsafe extern "C" fn(*mut c_void, c_ulong),
+    run_adding: Option<unsafe extern "C" fn(*mut c_void, c_ulong)>,
+    set_run_adding_gain: Option<unsafe extern "C" fn(*mut c_void, f32)>,
+    deactivate: Option<unsafe extern "C" fn(*mut c_void)>,
+    cleanup: unsafe extern "C" fn(*mut c_void),
+}
+
+struct LGain {
+    ports: [*mut f32; 4],
+}
+
+unsafe extern "C" fn l_inst(_d: *const Descriptor, _sr: c_ulong) -> *mut c_void {
+    Box::into_raw(Box::new(LGain {
+        ports: [std::ptr::null_mut(); 4],
+    }))
+    .cast()
+}
+unsafe extern "C" fn l_connect(h: *mut c_void, port: c_ulong, data: *mut f32) {
+    // SAFETY: h is our LGain.
+    let g = unsafe { &mut *h.cast::<LGain>() };
+    if (port as usize) < 4 {
+        g.ports[port as usize] = data;
+    }
+}
+unsafe extern "C" fn l_run(h: *mut c_void, n: c_ulong) {
+    // SAFETY: all ports connected by the host before run.
+    unsafe {
+        let g = &*h.cast::<LGain>();
+        let gain = *g.ports[0];
+        let input = std::slice::from_raw_parts(g.ports[1], n as usize);
+        let out = std::slice::from_raw_parts_mut(g.ports[2], n as usize);
+        let mut peak = 0.0f32;
+        for (o, i) in out.iter_mut().zip(input) {
+            *o = i * gain;
+            peak = peak.max(i.abs());
+        }
+        *g.ports[3] = peak;
+    }
+}
+unsafe extern "C" fn l_cleanup(h: *mut c_void) {
+    // SAFETY: created by l_inst.
+    drop(unsafe { Box::from_raw(h.cast::<LGain>()) });
+}
+
+#[repr(transparent)]
+struct SyncDescriptor(Descriptor);
+// SAFETY: static, immutable.
+unsafe impl Sync for SyncDescriptor {}
+#[repr(transparent)]
+struct SyncNames([*const c_char; 4]);
+unsafe impl Sync for SyncNames {}
+
+static PORTS: [c_int; 4] = [0x1 | 0x4, 0x1 | 0x8, 0x2 | 0x8, 0x2 | 0x4];
+static NAMES: SyncNames = SyncNames([
+    c"Gain".as_ptr(),
+    c"In".as_ptr(),
+    c"Out".as_ptr(),
+    c"Peak".as_ptr(),
+]);
+static HINTS: [RangeHint; 4] = [
+    RangeHint {
+        hint: 0x1 | 0x2 | 0x240,
+        lower: 0.0,
+        upper: 4.0,
+    },
+    RangeHint {
+        hint: 0,
+        lower: 0.0,
+        upper: 0.0,
+    },
+    RangeHint {
+        hint: 0,
+        lower: 0.0,
+        upper: 0.0,
+    },
+    RangeHint {
+        hint: 0x1 | 0x2,
+        lower: 0.0,
+        upper: 1.0,
+    },
+];
+
+static DESC: SyncDescriptor = SyncDescriptor(Descriptor {
+    unique_id: 4242,
+    label: c"mico_test_gain".as_ptr(),
+    properties: 0,
+    name: c"Mico test gain (LADSPA)".as_ptr(),
+    maker: c"Mico tests".as_ptr(),
+    copyright: c"GPL".as_ptr(),
+    port_count: 4,
+    port_descriptors: PORTS.as_ptr(),
+    port_names: NAMES.0.as_ptr(),
+    port_range_hints: HINTS.as_ptr(),
+    implementation_data: std::ptr::null_mut(),
+    instantiate: l_inst,
+    connect_port: l_connect,
+    activate: None,
+    run: l_run,
+    run_adding: None,
+    set_run_adding_gain: None,
+    deactivate: None,
+    cleanup: l_cleanup,
+});
+
+/// # Safety
+/// LADSPA entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ladspa_descriptor(index: c_ulong) -> *const Descriptor {
+    if index == 0 {
+        &DESC.0
+    } else {
+        std::ptr::null()
+    }
+}
+
+// ------------------------------------------------------------------------- LV2
+
+#[repr(C)]
+pub struct Lv2Descriptor {
+    uri: *const c_char,
+    instantiate: unsafe extern "C" fn(
+        *const Lv2Descriptor,
+        f64,
+        *const c_char,
+        *const *const c_void,
+    ) -> *mut c_void,
+    connect_port: unsafe extern "C" fn(*mut c_void, u32, *mut c_void),
+    activate: Option<unsafe extern "C" fn(*mut c_void)>,
+    run: unsafe extern "C" fn(*mut c_void, u32),
+    deactivate: Option<unsafe extern "C" fn(*mut c_void)>,
+    cleanup: unsafe extern "C" fn(*mut c_void),
+    extension_data: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
+}
+
+struct V2Gain {
+    ports: [*mut f32; 5],
+}
+
+unsafe extern "C" fn v_inst(
+    _d: *const Lv2Descriptor,
+    _sr: f64,
+    _b: *const c_char,
+    _f: *const *const c_void,
+) -> *mut c_void {
+    Box::into_raw(Box::new(V2Gain {
+        ports: [std::ptr::null_mut(); 5],
+    }))
+    .cast()
+}
+unsafe extern "C" fn v_connect(h: *mut c_void, port: u32, data: *mut c_void) {
+    // SAFETY: h is our V2Gain.
+    let g = unsafe { &mut *h.cast::<V2Gain>() };
+    if (port as usize) < 5 {
+        g.ports[port as usize] = data.cast();
+    }
+}
+unsafe extern "C" fn v_run(h: *mut c_void, n: u32) {
+    // SAFETY: control and audio ports connected (port 4 is the atom port, unused).
+    unsafe { l_run(h, n as c_ulong) }
+}
+unsafe extern "C" fn v_cleanup(h: *mut c_void) {
+    // SAFETY: created by v_inst.
+    drop(unsafe { Box::from_raw(h.cast::<V2Gain>()) });
+}
+
+#[repr(transparent)]
+struct SyncLv2(Lv2Descriptor);
+// SAFETY: static, immutable.
+unsafe impl Sync for SyncLv2 {}
+
+static LV2_DESC: SyncLv2 = SyncLv2(Lv2Descriptor {
+    uri: c"urn:mico:test:gain".as_ptr(),
+    instantiate: v_inst,
+    connect_port: v_connect,
+    activate: None,
+    run: v_run,
+    deactivate: None,
+    cleanup: v_cleanup,
+    extension_data: None,
+});
+
+/// # Safety
+/// LV2 entry point.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lv2_descriptor(index: u32) -> *const Lv2Descriptor {
+    if index == 0 {
+        &LV2_DESC.0
+    } else {
+        std::ptr::null()
+    }
+}

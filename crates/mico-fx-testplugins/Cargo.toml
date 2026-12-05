@@ -1,0 +1,19 @@
+[package]
+name = "mico-fx-testplugins"
+description = "Test plugins (CLAP + LADSPA) for Mico's effects host; not installed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mico-clap.workspace = true
+
+[lints]
+workspace = true

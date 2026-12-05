@@ -50,6 +50,9 @@ pub enum ToHost {
     Add {
         id: String,
         plugin: String,
+        /// File or bundle the plugin was found in by the last scan.
+        #[serde(default)]
+        path: String,
         index: usize,
         enabled: bool,
         #[serde(default)]
@@ -115,6 +118,30 @@ pub enum FromHost {
     },
 }
 
+/// Result of scanning the system for plugins (`mico-fx-host --scan`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub plugins: Vec<PluginInfo>,
+    /// Files that could not be scanned.
+    #[serde(default)]
+    pub problems: Vec<ScanProblem>,
+    /// Formats that cannot be used on this system, with the reason (e.g. lilv missing).
+    #[serde(default)]
+    pub unavailable: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanProblem {
+    pub path: String,
+    pub error: String,
+}
+
+impl Catalog {
+    pub fn find(&self, reference: &str) -> Option<&PluginInfo> {
+        self.plugins.iter().find(|p| p.reference == reference)
+    }
+}
+
 /// Encodes one message as a line (with trailing newline).
 pub fn encode<T: Serialize>(msg: &T) -> String {
     let mut s = serde_json::to_string(msg).expect("bridge messages always serialise");
@@ -148,6 +175,7 @@ mod tests {
         let m = ToHost::Add {
             id: "01J".into(),
             plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
+            path: "/usr/lib/clap/mico-input-sensitivity.clap".into(),
             index: 0,
             enabled: true,
             params: [("threshold".to_string(), -45.0)].into(),

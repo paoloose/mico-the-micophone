@@ -1,0 +1,46 @@
+//! LV2 through lilv (skipped when liblilv is not installed). Own test binary: lilv's world is
+//! created once per process, after LV2_PATH is set.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use mico_fx_host::bridge::load;
+use mico_fx_host::lv2;
+
+#[test]
+fn lv2_gain_with_atom_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("mico-test.lv2");
+    std::fs::create_dir(&bundle).unwrap();
+    for f in ["manifest.ttl", "gain.ttl"] {
+        std::fs::copy(common::lv2_bundle_src().join(f), bundle.join(f)).unwrap();
+    }
+    std::fs::copy(
+        common::testplugins(),
+        bundle.join("libmico_fx_testplugins.so"),
+    )
+    .unwrap();
+    // SAFETY: set before any thread of this test binary uses lilv.
+    unsafe { std::env::set_var("LV2_PATH", dir.path()) };
+    if let Err(e) = lv2::available() {
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let all = lv2::scan().unwrap();
+    let info = all
+        .iter()
+        .find(|p| p.reference == "lv2:urn:mico:test:gain")
+        .expect("test plugin found");
+    assert_eq!(info.unsupported, None);
+    assert_eq!(info.params[0].key, "gain");
+    assert_eq!(info.meters[0].key, "peak");
+
+    let params = BTreeMap::from([("gain".to_string(), 3.0)]);
+    let mut e = load("lv2:urn:mico:test:gain", "", &params).unwrap();
+    let mut out = [0.0f32; 2];
+    let mut m = [0.0f32; 1];
+    e.process(&[0.1, -0.2], &mut out, &mut m);
+    assert!((out[0] - 0.3).abs() < 1e-6 && (out[1] + 0.6).abs() < 1e-6);
+    assert!((m[0] - 0.2).abs() < 1e-6);
+}

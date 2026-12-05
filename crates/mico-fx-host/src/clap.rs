@@ -1,0 +1,729 @@
+//! CLAP hosting through `clap-sys`.
+//!
+//! Threading follows the CLAP spec: `init`, `activate`, `deactivate`, `destroy`, `params`
+//! queries and `on_main_thread` run on the host's main thread; `start_processing`, `process`
+//! and `stop_processing` run on the audio thread.
+
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::ThreadId;
+
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::{
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_header, clap_event_param_value,
+    clap_input_events, clap_output_events,
+};
+use clap_sys::ext::audio_ports::{
+    CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_host_audio_ports, clap_plugin_audio_ports,
+};
+use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
+use clap_sys::ext::log::{CLAP_EXT_LOG, clap_host_log, clap_log_severity};
+use clap_sys::ext::params::{
+    CLAP_EXT_PARAMS, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY,
+    CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_clear_flags, clap_param_info,
+    clap_param_rescan_flags, clap_plugin_params,
+};
+use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
+use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::clap_plugin;
+use clap_sys::process::clap_process;
+use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
+use libloading::Library;
+use mico_ipc::{ParamInfo, ParamKind, PluginFormat, PluginInfo};
+
+use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE, sanitize};
+
+static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+thread_local! {
+    static IS_AUDIO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Call once from the main thread before loading CLAP plugins.
+pub fn mark_main_thread() {
+    let _ = MAIN_THREAD.set(std::thread::current().id());
+}
+
+/// Call once from the audio thread.
+pub fn mark_audio_thread() {
+    IS_AUDIO.with(|c| c.set(true));
+}
+
+fn cstr(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        // SAFETY: CLAP strings are NUL-terminated.
+        unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+    }
+}
+
+fn cbuf(b: &[c_char]) -> String {
+    let bytes: Vec<u8> = b
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A loaded `.clap` file: `init` on load, `deinit` when the last user is gone.
+struct ClapLib {
+    lib: Library,
+    entry: *const clap_plugin_entry,
+}
+
+// SAFETY: the entry is a static table inside the library.
+unsafe impl Send for ClapLib {}
+unsafe impl Sync for ClapLib {}
+
+impl Drop for ClapLib {
+    fn drop(&mut self) {
+        // SAFETY: deinit once, after every plugin of this library was destroyed.
+        unsafe {
+            if let Some(d) = (*self.entry).deinit {
+                d();
+            }
+        }
+        let _ = &self.lib;
+    }
+}
+
+fn libs() -> &'static Mutex<HashMap<PathBuf, std::sync::Weak<ClapLib>>> {
+    static L: OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<ClapLib>>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn open(path: &Path) -> Result<Arc<ClapLib>, String> {
+    let mut map = libs().lock().unwrap();
+    if let Some(l) = map.get(path).and_then(|w| w.upgrade()) {
+        return Ok(l);
+    }
+    // SAFETY: loading plugin code is the host's job; this runs in the isolated process.
+    let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+    // SAFETY: `clap_entry` is a data symbol of type clap_plugin_entry.
+    let entry: *const clap_plugin_entry = unsafe {
+        *lib.get::<*const clap_plugin_entry>(b"clap_entry\0")
+            .map_err(|_| "not a CLAP plugin (no clap_entry)".to_string())?
+    };
+    // SAFETY: entry points into the library.
+    let e = unsafe { &*entry };
+    if !clap_version_is_compatible(e.clap_version) {
+        return Err("incompatible CLAP version".into());
+    }
+    let p = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: init with the plugin path, per spec.
+    if !unsafe { (e.init.ok_or("bad entry")?)(p.as_ptr()) } {
+        return Err("plugin library refused to initialise".into());
+    }
+    let l = Arc::new(ClapLib { lib, entry });
+    map.insert(path.to_path_buf(), Arc::downgrade(&l));
+    Ok(l)
+}
+
+fn factory(lib: &ClapLib) -> Result<&clap_plugin_factory, String> {
+    // SAFETY: entry valid while lib lives.
+    let f =
+        unsafe { ((*lib.entry).get_factory.ok_or("bad entry")?)(CLAP_PLUGIN_FACTORY_ID.as_ptr()) };
+    if f.is_null() {
+        return Err("no plugin factory".into());
+    }
+    // SAFETY: the factory id guarantees the type.
+    Ok(unsafe { &*f.cast::<clap_plugin_factory>() })
+}
+
+// ---------------------------------------------------------------------------- host callbacks
+
+/// Per-instance host state, pointed to by `clap_host.host_data`.
+struct HostState {
+    callback_requested: AtomicBool,
+    latency_changed: AtomicBool,
+    restart_requested: AtomicBool,
+    name: String,
+}
+
+unsafe extern "C" fn get_extension(_h: *const clap_host, id: *const c_char) -> *const c_void {
+    // SAFETY: id is a C string.
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_THREAD_CHECK {
+        (&THREAD_CHECK as *const clap_host_thread_check).cast()
+    } else if id == CLAP_EXT_LOG {
+        (&LOG as *const clap_host_log).cast()
+    } else if id == CLAP_EXT_PARAMS {
+        (&HOST_PARAMS as *const clap_host_params).cast()
+    } else if id == CLAP_EXT_LATENCY {
+        (&HOST_LATENCY as *const clap_host_latency).cast()
+    } else if id == CLAP_EXT_AUDIO_PORTS {
+        (&HOST_AUDIO_PORTS as *const clap_host_audio_ports).cast()
+    } else {
+        ptr::null()
+    }
+}
+
+fn state(h: *const clap_host) -> Option<&'static HostState> {
+    // SAFETY: host_data is a HostState kept alive as long as the plugin instance.
+    unsafe {
+        h.as_ref()
+            .and_then(|h| h.host_data.cast::<HostState>().as_ref())
+    }
+}
+
+unsafe extern "C" fn request_restart(h: *const clap_host) {
+    if let Some(s) = state(h) {
+        s.restart_requested.store(true, Ordering::Relaxed);
+    }
+}
+unsafe extern "C" fn request_process(_h: *const clap_host) {}
+unsafe extern "C" fn request_callback(h: *const clap_host) {
+    if let Some(s) = state(h) {
+        s.callback_requested.store(true, Ordering::Release);
+    }
+}
+unsafe extern "C" fn is_main_thread(_h: *const clap_host) -> bool {
+    MAIN_THREAD.get() == Some(&std::thread::current().id())
+}
+unsafe extern "C" fn is_audio_thread(_h: *const clap_host) -> bool {
+    IS_AUDIO.with(|c| c.get())
+}
+unsafe extern "C" fn log(h: *const clap_host, sev: clap_log_severity, msg: *const c_char) {
+    let name = state(h).map_or("?", |s| s.name.as_str());
+    eprintln!("mico-fx-host: [{name}] ({sev}) {}", cstr(msg));
+}
+unsafe extern "C" fn params_rescan(_h: *const clap_host, _f: clap_param_rescan_flags) {}
+unsafe extern "C" fn params_clear(_h: *const clap_host, _id: clap_id, _f: clap_param_clear_flags) {}
+unsafe extern "C" fn params_request_flush(_h: *const clap_host) {}
+unsafe extern "C" fn latency_changed(h: *const clap_host) {
+    if let Some(s) = state(h) {
+        s.latency_changed.store(true, Ordering::Relaxed);
+    }
+}
+unsafe extern "C" fn ports_flag_supported(_h: *const clap_host, _f: u32) -> bool {
+    false
+}
+unsafe extern "C" fn ports_rescan(_h: *const clap_host, _f: u32) {}
+
+static THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
+    is_main_thread: Some(is_main_thread),
+    is_audio_thread: Some(is_audio_thread),
+};
+static LOG: clap_host_log = clap_host_log { log: Some(log) };
+static HOST_PARAMS: clap_host_params = clap_host_params {
+    rescan: Some(params_rescan),
+    clear: Some(params_clear),
+    request_flush: Some(params_request_flush),
+};
+static HOST_LATENCY: clap_host_latency = clap_host_latency {
+    changed: Some(latency_changed),
+};
+static HOST_AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports {
+    is_rescan_flag_supported: Some(ports_flag_supported),
+    rescan: Some(ports_rescan),
+};
+
+fn make_host(state: *mut HostState) -> Box<clap_host> {
+    Box::new(clap_host {
+        clap_version: CLAP_VERSION,
+        host_data: state.cast(),
+        name: c"Mico the Micophone".as_ptr(),
+        vendor: c"Mico".as_ptr(),
+        url: c"https://github.com/paoloose/mico-the-micophone".as_ptr(),
+        version: c"0.1.0".as_ptr(),
+        get_extension: Some(get_extension),
+        request_restart: Some(request_restart),
+        request_process: Some(request_process),
+        request_callback: Some(request_callback),
+    })
+}
+
+// ---------------------------------------------------------------------------- event lists
+
+/// Parameter events for one `process` call; preallocated, never grows on the audio thread.
+struct EventList {
+    events: Vec<clap_event_param_value>,
+}
+
+unsafe extern "C" fn ev_size(list: *const clap_input_events) -> u32 {
+    // SAFETY: ctx is our EventList for the duration of the call.
+    unsafe { (*(*list).ctx.cast::<EventList>()).events.len() as u32 }
+}
+unsafe extern "C" fn ev_get(list: *const clap_input_events, i: u32) -> *const clap_event_header {
+    // SAFETY: as above; index checked.
+    unsafe {
+        let l = &*(*list).ctx.cast::<EventList>();
+        l.events
+            .get(i as usize)
+            .map_or(ptr::null(), |e| (&e.header) as *const clap_event_header)
+    }
+}
+unsafe extern "C" fn out_try_push(
+    _l: *const clap_output_events,
+    _e: *const clap_event_header,
+) -> bool {
+    // Mico ignores events from plugins (no automation recording).
+    true
+}
+
+fn param_event(id: clap_id, value: f64) -> clap_event_param_value {
+    clap_event_param_value {
+        header: clap_event_header {
+            size: std::mem::size_of::<clap_event_param_value>() as u32,
+            time: 0,
+            space_id: CLAP_CORE_EVENT_SPACE_ID,
+            type_: CLAP_EVENT_PARAM_VALUE,
+            flags: 0,
+        },
+        param_id: id,
+        cookie: ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    }
+}
+
+// ---------------------------------------------------------------------------- scanning
+
+struct Described {
+    info: PluginInfo,
+    ids: Vec<clap_id>,
+    values: Vec<f32>,
+    latency: u32,
+}
+
+/// # Safety
+/// `plugin` is an initialised instance; main thread.
+unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
+    // SAFETY: per caller.
+    let p = unsafe { &*plugin };
+    let d = unsafe { &*p.desc };
+    let ext = |id: &CStr| -> *const c_void {
+        p.get_extension
+            // SAFETY: valid plugin and id.
+            .map_or(ptr::null(), |g| unsafe { g(plugin, id.as_ptr()) })
+    };
+    let mut params = Vec::new();
+    let mut ids = Vec::new();
+    let mut values = Vec::new();
+    let pe = ext(CLAP_EXT_PARAMS).cast::<clap_plugin_params>();
+    // SAFETY: extension tables returned by the plugin.
+    if let Some(pe) = unsafe { pe.as_ref() }
+        && let (Some(count), Some(get_info)) = (pe.count, pe.get_info)
+    {
+        for i in 0..unsafe { count(plugin) } {
+            let mut pi: clap_param_info = unsafe { std::mem::zeroed() };
+            if !unsafe { get_info(plugin, i, &mut pi) } {
+                continue;
+            }
+            if pi.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY) != 0 {
+                continue;
+            }
+            let (min, max) = (pi.min_value as f32, pi.max_value as f32);
+            let stepped = pi.flags & CLAP_PARAM_IS_STEPPED != 0;
+            let kind = if pi.flags & CLAP_PARAM_IS_ENUM != 0 {
+                ParamKind::Enum
+            } else if stepped && min == 0.0 && max == 1.0 {
+                ParamKind::Toggle
+            } else if stepped {
+                ParamKind::Int
+            } else {
+                ParamKind::Float
+            };
+            let mut choices = Vec::new();
+            if kind == ParamKind::Enum
+                && let Some(to_text) = pe.value_to_text
+            {
+                for v in (min as i64)..=(max as i64).min(min as i64 + 64) {
+                    let mut buf = [0 as c_char; 128];
+                    let ok = unsafe { to_text(plugin, pi.id, v as f64, buf.as_mut_ptr(), 128) };
+                    choices.push(if ok { cbuf(&buf) } else { v.to_string() });
+                }
+            }
+            let mut cur = pi.default_value;
+            if let Some(gv) = pe.get_value {
+                unsafe { gv(plugin, pi.id, &mut cur) };
+            }
+            ids.push(pi.id);
+            values.push(cur as f32);
+            params.push(ParamInfo {
+                key: pi.id.to_string(),
+                name: cbuf(&pi.name),
+                min,
+                max,
+                default: sanitize(pi.default_value as f32, min, max),
+                unit: String::new(),
+                kind,
+                choices,
+                widget: None,
+                log: false,
+            });
+        }
+    }
+    let (mut ins, mut outs) = (0u32, 0u32);
+    let ap = ext(CLAP_EXT_AUDIO_PORTS).cast::<clap_plugin_audio_ports>();
+    if let Some(ap) = unsafe { ap.as_ref() }
+        && let (Some(count), Some(get)) = (ap.count, ap.get)
+    {
+        for (is_input, n) in [(true, &mut ins), (false, &mut outs)] {
+            if unsafe { count(plugin, is_input) } > 0 {
+                let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
+                if unsafe { get(plugin, 0, is_input, &mut info) } {
+                    *n = info.channel_count;
+                }
+            }
+        }
+    }
+    let lat = ext(CLAP_EXT_LATENCY).cast::<clap_plugin_latency>();
+    let latency = unsafe { lat.as_ref() }
+        .and_then(|l| l.get)
+        .map_or(0, |g| unsafe { g(plugin) });
+    let unsupported = if ins == 0 || outs == 0 {
+        Some("not an audio effect (needs a main audio input and output)".to_string())
+    } else if ins > 8 || outs > 8 {
+        Some("too many audio channels".to_string())
+    } else {
+        None
+    };
+    Described {
+        info: PluginInfo {
+            reference: format!("clap:{}", cstr(d.id)),
+            format: PluginFormat::Clap,
+            name: cstr(d.name),
+            vendor: cstr(d.vendor),
+            path: path.display().to_string(),
+            audio_inputs: ins,
+            audio_outputs: outs,
+            params,
+            meters: vec![],
+            unsupported,
+        },
+        ids,
+        values,
+        latency,
+    }
+}
+
+/// Lists the plugins in one `.clap` file (instantiating each briefly to read its params).
+pub fn scan_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
+    mark_main_thread();
+    let lib = open(path)?;
+    let f = factory(&lib)?;
+    let mut out = Vec::new();
+    let n = unsafe { (f.get_plugin_count.ok_or("bad factory")?)(f) };
+    for i in 0..n {
+        let d = unsafe { (f.get_plugin_descriptor.ok_or("bad factory")?)(f, i) };
+        if d.is_null() {
+            continue;
+        }
+        let id = cstr(unsafe { (*d).id });
+        match Instance::create(&lib, &id, path) {
+            Ok(inst) => {
+                let desc = unsafe { describe(inst.plugin, path) };
+                out.push(desc.info);
+            }
+            Err(e) => out.push(PluginInfo {
+                reference: format!("clap:{id}"),
+                format: PluginFormat::Clap,
+                name: cstr(unsafe { (*d).name }),
+                vendor: cstr(unsafe { (*d).vendor }),
+                path: path.display().to_string(),
+                audio_inputs: 0,
+                audio_outputs: 0,
+                params: vec![],
+                meters: vec![],
+                unsupported: Some(e),
+            }),
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------- instances
+
+/// An initialised (not yet activated) plugin and the host structures it points to.
+struct Instance {
+    plugin: *const clap_plugin,
+    _host: Box<clap_host>,
+    state: Box<HostState>,
+    _lib: Arc<ClapLib>,
+}
+
+impl Instance {
+    fn create(lib: &Arc<ClapLib>, id: &str, path: &Path) -> Result<Instance, String> {
+        let f = factory(lib)?;
+        let mut state = Box::new(HostState {
+            callback_requested: AtomicBool::new(false),
+            latency_changed: AtomicBool::new(false),
+            restart_requested: AtomicBool::new(false),
+            name: id.to_string(),
+        });
+        let host = make_host(&mut *state);
+        let cid = CString::new(id).map_err(|e| e.to_string())?;
+        // SAFETY: factory valid; host outlives the plugin (both owned by Instance).
+        let plugin = unsafe { (f.create_plugin.ok_or("bad factory")?)(f, &*host, cid.as_ptr()) };
+        if plugin.is_null() {
+            return Err(format!("could not create {id} from {}", path.display()));
+        }
+        let inst = Instance {
+            plugin,
+            _host: host,
+            state,
+            _lib: lib.clone(),
+        };
+        // SAFETY: init right after creation, main thread.
+        if !unsafe { ((*plugin).init.ok_or("bad plugin")?)(plugin) } {
+            return Err("plugin failed to initialise".into());
+        }
+        Ok(inst)
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: destroy once; the plugin is deactivated by then.
+        unsafe {
+            if let Some(d) = (*self.plugin).destroy {
+                d(self.plugin);
+            }
+        }
+    }
+}
+
+pub struct ClapEffect {
+    inst: Instance,
+    info: PluginInfo,
+    ids: Vec<clap_id>,
+    values: Vec<f32>,
+    latency: u32,
+    events: Box<EventList>,
+    in_events: clap_input_events,
+    out_events: clap_output_events,
+    bufs: ChannelBuffers,
+    in_ptrs: Vec<*mut f32>,
+    out_ptrs: Vec<*mut f32>,
+    steady: i64,
+    processing: bool,
+    active: bool,
+}
+
+// SAFETY: the instance moves between the main and the audio thread following CLAP's threading
+// rules; raw pointers point into memory owned by this struct.
+unsafe impl Send for ClapEffect {}
+
+impl ClapEffect {
+    pub fn load(path: &Path, id: &str, initial: &HashMap<String, f32>) -> Result<Self, String> {
+        mark_main_thread();
+        let lib = open(path)?;
+        let inst = Instance::create(&lib, id, path)?;
+        let d = unsafe { describe(inst.plugin, path) };
+        if let Some(r) = &d.info.unsupported {
+            return Err(r.clone());
+        }
+        let mut events = Box::new(EventList {
+            events: Vec::with_capacity(256),
+        });
+        let ctx: *mut EventList = &mut *events;
+        let mut e = ClapEffect {
+            in_events: clap_input_events {
+                ctx: ctx.cast(),
+                size: Some(ev_size),
+                get: Some(ev_get),
+            },
+            out_events: clap_output_events {
+                ctx: ptr::null_mut(),
+                try_push: Some(out_try_push),
+            },
+            bufs: ChannelBuffers::new(d.info.audio_inputs as usize, d.info.audio_outputs as usize),
+            in_ptrs: Vec::new(),
+            out_ptrs: Vec::new(),
+            ids: d.ids,
+            values: d.values,
+            latency: d.latency,
+            info: d.info,
+            events,
+            inst,
+            steady: 0,
+            processing: false,
+            active: false,
+        };
+        e.in_ptrs = e.bufs.inputs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        e.out_ptrs = e.bufs.outputs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        // initial values through params.flush while inactive
+        for (k, v) in initial {
+            if let Some(i) = e.info.params.iter().position(|p| &p.key == k) {
+                let pi = &e.info.params[i];
+                let v = sanitize(*v, pi.min, pi.max);
+                e.values[i] = v;
+                e.events.events.push(param_event(e.ids[i], v as f64));
+            }
+        }
+        if !e.events.events.is_empty() {
+            let pe = e.ext(CLAP_EXT_PARAMS).cast::<clap_plugin_params>();
+            if let Some(flush) = unsafe { pe.as_ref() }.and_then(|p| p.flush) {
+                unsafe { flush(e.inst.plugin, &e.in_events, &e.out_events) };
+            }
+            e.events.events.clear();
+        }
+        // SAFETY: activate on the main thread.
+        let ok = unsafe {
+            ((*e.inst.plugin).activate.ok_or("bad plugin")?)(
+                e.inst.plugin,
+                SAMPLE_RATE as f64,
+                1,
+                MAX_BLOCK as u32,
+            )
+        };
+        if !ok {
+            return Err("plugin refused to activate at 48 kHz".into());
+        }
+        e.active = true;
+        let lat = e.ext(CLAP_EXT_LATENCY).cast::<clap_plugin_latency>();
+        if let Some(g) = unsafe { lat.as_ref() }.and_then(|l| l.get) {
+            e.latency = unsafe { g(e.inst.plugin) };
+        }
+        Ok(e)
+    }
+
+    fn ext(&self, id: &CStr) -> *const c_void {
+        // SAFETY: valid plugin.
+        unsafe {
+            (*self.inst.plugin)
+                .get_extension
+                .map_or(ptr::null(), |g| g(self.inst.plugin, id.as_ptr()))
+        }
+    }
+}
+
+impl Effect for ClapEffect {
+    fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+
+    fn values(&self) -> Vec<f32> {
+        self.values.clone()
+    }
+
+    fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        let Some(pi) = self.info.params.get(index) else {
+            return;
+        };
+        let v = sanitize(value, pi.min, pi.max);
+        self.values[index] = v;
+        if self.events.events.len() < self.events.events.capacity() {
+            self.events
+                .events
+                .push(param_event(self.ids[index], v as f64));
+        }
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut [f32], _meters: &mut [f32]) {
+        let plugin = self.inst.plugin;
+        if !self.processing {
+            mark_audio_thread();
+            // SAFETY: audio thread, plugin active.
+            self.processing = unsafe { (*plugin).start_processing.is_none_or(|s| s(plugin)) };
+            if !self.processing {
+                output.copy_from_slice(input);
+                return;
+            }
+        }
+        let n = input.len().min(MAX_BLOCK);
+        self.bufs.load(&input[..n]);
+        let ins = clap_audio_buffer {
+            data32: self.in_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: self.in_ptrs.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let mut outs = clap_audio_buffer {
+            data32: self.out_ptrs.as_mut_ptr(),
+            data64: ptr::null_mut(),
+            channel_count: self.out_ptrs.len() as u32,
+            latency: 0,
+            constant_mask: 0,
+        };
+        let proc = clap_process {
+            steady_time: self.steady,
+            frames_count: n as u32,
+            transport: ptr::null(),
+            audio_inputs: &ins,
+            audio_outputs: &mut outs,
+            audio_inputs_count: 1,
+            audio_outputs_count: 1,
+            in_events: &self.in_events,
+            out_events: &self.out_events,
+        };
+        // SAFETY: audio thread, processing started; buffers hold MAX_BLOCK samples.
+        unsafe { ((*plugin).process.unwrap())(plugin, &proc) };
+        self.events.events.clear();
+        self.steady += n as i64;
+        self.bufs.store(&mut output[..n]);
+    }
+
+    fn stop(&mut self) {
+        if self.processing {
+            // SAFETY: audio thread.
+            unsafe {
+                if let Some(s) = (*self.inst.plugin).stop_processing {
+                    s(self.inst.plugin);
+                }
+            }
+            self.processing = false;
+        }
+    }
+
+    fn main_thread_handle(&self) -> Option<Box<dyn MainThreadHandle>> {
+        Some(Box::new(ClapMain {
+            plugin: self.inst.plugin,
+            state: &*self.inst.state,
+        }))
+    }
+}
+
+impl Drop for ClapEffect {
+    fn drop(&mut self) {
+        if self.active {
+            // SAFETY: main thread (effects are dropped there), processing already stopped.
+            unsafe {
+                if let Some(d) = (*self.inst.plugin).deactivate {
+                    d(self.inst.plugin);
+                }
+            }
+        }
+    }
+}
+
+struct ClapMain {
+    plugin: *const clap_plugin,
+    state: *const HostState,
+}
+
+// SAFETY: only used on the main thread while the effect is alive (the chain owner drops the
+// handle before destroying the effect).
+unsafe impl Send for ClapMain {}
+
+impl MainThreadHandle for ClapMain {
+    fn idle(&mut self) {
+        // SAFETY: plugin alive (see Send impl).
+        unsafe {
+            if (*self.state)
+                .callback_requested
+                .swap(false, Ordering::AcqRel)
+                && let Some(f) = (*self.plugin).on_main_thread
+            {
+                f(self.plugin);
+            }
+        }
+    }
+}

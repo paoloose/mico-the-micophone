@@ -1,0 +1,71 @@
+//! Loads the test plugins through each format and runs audio through them.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use mico_fx_host::bridge::load;
+use mico_fx_host::effect::Effect;
+
+fn run(e: &mut dyn Effect, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let mut out = vec![0.0; input.len()];
+    let mut meters = vec![0.0; e.info().meters.len()];
+    e.process(input, &mut out, &mut meters);
+    (out, meters)
+}
+
+#[test]
+fn ladspa_gain_and_meter() {
+    let lib = common::testplugins();
+    let params = BTreeMap::from([("0".to_string(), 2.0)]);
+    let mut e = load("ladspa:4242", lib.to_str().unwrap(), &params).unwrap();
+    assert_eq!(e.info().name, "Mico test gain (LADSPA)");
+    assert_eq!(e.values(), vec![2.0]);
+    let (out, meters) = run(&mut *e, &[0.25, -0.5, 0.1]);
+    assert_eq!(out, vec![0.5, -1.0, 0.2]);
+    assert_eq!(meters, vec![0.5]);
+    e.set_param(0, 100.0); // clamped to the max (4)
+    let (out, _) = run(&mut *e, &[0.25]);
+    assert_eq!(out, vec![1.0]);
+}
+
+#[test]
+fn clap_gain_with_initial_value_and_changes() {
+    let lib = common::testplugins();
+    let params = BTreeMap::from([("0".to_string(), -6.0206)]);
+    let mut e = load("clap:mico.test.gain", lib.to_str().unwrap(), &params).unwrap();
+    assert!((e.values()[0] + 6.0206).abs() < 1e-3);
+    let (out, _) = run(&mut *e, &[1.0; 64]);
+    assert!((out[0] - 0.5).abs() < 1e-3, "{}", out[0]);
+    e.set_param(0, 0.0);
+    let (out, _) = run(&mut *e, &[1.0; 64]);
+    assert!((out[0] - 1.0).abs() < 1e-6);
+    e.stop();
+}
+
+#[test]
+fn clap_latency_is_reported_and_real() {
+    let lib = common::testplugins();
+    let mut e = load(
+        "clap:mico.test.delay",
+        lib.to_str().unwrap(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(e.latency(), 64);
+    let input: Vec<f32> = (1..=128).map(|i| i as f32).collect();
+    let (out, _) = run(&mut *e, &input);
+    assert_eq!(&out[..64], &[0.0; 64]);
+    assert_eq!(out[64], 1.0);
+    e.stop();
+}
+
+#[test]
+fn unknown_plugins_fail_cleanly() {
+    let lib = common::testplugins();
+    let p = lib.to_str().unwrap();
+    assert!(load("clap:does.not.exist", p, &BTreeMap::new()).is_err());
+    assert!(load("ladspa:1", p, &BTreeMap::new()).is_err());
+    assert!(load("vst3:x", p, &BTreeMap::new()).is_err());
+    assert!(load("clap:mico.test.gain", "/nonexistent.clap", &BTreeMap::new()).is_err());
+}
