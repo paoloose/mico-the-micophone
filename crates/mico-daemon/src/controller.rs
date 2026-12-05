@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use mico_backend::{
@@ -11,21 +11,20 @@ use mico_backend::{
 };
 use mico_bridge::Catalog;
 use mico_clip::ImportOptions;
-use mico_config::{ClipEntry, Config, Library};
+use mico_config::Config;
 use mico_core::ENGINE_RATE;
-use mico_core::clip::{ClipData, ClipId};
 use mico_core::dsp::db_to_lin;
 use mico_core::engine::{
-    Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, Retrigger, Route,
-    VoiceKey, new_engine, ramp_frames,
+    Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, new_engine,
+    ramp_frames,
 };
 use mico_core::fx::ChainId;
 use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
-    ClipInfo, ClipPatch, Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO,
-    PluginList, PluginProblem, Request, Response, RetriggerName, RouteName, ServerEnvelope, Status,
-    Switch, Target, Topic,
+    Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginList,
+    PluginProblem, Request, Response, ServerEnvelope, Status, Switch, Target, Topic,
 };
+use mico_soundboard::Soundboard;
 
 use crate::server::ClientId;
 use crate::{Backend, DaemonOptions, StartBackend};
@@ -47,7 +46,7 @@ pub enum Msg {
     Backend(BackendEvent),
     ClipLoaded {
         clip: String,
-        result: Result<(ClipData, mico_clip::ClipInfo), String>,
+        result: mico_soundboard::LoadResult,
     },
     PluginsScanned(Result<Catalog, String>),
     Tick,
@@ -59,41 +58,23 @@ struct Client {
     topics: HashSet<Topic>,
 }
 
-struct LoadedClip {
-    key: VoiceKey,
-    data: Option<Arc<ClipData>>,
-    duration: f64,
-    error: Option<String>,
-}
-
-struct LoadJob {
-    clip: String,
-    path: PathBuf,
-}
-
 pub struct Controller {
     opts: DaemonOptions,
     start: StartBackend,
     tx: mpsc::Sender<Msg>,
     config: Config,
     config_writable: bool,
-    library: Library,
-    library_writable: bool,
+    soundboard: Soundboard,
     engine: EngineController,
     backend: Option<Box<dyn Backend>>,
     restart_at: Option<Instant>,
     backoff: Duration,
     server: String,
-    clips: HashMap<String, LoadedClip>,
-    keys: HashMap<VoiceKey, String>,
-    next_key: u64,
-    playing: HashMap<String, u32>,
     clients: HashMap<ClientId, Client>,
     devices: Vec<DeviceInfo>,
     mic: Option<DeviceInfo>,
     monitor: Option<DeviceInfo>,
     consumers: u32,
-    loader: mpsc::Sender<LoadJob>,
     /// Imports waiting for their clip to load: clip id -> (client, request id).
     pending_imports: HashMap<String, (ClientId, u64)>,
     warnings_extra: Vec<String>,
@@ -215,62 +196,6 @@ fn channel_mode(s: &str) -> MicChannelMode {
     }
 }
 
-fn mic_open(s: &str) -> MicOpen {
-    if s == "always" {
-        MicOpen::Always
-    } else {
-        MicOpen::OnDemand
-    }
-}
-
-fn retrigger(s: &str) -> Retrigger {
-    match s {
-        "overlap" => Retrigger::Overlap,
-        "toggle" => Retrigger::Toggle,
-        _ => Retrigger::Restart,
-    }
-}
-
-fn retrigger_name(s: &str) -> RetriggerName {
-    match s {
-        "overlap" => RetriggerName::Overlap,
-        "toggle" => RetriggerName::Toggle,
-        _ => RetriggerName::Restart,
-    }
-}
-
-fn route(s: &str) -> Route {
-    match s {
-        "mic" => Route::MIC_ONLY,
-        "monitor" => Route::MONITOR_ONLY,
-        _ => Route::BOTH,
-    }
-}
-
-fn route_name(s: &str) -> RouteName {
-    match s {
-        "mic" => RouteName::Mic,
-        "monitor" => RouteName::Monitor,
-        _ => RouteName::Both,
-    }
-}
-
-fn route_str(r: RouteName) -> &'static str {
-    match r {
-        RouteName::Both => "both",
-        RouteName::Mic => "mic",
-        RouteName::Monitor => "monitor",
-    }
-}
-
-fn retrigger_str(r: RetriggerName) -> &'static str {
-    match r {
-        RetriggerName::Restart => "restart",
-        RetriggerName::Overlap => "overlap",
-        RetriggerName::Toggle => "toggle",
-    }
-}
-
 fn import_options(c: &Config) -> ImportOptions {
     ImportOptions {
         normalize: c.clips.normalize,
@@ -279,31 +204,12 @@ fn import_options(c: &Config) -> ImportOptions {
     }
 }
 
-fn spawn_loader(
-    cache: PathBuf,
-    opts: ImportOptions,
-    tx: mpsc::Sender<Msg>,
-) -> mpsc::Sender<LoadJob> {
-    let (job_tx, job_rx) = mpsc::channel::<LoadJob>();
-    std::thread::Builder::new()
-        .name("mico-loader".into())
-        .spawn(move || {
-            while let Ok(job) = job_rx.recv() {
-                let result = mico_clip::load(&job.path, ClipId(0), Some(&cache), &opts)
-                    .map_err(|e| e.to_string());
-                if tx
-                    .send(Msg::ClipLoaded {
-                        clip: job.clip,
-                        result,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .expect("spawn loader");
-    job_tx
+fn mic_open(s: &str) -> MicOpen {
+    if s == "always" {
+        MicOpen::Always
+    } else {
+        MicOpen::OnDemand
+    }
 }
 
 impl Controller {
@@ -328,46 +234,33 @@ impl Controller {
                 (Config::default(), false)
             }
         };
-        let (library, library_writable) = match mico_config::load_library(&opts.paths.library_file)
-        {
-            Ok(l) => (l.value, true),
-            Err(e) => {
-                tracing::error!(error = %e, "clip library not loaded");
-                warnings.push(e.to_string());
-                (Library::default(), false)
-            }
-        };
+        let loaded_tx = tx.clone();
+        let (soundboard, library_warning) = Soundboard::open(
+            &opts.paths,
+            import_options(&config),
+            Box::new(move |clip, result| loaded_tx.send(Msg::ClipLoaded { clip, result }).is_ok()),
+        );
+        warnings.extend(library_warning);
 
         let (fx, fx_error, fx_plugin_path) = setup_fx(&opts.paths.cache_dir, specs_of(&config));
         let (engine, rt) = new_engine(Self::engine_config(&config));
-        let loader = spawn_loader(
-            opts.paths.cache_dir.clone(),
-            import_options(&config),
-            tx.clone(),
-        );
         let mut c = Self {
             opts,
             start,
             tx,
             config,
             config_writable,
-            library,
-            library_writable,
+            soundboard,
             engine,
             backend: None,
             restart_at: None,
             backoff: Duration::from_millis(500),
             server: String::new(),
-            clips: HashMap::new(),
-            keys: HashMap::new(),
-            next_key: 1,
-            playing: HashMap::new(),
             clients: HashMap::new(),
             devices: Vec::new(),
             mic: None,
             monitor: None,
             consumers: 0,
-            loader,
             pending_imports: HashMap::new(),
             warnings_extra: warnings,
             state_dirty: true,
@@ -384,10 +277,6 @@ impl Controller {
         c.start_scan();
         c.apply_levels(0);
         c.start_backend(rt)?;
-        let ids: Vec<String> = c.library.clips.iter().map(|e| e.id.clone()).collect();
-        for id in ids {
-            c.queue_load(&id);
-        }
         Ok(c)
     }
 
@@ -584,7 +473,7 @@ impl Controller {
         let (engine, rt) = new_engine(Self::engine_config(&self.config));
         self.engine = engine;
         self.bridge_in = false;
-        self.playing.clear();
+        self.soundboard.engine_restarted();
         self.apply_levels(0);
         match self.start_backend(rt) {
             Ok(()) => tracing::info!("audio backend restarted"),
@@ -598,25 +487,10 @@ impl Controller {
     }
 
     fn engine_event(&mut self, e: EngineEvent) {
-        match e {
-            EngineEvent::VoiceStarted { key, .. } => {
-                if let Some(id) = self.keys.get(&key).cloned() {
-                    *self.playing.entry(id.clone()).or_default() += 1;
-                    self.broadcast(Topic::Voices, Event::ClipStarted { clip: id });
-                }
-            }
-            EngineEvent::VoiceEnded { key, .. } => {
-                if let Some(id) = self.keys.get(&key).cloned() {
-                    if let Some(n) = self.playing.get_mut(&id) {
-                        *n = n.saturating_sub(1);
-                        if *n == 0 {
-                            self.playing.remove(&id);
-                        }
-                    }
-                    self.broadcast(Topic::Voices, Event::ClipEnded { clip: id });
-                }
-            }
-            EngineEvent::VoiceStolen { .. } | EngineEvent::VoiceDropped { .. } => {}
+        match self.soundboard.engine_event(&e) {
+            Some((clip, true)) => self.broadcast(Topic::Voices, Event::ClipStarted { clip }),
+            Some((clip, false)) => self.broadcast(Topic::Voices, Event::ClipEnded { clip }),
+            None => {}
         }
     }
 
@@ -649,116 +523,6 @@ impl Controller {
         self.state_dirty = true;
     }
 
-    // ------------------------------------------------------------ clips
-
-    fn key_for(&mut self, clip: &str) -> VoiceKey {
-        if let Some(c) = self.clips.get(clip) {
-            return c.key;
-        }
-        let key = VoiceKey(self.next_key);
-        self.next_key += 1;
-        self.keys.insert(key, clip.to_string());
-        self.clips.insert(
-            clip.to_string(),
-            LoadedClip {
-                key,
-                data: None,
-                duration: 0.0,
-                error: None,
-            },
-        );
-        key
-    }
-
-    fn queue_load(&mut self, clip: &str) {
-        let Some(entry) = self.library.clips.iter().find(|e| e.id == clip) else {
-            return;
-        };
-        let path = self.opts.paths.clip_file(&entry.file);
-        self.key_for(clip);
-        let _ = self.loader.send(LoadJob {
-            clip: clip.to_string(),
-            path,
-        });
-    }
-
-    fn clip_loaded(
-        &mut self,
-        clip: String,
-        result: Result<(ClipData, mico_clip::ClipInfo), String>,
-    ) {
-        let key = self.key_for(&clip);
-        let entry = self.clips.get_mut(&clip).expect("inserted by key_for");
-        match result {
-            Ok((mut data, info)) => {
-                data.id = ClipId(key.0);
-                entry.duration = info.duration_secs;
-                entry.data = Some(Arc::new(data));
-                entry.error = None;
-            }
-            Err(e) => {
-                tracing::warn!(clip, error = %e, "clip failed to load");
-                entry.error = Some(e);
-                entry.data = None;
-            }
-        }
-        if let Some((client, id)) = self.pending_imports.remove(&clip) {
-            let reply = match self.clip_info(&clip) {
-                Some(info) if info.loaded => ServerEnvelope::ok(id, Response::Clip(info)),
-                Some(info) => {
-                    // remove the failed import again
-                    let msg = info.error.clone().unwrap_or_default();
-                    self.remove_clip_entry(&clip);
-                    ServerEnvelope::err(id, ErrorCode::ImportFailed, msg)
-                }
-                None => ServerEnvelope::err(id, ErrorCode::Internal, "clip vanished"),
-            };
-            self.send_to(client, reply);
-        }
-        self.broadcast(
-            Topic::State,
-            Event::Clips {
-                clips: self.clip_list(),
-            },
-        );
-    }
-
-    fn clip_info(&self, id: &str) -> Option<ClipInfo> {
-        let e = self.library.clips.iter().find(|c| c.id == id)?;
-        let l = self.clips.get(id);
-        Some(ClipInfo {
-            id: e.id.clone(),
-            name: e.name.clone(),
-            file: e.file.clone(),
-            gain_db: e.gain_db,
-            retrigger: retrigger_name(&e.retrigger),
-            route: route_name(&e.route),
-            hotkey: e.hotkey.clone(),
-            color: e.color.clone(),
-            duration_secs: l.map_or(0.0, |l| l.duration),
-            loaded: l.is_some_and(|l| l.data.is_some()),
-            error: l.and_then(|l| l.error.clone()),
-            playing: self.playing.contains_key(id),
-        })
-    }
-
-    fn clip_list(&self) -> Vec<ClipInfo> {
-        self.library
-            .clips
-            .iter()
-            .filter_map(|c| self.clip_info(&c.id))
-            .collect()
-    }
-
-    fn save_library(&mut self) {
-        if !self.library_writable {
-            return;
-        }
-        if let Err(e) = mico_config::save_library(&self.opts.paths.library_file, &self.library) {
-            tracing::error!(error = %e, "cannot save the clip library");
-        }
-    }
-
     fn save_config(&mut self) {
         if !self.config_writable {
             return;
@@ -768,109 +532,27 @@ impl Controller {
         }
     }
 
-    fn remove_clip_entry(&mut self, id: &str) {
-        if let Some(pos) = self.library.clips.iter().position(|c| c.id == id) {
-            let e = self.library.clips.remove(pos);
-            let path = self.opts.paths.clip_file(&e.file);
-            if path.starts_with(&self.opts.paths.clips_dir) {
-                let _ = std::fs::remove_file(path);
-            }
+    // ------------------------------------------------------------ clips
+
+    fn clip_loaded(&mut self, clip: String, result: mico_soundboard::LoadResult) {
+        self.soundboard.clip_loaded(&clip, result);
+        if let Some((client, id)) = self.pending_imports.remove(&clip) {
+            let reply = match self.soundboard.finish_import(&mut self.engine, &clip) {
+                Ok(info) => ServerEnvelope::ok(id, Response::Clip(info)),
+                Err(e) => clip_error(id, e),
+            };
+            self.send_to(client, reply);
         }
-        if let Some(l) = self.clips.remove(id) {
-            let _ = self.engine.send(Command::Stop { key: l.key });
-            self.keys.remove(&l.key);
-        }
-        self.save_library();
+        self.broadcast_clips();
     }
 
-    fn import(
-        &mut self,
-        client: ClientId,
-        rid: u64,
-        path: &str,
-        name: Option<String>,
-    ) -> Option<ServerEnvelope> {
-        let src = Path::new(path);
-        if !src.is_file() {
-            return Some(ServerEnvelope::err(
-                rid,
-                ErrorCode::ImportFailed,
-                format!("{path} is not a file"),
-            ));
-        }
-        let stem = src
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("clip")
-            .to_string();
-        let name = self.library.unique_name(name.as_deref().unwrap_or(&stem));
-        let ext = src
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("audio")
-            .to_lowercase();
-        let mut entry = ClipEntry::new(name, String::new());
-        entry.file = format!("{}.{}", entry.id, ext);
-        let dest = self.opts.paths.clip_file(&entry.file);
-        if let Err(e) = std::fs::create_dir_all(&self.opts.paths.clips_dir)
-            .and_then(|_| std::fs::copy(src, &dest))
-        {
-            return Some(ServerEnvelope::err(
-                rid,
-                ErrorCode::ImportFailed,
-                format!("cannot copy {path}: {e}"),
-            ));
-        }
-        let id = entry.id.clone();
-        self.library.clips.push(entry);
-        self.save_library();
-        self.pending_imports.insert(id.clone(), (client, rid));
-        self.queue_load(&id);
-        None
-    }
-
-    fn play(
-        &mut self,
-        rid: u64,
-        key: &str,
-        gain_db: Option<f32>,
-        route_override: Option<RouteName>,
-    ) -> ServerEnvelope {
-        let Some(entry) = self.library.find(key).cloned() else {
-            return ServerEnvelope::err(
-                rid,
-                ErrorCode::ClipNotFound,
-                format!("no clip named '{key}'"),
-            );
-        };
-        let Some(l) = self.clips.get(&entry.id) else {
-            return ServerEnvelope::err(
-                rid,
-                ErrorCode::ClipNotFound,
-                format!("clip '{}' is not loaded", entry.name),
-            );
-        };
-        let Some(data) = l.data.clone() else {
-            let why = l.error.clone().unwrap_or_else(|| "still loading".into());
-            return ServerEnvelope::err(
-                rid,
-                ErrorCode::ClipNotFound,
-                format!("clip '{}' is not playable: {why}", entry.name),
-            );
-        };
-        let cmd = Command::Play {
-            key: l.key,
-            clip: data,
-            gain: db_to_lin(entry.gain_db + gain_db.unwrap_or(0.0)),
-            retrigger: retrigger(&entry.retrigger),
-            route: route_override
-                .map(|r| route(route_str(r)))
-                .unwrap_or_else(|| route(&entry.route)),
-        };
-        match self.engine.send(cmd) {
-            Ok(()) => ServerEnvelope::ok(rid, Response::Ok),
-            Err(_) => ServerEnvelope::err(rid, ErrorCode::Busy, "the audio engine is busy"),
-        }
+    fn broadcast_clips(&self) {
+        self.broadcast(
+            Topic::State,
+            Event::Clips {
+                clips: self.soundboard.list(),
+            },
+        );
     }
 
     // ------------------------------------------------------------ requests
@@ -907,7 +589,7 @@ impl Controller {
                 // initial snapshot
                 if topics.contains(&Topic::State) {
                     let st = self.status();
-                    let clips = self.clip_list();
+                    let clips = self.soundboard.list();
                     let devices = self.devices.iter().map(device).collect();
                     self.send_to(client, ServerEnvelope::ok(rid, Response::Ok));
                     self.send_to(client, ServerEnvelope::event(Event::Status(st)));
@@ -922,47 +604,46 @@ impl Controller {
                 ok(Response::Ok)
             }
             Request::ListClips => ok(Response::Clips {
-                clips: self.clip_list(),
+                clips: self.soundboard.list(),
             }),
-            Request::ImportClip { path, name } => self.import(client, rid, &path, name),
-            Request::UpdateClip { clip, patch } => Some(self.update_clip(rid, &clip, patch)),
+            Request::ImportClip { path, name } => match self.soundboard.import(&path, name) {
+                Ok(id) => {
+                    self.pending_imports.insert(id, (client, rid));
+                    None
+                }
+                Err(e) => Some(clip_error(rid, e)),
+            },
+            Request::UpdateClip { clip, patch } => match self.soundboard.update(&clip, patch) {
+                Ok(info) => {
+                    self.broadcast_clips();
+                    ok(Response::Clip(info))
+                }
+                Err(e) => Some(clip_error(rid, e)),
+            },
             Request::RemoveClip { clip } => {
-                let Some(id) = self.library.find(&clip).map(|c| c.id.clone()) else {
-                    return Some(ServerEnvelope::err(
-                        rid,
-                        ErrorCode::ClipNotFound,
-                        format!("no clip named '{clip}'"),
-                    ));
-                };
-                self.remove_clip_entry(&id);
-                self.broadcast(
-                    Topic::State,
-                    Event::Clips {
-                        clips: self.clip_list(),
-                    },
-                );
+                if let Err(e) = self.soundboard.remove(&mut self.engine, &clip) {
+                    return Some(clip_error(rid, e));
+                }
+                self.broadcast_clips();
                 ok(Response::Ok)
             }
             Request::Play {
                 clip,
                 gain_db,
                 route,
-            } => Some(self.play(rid, &clip, gain_db, route)),
-            Request::Stop { clip } => {
-                let Some(id) = self.library.find(&clip).map(|c| c.id.clone()) else {
-                    return Some(ServerEnvelope::err(
-                        rid,
-                        ErrorCode::ClipNotFound,
-                        format!("no clip named '{clip}'"),
-                    ));
-                };
-                if let Some(l) = self.clips.get(&id) {
-                    let _ = self.engine.send(Command::Stop { key: l.key });
-                }
-                ok(Response::Ok)
-            }
+            } => match self
+                .soundboard
+                .play(&mut self.engine, &clip, gain_db, route)
+            {
+                Ok(()) => ok(Response::Ok),
+                Err(e) => Some(clip_error(rid, e)),
+            },
+            Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
+                Ok(()) => ok(Response::Ok),
+                Err(e) => Some(clip_error(rid, e)),
+            },
             Request::StopAll => {
-                let _ = self.engine.send(Command::StopAll);
+                self.soundboard.stop_all(&mut self.engine);
                 ok(Response::Ok)
             }
             Request::SetLevel { target, db } => {
@@ -1130,73 +811,6 @@ impl Controller {
         self.state_dirty = true;
     }
 
-    fn update_clip(&mut self, rid: u64, key: &str, p: ClipPatch) -> ServerEnvelope {
-        let Some(id) = self.library.find(key).map(|c| c.id.clone()) else {
-            return ServerEnvelope::err(
-                rid,
-                ErrorCode::ClipNotFound,
-                format!("no clip named '{key}'"),
-            );
-        };
-        if let Some(n) = &p.name {
-            let n = n.trim();
-            if n.is_empty() {
-                return ServerEnvelope::err(
-                    rid,
-                    ErrorCode::BadRequest,
-                    "clip name cannot be empty",
-                );
-            }
-            if self
-                .library
-                .clips
-                .iter()
-                .any(|c| c.id != id && c.name.eq_ignore_ascii_case(n))
-            {
-                return ServerEnvelope::err(
-                    rid,
-                    ErrorCode::BadRequest,
-                    format!("another clip is already named '{n}'"),
-                );
-            }
-        }
-        let e = self
-            .library
-            .clips
-            .iter_mut()
-            .find(|c| c.id == id)
-            .expect("found above");
-        if let Some(n) = p.name {
-            e.name = n.trim().to_string();
-        }
-        if let Some(g) = p.gain_db {
-            e.gain_db = g.clamp(-60.0, 24.0);
-        }
-        if let Some(r) = p.retrigger {
-            e.retrigger = retrigger_str(r).into();
-        }
-        if let Some(r) = p.route {
-            e.route = route_str(r).into();
-        }
-        if let Some(h) = p.hotkey {
-            e.hotkey = h;
-        }
-        if let Some(c) = p.color {
-            e.color = c;
-        }
-        self.save_library();
-        self.broadcast(
-            Topic::State,
-            Event::Clips {
-                clips: self.clip_list(),
-            },
-        );
-        match self.clip_info(&id) {
-            Some(info) => ServerEnvelope::ok(rid, Response::Clip(info)),
-            None => ServerEnvelope::err(rid, ErrorCode::Internal, "clip vanished"),
-        }
-    }
-
     // ------------------------------------------------------------ effects
 
     fn start_scan(&mut self) {
@@ -1353,7 +967,7 @@ impl Controller {
                 name => format!("Microphone '{name}' is not connected."),
             });
         }
-        let failed = self.clips.values().filter(|c| c.error.is_some()).count();
+        let failed = self.soundboard.counts().failed;
         if failed > 0 {
             w.push(format!("{failed} clip(s) could not be loaded."));
         }
@@ -1405,7 +1019,7 @@ impl Controller {
                 + self.fx_latency()) as f32
                 * 1000.0
                 / ENGINE_RATE as f32,
-            playing: self.playing.keys().cloned().collect(),
+            playing: self.soundboard.playing_ids(),
             warnings: self.warnings(),
             mic_held: !self.mic_holders.is_empty(),
         }
@@ -1481,15 +1095,15 @@ impl Controller {
                 ),
             );
         }
-        let failed = self.clips.values().filter(|c| c.error.is_some()).count();
-        if failed > 0 {
+        let clips = self.soundboard.counts();
+        if clips.failed > 0 {
             add(
                 "warn",
                 "Clips",
-                format!("{failed} clip(s) could not be loaded"),
+                format!("{} clip(s) could not be loaded", clips.failed),
             );
         } else {
-            add("ok", "Clips", format!("{} loaded", self.clips.len()));
+            add("ok", "Clips", format!("{} loaded", clips.tracked));
         }
         if self.engine.leaked() > 0 {
             add(
@@ -1590,6 +1204,7 @@ impl Controller {
 
     fn doctor(&self) -> serde_json::Value {
         let probe = mico_backend::detect::probe_system(None);
+        let clips = self.soundboard.counts();
         serde_json::json!({
             "daemon_version": env!("CARGO_PKG_VERSION"),
             "backend": self.opts.backend.to_string(),
@@ -1607,7 +1222,7 @@ impl Controller {
             "monitor": self.monitor.as_ref().map(device),
             "consumers": self.consumers,
             "devices": self.devices.iter().map(device).collect::<Vec<_>>(),
-            "clips": { "total": self.library.clips.len(), "loaded": self.clips.values().filter(|c| c.data.is_some()).count() },
+            "clips": { "total": clips.total, "loaded": clips.loaded },
             "paths": {
                 "config": self.opts.paths.config_file,
                 "library": self.opts.paths.library_file,
@@ -1634,4 +1249,17 @@ fn find_effect(fx: &Fx, q: &str) -> Result<String, (ErrorCode, String)> {
             format!("no effect '{q}' (see `mico fx list`)"),
         )
     })
+}
+
+/// A soundboard error as a protocol reply.
+fn clip_error(rid: u64, e: mico_soundboard::Error) -> ServerEnvelope {
+    use mico_soundboard::Error as E;
+    let code = match &e {
+        E::NotFound(_) | E::NotPlayable(_) => ErrorCode::ClipNotFound,
+        E::BadRequest(_) => ErrorCode::BadRequest,
+        E::ImportFailed(_) => ErrorCode::ImportFailed,
+        E::Busy => ErrorCode::Busy,
+        E::Internal(_) => ErrorCode::Internal,
+    };
+    ServerEnvelope::err(rid, code, e.to_string())
 }

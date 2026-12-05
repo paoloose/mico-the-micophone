@@ -2123,6 +2123,7 @@ dependencies = [
  "mico-core",
  "mico-fx",
  "mico-ipc",
+ "mico-soundboard",
  "mico-testkit",
  "serde_json",
  "tempfile",
@@ -2200,6 +2201,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mico-soundboard"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "mico-clip",
+ "mico-config",
+ "mico-core",
+ "mico-ipc",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

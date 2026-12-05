@@ -198,7 +198,8 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-core` | real-time mixing engine (no I/O): voices, gains, limiter, effect slots |
 | `mico-clip` | decoding, resampling to 48 kHz, loudness measurement |
 | `mico-backend`, `mico-backend-pipewire` | sound-server integration |
-| `mico-daemon` | `micod`: state, clip library, socket server |
+| `mico-soundboard` | the clip library: import, background loading, play / stop through the engine |
+| `mico-daemon` | `micod`: state, settings, socket server |
 | `mico-ipc` | the socket protocol (JSON lines) |
 | `mico-config` | settings and clip library files |
 | `mico-cli`, `mico-gui` | `mico` and `mico-gui` |

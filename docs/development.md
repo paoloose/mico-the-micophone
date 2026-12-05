@@ -13,6 +13,7 @@ What the tests cover, cheapest first:
 | Where | What | Needs |
 |---|---|---|
 | `crates/mico-core/tests` | engine: unit, property (block-size invariance, limiter), golden audio (`MICO_BLESS=1` regenerates) | nothing |
+| `crates/mico-soundboard/tests` | soundboard against a real engine: import, load, play, routes, rename, remove | nothing |
 | `crates/mico-fx-host/tests`, `crates/mico-fx/tests` | plugin formats, effects chain, bridge, crash/hang recovery | nothing (builds test plugins) |
 | `crates/mico-daemon/tests/pipewire.rs` | the real daemon against a **private** PipeWire with a fake mic | PipeWire tools (`pipewire`, `wireplumber`, `pw-cat`); skipped otherwise |
 | `crates/mico-daemon/tests/browser.rs` | Chrome captures Mico Mic as Meet would | `npm install` in `e2e/browser` |

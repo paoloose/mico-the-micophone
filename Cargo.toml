@@ -23,6 +23,7 @@ mico-testkit = { path = "crates/mico-testkit" }
 mico-bridge = { path = "crates/mico-bridge" }
 mico-fx = { path = "crates/mico-fx" }
 mico-clap = { path = "crates/mico-clap" }
+mico-soundboard = { path = "crates/mico-soundboard" }
 
 # audio / dsp
 rtrb = "0.4.1"
