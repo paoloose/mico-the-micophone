@@ -207,6 +207,8 @@ pub enum Request {
     StopAll,
     SetLevel {
         target: Target,
+        /// dB; `null` in JSON for silence (-inf).
+        #[serde(with = "db_or_null")]
         db: f32,
     },
     SetMute {
@@ -620,6 +622,23 @@ mod tests {
         assert_eq!(s, r#"{"target":"mic_to_monitor","db":null}"#);
         let back: Level = serde_json::from_str(&s).unwrap();
         assert_eq!(back.db, f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn setting_a_level_to_silence_round_trips() {
+        // a slider dragged to its minimum sends -inf, which JSON can only carry as null
+        let r = Request::SetLevel {
+            target: Target::ClipsToMic,
+            db: f32::NEG_INFINITY,
+        };
+        let line = encode(&RequestEnvelope {
+            v: ENVELOPE_VERSION,
+            id: 1,
+            req: r.clone(),
+        });
+        assert!(line.contains(r#""db":null"#), "{line}");
+        let back: RequestEnvelope = decode(&line).unwrap();
+        assert_eq!(back.req, r);
     }
 
     #[test]
