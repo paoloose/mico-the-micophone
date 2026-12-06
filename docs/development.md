@@ -84,8 +84,12 @@ from `mico fx --json`. Include the compatibility test result for the exact build
 
 `cargo xtask picks check` validates the metadata without running plugins. The Astro gallery
 exports the same reviewed catalog embedded in Mico and reads it from SQLite at request time.
-Store submitted metadata and presets in the PR. Publish binaries through upstream or
-distro channels and run compatibility checks on an isolated test machine or runner.
+Give each pick a unique lowercase ID. A downloadable Linux x86-64 ZIP also needs a
+`[picks.download]` block with the publisher's HTTPS URL, a reviewed SHA-256, and the exact
+artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
+RNNoise entries in `plugins/picks.toml`. The CLI pins these instructions at release time.
+Keep builds that depend on distro-specific libraries as package links. Run compatibility
+checks on an isolated test machine or runner.
 
 ### Local builds and gallery
 

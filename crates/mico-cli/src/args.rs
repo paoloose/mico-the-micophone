@@ -171,7 +171,11 @@ pub enum PluginCmd {
     Dir,
     /// List files managed by Mico.
     List,
-    /// Copy a trusted local .clap, .so, or .lv2 artifact into Mico.
+    /// List the reviewed picks shipped with this version of Mico.
+    Catalog,
+    /// Download and verify a reviewed Linux plugin by its catalog ID.
+    Get { id: String },
+    /// Install a catalog ID or a trusted local .clap, .so, or .lv2 artifact.
     Install { path: PathBuf },
     /// Remove a managed artifact by filename.
     Remove { name: std::ffi::OsString },

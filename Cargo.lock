@@ -2185,13 +2185,16 @@ dependencies = [
 name = "mico-cli"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
  "hound",
  "libc",
  "mico-config",
+ "mico-fx",
  "mico-ipc",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

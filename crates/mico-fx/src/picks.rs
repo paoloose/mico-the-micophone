@@ -29,7 +29,14 @@ impl Picks {
             return Err(format!("unsupported catalog version {}", catalog.version));
         }
         let mut references = HashSet::new();
+        let mut pick_ids = HashSet::new();
         for pick in &catalog.picks {
+            if !valid_id(&pick.id) || !pick_ids.insert(&pick.id) {
+                return Err(format!("invalid or duplicate pick id '{}'", pick.id));
+            }
+            if let Some(download) = &pick.download {
+                validate_download(pick, download)?;
+            }
             if split_reference(&pick.reference).is_none()
                 || pick.reference.chars().any(char::is_whitespace)
             {
@@ -59,11 +66,7 @@ impl Picks {
             }
             let mut ids = HashSet::new();
             for preset in &pick.presets {
-                if preset.id.is_empty()
-                    || !preset
-                        .id
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                if !valid_id(&preset.id)
                     || !ids.insert(&preset.id)
                     || preset.name.trim().is_empty()
                     || preset.values.is_empty()
@@ -114,6 +117,48 @@ impl Picks {
     }
 }
 
+fn valid_id(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+// Paths double as literal unzip member names. Exclude traversal, option prefixes and globs.
+fn safe_member(path: &str) -> bool {
+    path.split('/').all(|part| {
+        part.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+    })
+}
+
+fn validate_download(pick: &PluginPick, d: &mico_ipc::fx::PluginDownload) -> Result<(), String> {
+    let ext = std::path::Path::new(&d.path)
+        .extension()
+        .and_then(|s| s.to_str());
+    let layout_ok = match (pick.reference.split(':').next(), ext) {
+        (Some("clap"), Some("clap")) | (Some("ladspa"), Some("so")) => d.files.is_empty(),
+        (Some("lv2"), Some("lv2")) => {
+            let mut names = HashSet::new();
+            d.files.iter().any(|s| s == "manifest.ttl")
+                && d.files.iter().all(|s| safe_member(s) && names.insert(s))
+        }
+        _ => false,
+    };
+    if pick.bundled
+        || mico_ipc::fx::https_url(&d.url).is_none()
+        || d.sha256.len() != 64
+        || !d.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !safe_member(&d.path)
+        || !layout_ok
+    {
+        return Err(format!("invalid download for {}", pick.id));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +170,10 @@ mod tests {
         assert!(Picks::parse(SOURCE).is_ok());
         for (from, to) in [
             ("version = 1", "version = 2"),
+            ("rnnoise-ladspa\"", "rnnoise-lv2\""),
+            ("linux-rnnoise/ladspa", "../ladspa"),
+            ("manifest.ttl", "*/manifest.ttl"),
+            ("df97df45", "zz97df45"),
             ("1.0 }", "nan }"),
             ("https://packages.debian.org", "file:///tmp"),
             (

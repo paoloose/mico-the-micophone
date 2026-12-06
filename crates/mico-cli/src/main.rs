@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 
 mod args;
+mod download;
 use args::*;
 use mico_config::Paths;
 use mico_ipc::{
@@ -195,7 +196,7 @@ fn print_picks(list: &PluginList, query: Option<&str>) {
     let mut matched = false;
     for pick in &list.picks {
         if query.as_ref().is_some_and(|q| {
-            [&pick.name, &pick.publisher, &pick.reference]
+            [&pick.id, &pick.name, &pick.publisher, &pick.reference]
                 .into_iter()
                 .all(|field| !field.to_lowercase().contains(q))
         }) {
@@ -215,6 +216,9 @@ fn print_picks(list: &PluginList, query: Option<&str>) {
             pick.reference, pick.tested_version
         );
         if installed.is_none() && !list.scanning {
+            if pick.download.is_some() {
+                println!("  mico plugin get {}", pick.id);
+            }
             for source in &pick.sources {
                 println!("  {}  {}", source.label, source.url);
             }
@@ -714,6 +718,39 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
                     print_path(&path);
                 }
             }
+        }
+        PluginCmd::Catalog => {
+            let catalog = mico_fx::picks::bundled();
+            if json {
+                print_json(catalog);
+            } else {
+                for pick in &catalog.picks {
+                    let action = if pick.bundled {
+                        "included with Mico".into()
+                    } else if pick.download.is_some() {
+                        format!("mico plugin get {}", pick.id)
+                    } else {
+                        pick.sources[0].url.clone()
+                    };
+                    println!("{} · {} · {action}", pick.id, pick.name);
+                }
+            }
+        }
+        PluginCmd::Get { id } => {
+            print_path(&download::get(root, &id).map_err(|err| Failure::Usage(format!("{err:#}")))?)
+        }
+        PluginCmd::Install { path }
+            if path.to_str().is_some_and(|value| {
+                mico_fx::picks::bundled()
+                    .picks
+                    .iter()
+                    .any(|pick| pick.id == value)
+            }) =>
+        {
+            print_path(
+                &download::get(root, &path.to_string_lossy())
+                    .map_err(|err| Failure::Usage(format!("{err:#}")))?,
+            );
         }
         PluginCmd::Install { path } => {
             print_path(&plugins::install(root, &path).map_err(plugin_error)?);

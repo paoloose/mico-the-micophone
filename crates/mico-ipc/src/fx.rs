@@ -113,6 +113,8 @@ impl PluginInfo {
 /// A reviewed entry in the catalog shipped with Mico.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginPick {
+    #[serde(default)]
+    pub id: String,
     pub reference: String,
     pub name: String,
     pub publisher: String,
@@ -122,8 +124,21 @@ pub struct PluginPick {
     pub bundled: bool,
     #[serde(default)]
     pub sources: Vec<PluginSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<PluginDownload>,
     #[serde(default)]
     pub presets: Vec<PluginPreset>,
+}
+
+/// A reviewed Linux x86-64 ZIP. Only the named artifact and bundle members are installed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDownload {
+    pub url: String,
+    pub sha256: String,
+    pub path: String,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,19 +150,19 @@ pub struct PluginSource {
 impl PluginSource {
     /// URLs are handed off to the desktop browser only after a user clicks.
     pub fn https_url(&self) -> Option<url::Url> {
-        if !self.url.starts_with("https://")
-            || self.url.contains('\\')
-            || self
-                .url
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        {
-            return None;
-        }
-        let url = url::Url::parse(&self.url).ok()?;
-        (url.domain().is_some() && url.username().is_empty() && url.password().is_none())
-            .then_some(url)
+        https_url(&self.url)
     }
+}
+
+pub fn https_url(raw: &str) -> Option<url::Url> {
+    if !raw.starts_with("https://")
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (url.domain().is_some() && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

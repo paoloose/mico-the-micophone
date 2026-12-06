@@ -1,6 +1,7 @@
 version = 1
 
 [[picks]]
+id = "input-sensitivity"
 reference = "clap:site.paoloose.apps.mico.input-sensitivity"
 name = "Input Sensitivity"
 publisher = "Mico the Micophone"
@@ -14,6 +15,7 @@ name = "Automatic threshold"
 values = { "1" = 1.0 }
 
 [[picks]]
+id = "lsp-compressor-mono"
 reference = "clap:in.lsp-plug.compressor_mono"
 name = "Compressor Mono"
 publisher = "LSP Plugins"
@@ -25,6 +27,7 @@ sources = [
 ]
 
 [[picks]]
+id = "rnnoise-lv2"
 reference = "lv2:https://github.com/werman/noise-suppression-for-voice#mono"
 name = "RNNoise (LV2)"
 publisher = "werman"
@@ -34,7 +37,14 @@ sources = [
   { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
 ]
 
+[picks.download]
+url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
+sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
+path = "linux-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
+
 [[picks]]
+id = "rnnoise-ladspa"
 reference = "ladspa:9354877"
 name = "RNNoise (LADSPA)"
 publisher = "werman"
@@ -43,6 +53,11 @@ tested_version = "1.22"
 sources = [
   { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
 ]
+
+[picks.download]
+url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
+sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
+path = "linux-rnnoise/ladspa/librnnoise_ladspa.so"
 
 [[picks.presets]]
 id = "lower-latency"

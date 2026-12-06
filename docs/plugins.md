@@ -26,7 +26,22 @@ an app is using Mico Mic). While effects are on, *Hear myself* plays your proces
 **Mico Picks** appears at the top of the picker. Use **How to install** to open a package
 page or upstream release for a missing effect. After installing, press **Rescan** and add
 the effect. The **Presets** menu, where available, adds an effect with preset settings.
-Each Mico release includes an offline copy of the catalog.
+Each Mico release includes the reviewed catalog used by the website and CLI.
+
+To browse picks or install RNNoise without starting the daemon:
+
+```sh
+mico plugin catalog
+mico plugin get rnnoise-lv2
+mico plugin list
+```
+
+You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise builds are for Linux
+x86-64. The CLI downloads the publisher's pinned release using curl, verifies its SHA-256
+with sha256sum, and streams the selected files from the ZIP using unzip. Only after those
+steps succeed does it replace the managed artifact. A running Mico picks it up automatically.
+Input Sensitivity ships with Mico. Install Compressor Mono using your distribution's LSP
+package so its dependencies match your system.
 
 Linux CLAP, LV2, and LADSPA plugins you use with Carla can appear here too. Mico scans
 the same plugin files in the standard directories. If Carla uses a custom plugin
@@ -128,12 +143,10 @@ plugin; Mico does not need the reported value). The LV2 build reports its real l
 
 Plus Mico's own effects bridge: one audio block (about 5 ms at the default block size).
 
-Install RNNoise for your user (Mico finds it after **Rescan** / `mico plugins --rescan`):
+Install and add RNNoise for your user:
 
 ```sh
-curl -LO https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip
-unzip linux-rnnoise.zip
-mkdir -p ~/.lv2 && cp -r linux-rnnoise/rnnoise_mono.lv2 linux-rnnoise/rnnoise_stereo.lv2 ~/.lv2/
+mico plugin get rnnoise-lv2
 mico fx add "RNNoise suppression for voice (Mono, LV2)"
 ```
 
