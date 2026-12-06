@@ -1,12 +1,12 @@
-description = "A stereo clip through a limiter inserted on the mic bus, then bypassed."
+description = "A stereo clip through a limiter plugged into the clips' call send, then unplugged."
 frames = 9600
 clips.st = { kind = "stereo_sine", left_freq = 500.0, right_freq = 750.0, db = 3.0 }
 [[events]]
 at = 0
-insert = { chain = "mic_bus", slot = 1, type = "limiter", params = { ceiling_db = -6.0 } }
+graph = { on = "board-call", slot = 1, type = "limiter", params = { ceiling_db = -6.0 } }
 [[events]]
 at = 0
 play = { clip = "st", key = 1 }
 [[events]]
 at = 5000
-bypass = { chain = "mic_bus", slot = 1, bypass = true }
+graph = {}

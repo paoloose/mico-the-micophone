@@ -1,14 +1,20 @@
 //! The mixer engine: a real-time half ([`EngineRt`]) and a control half ([`EngineController`]).
 //!
 //! ```text
-//!  mic ─ presence ─ MicIn ─┬─ MicPre chain ─┐
-//!                          │                 ├─ (+) ─ MicBus chain ─ Master ─ limiter ─▶ virtual mic
-//!  voices ─ ClipsToMic ────┼────────────────┘
-//!         ─ ClipsToMonitor ┼───────────────── (+) ─ MonitorBus chain ─ MonitorMaster ─ limiter ─▶ monitor
-//!                          └─ MicToMonitor ─┘   (dry mic, off by default)
+//!  mic ─ presence ─ MicIn ─────────▶ ┌──────────────────┐ ─ call ─ Master ─ limiter ─▶ virtual mic
+//!  voices ─ ClipsToMic ─────(call)─▶ │  routing graph   │
+//!         ─ ClipsToMonitor ─(hp)───▶ │ (graph.rs: lanes,│ ─ headphones ─ MonitorMaster ─ limiter ─▶ monitor
+//!                                    │  mixes, cables)  │
+//!  MicToMonitor ─ "hear myself" ───▶ └──────────────────┘   (the bound cable's level)
 //! ```
+//!
+//! Levels and mutes act where they always did, whatever the wiring. A new graph arrives with
+//! [`Command::SetGraph`]: for [`GRAPH_XFADE_FRAMES`] the old and the new graph run side by
+//! side and their outputs are crossfaded, then the old one goes back as garbage. The limiters
+//! sit outside the graph and never restart.
 
 mod command;
+pub mod graph;
 mod voice;
 
 use std::sync::Arc;
@@ -21,9 +27,13 @@ use crate::dsp::meter::MeterWriter;
 use crate::dsp::{
     GainStage, LimiterConfig, LookaheadLimiter, MeterBank, MeterId, MeterSnapshot, SmoothedGain,
 };
-use crate::fx::{ChainId, InsertChain, ProcessConfig, ProcessContext, Processor};
+use crate::fx::{ProcessConfig, ProcessContext, Processor};
 use crate::{ENGINE_RATE, MAX_BLOCK, ms_to_frames};
+use graph::{CompiledGraph, LaneTable, Sources};
 use voice::{Voice, VoiceStatus};
+
+/// Crossfade between two routing graphs (10 ms).
+pub const GRAPH_XFADE_FRAMES: u32 = 480;
 
 /// Ramp used for mute toggles and mic presence changes.
 pub const MUTE_RAMP_FRAMES: u32 = 480; // 10 ms
@@ -94,6 +104,8 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
     for t in GainTarget::ALL {
         stages[t as usize] = GainStage::new(cfg.levels[t as usize]);
     }
+    let default =
+        graph::compile(&mico_graph::default_graph(), &[]).expect("the default graph compiles");
     let rt = EngineRt {
         cmd_rx,
         ev_tx,
@@ -106,12 +118,15 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         next_voice_id: 1,
         stages,
         mic_present: SmoothedGain::new(1.0),
-        chains: ChainId::ALL.map(|c| InsertChain::new(c.channels())),
+        graph: Box::new(default),
+        fading: None,
+        fade_pos: 0,
+        next_graph: None,
+        lanes: LaneTable::new(),
         out_limiter: LookaheadLimiter::new(2, cfg.limiter),
         mon_limiter: LookaheadLimiter::new(2, cfg.limiter),
         mic: buf(),
-        mic_dry: buf(),
-        monitor_wet: false,
+        hear: buf(),
         clips_mic: [buf(), buf()],
         clips_mon: [buf(), buf()],
         bus: [buf(), buf()],
@@ -155,10 +170,15 @@ impl EngineController {
         self.cmd_tx.slots()
     }
 
-    /// Prepares `processor` for `chain` and queues it into `slot` (None removes the slot).
-    pub fn insert(
+    /// Queues a switch to `graph` (crossfaded).
+    pub fn set_graph(&mut self, graph: CompiledGraph) -> Result<(), Command> {
+        self.send(Command::SetGraph(Box::new(graph)))
+    }
+
+    /// Prepares `processor` for a stereo lane and queues it into lane slot `slot` (None
+    /// empties the slot).
+    pub fn set_lane(
         &mut self,
-        chain: ChainId,
         slot: u8,
         mut processor: Option<Box<dyn Processor>>,
     ) -> Result<(), Command> {
@@ -166,14 +186,10 @@ impl EngineController {
             p.prepare(&ProcessConfig {
                 sample_rate: ENGINE_RATE,
                 max_block: MAX_BLOCK,
-                channels: chain.channels(),
+                channels: 2,
             });
         }
-        self.send(Command::InsertSwap {
-            chain,
-            slot,
-            processor,
-        })
+        self.send(Command::SetLane { slot, processor })
     }
 
     /// Drops everything the engine handed back. Returns how many values were freed.
@@ -224,13 +240,20 @@ pub struct EngineRt {
     next_voice_id: u64,
     stages: [GainStage; GainTarget::COUNT],
     mic_present: SmoothedGain,
-    chains: [InsertChain; 3],
+    /// The routing graph that is playing (fading in while `fading` is set).
+    graph: Box<CompiledGraph>,
+    /// The graph being faded out.
+    fading: Option<Box<CompiledGraph>>,
+    /// Frames of the crossfade done.
+    fade_pos: u32,
+    /// A graph that arrived during a crossfade; it starts when that one ends.
+    next_graph: Option<Box<CompiledGraph>>,
+    lanes: LaneTable,
     out_limiter: LookaheadLimiter,
     mon_limiter: LookaheadLimiter,
     mic: Vec<f32>,
-    mic_dry: Vec<f32>,
-    /// MicToMonitor taps the processed mic instead of the dry one.
-    monitor_wet: bool,
+    /// The "hear myself" level per frame.
+    hear: Vec<f32>,
     clips_mic: [Vec<f32>; 2],
     clips_mon: [Vec<f32>; 2],
     bus: [Vec<f32>; 2],
@@ -276,11 +299,9 @@ impl EngineRt {
         self.voices.iter().filter(|v| !v.is_free()).count()
     }
 
-    /// Mic-to-virtual-mic latency in frames.
+    /// Mic-to-virtual-mic latency in frames (graph, as of the last block, plus limiter).
     pub fn latency_frames(&self) -> u32 {
-        self.chains[ChainId::MicPre as usize].latency()
-            + self.chains[ChainId::MicBus as usize].latency()
-            + self.out_limiter.latency()
+        self.graph.latency() + self.out_limiter.latency()
     }
 
     fn publish_latency(&self) {
@@ -344,7 +365,13 @@ impl EngineRt {
 
         let mut off = 0;
         while off < frames {
-            let n = (frames - off).min(MAX_BLOCK);
+            // a crossfade ends on a chunk boundary, so what follows does not depend on the
+            // host's block size
+            let fade_left = match self.fading {
+                Some(_) => (GRAPH_XFADE_FRAMES - self.fade_pos) as usize,
+                None => usize::MAX,
+            };
+            let n = (frames - off).min(MAX_BLOCK).min(fade_left.max(1));
             let mic_chunk = mic.and_then(|m| {
                 if m.len() >= off + n {
                     Some(&m[off..off + n])
@@ -363,7 +390,6 @@ impl EngineRt {
     }
 
     fn drain_commands(&mut self) {
-        let mut latency_dirty = false;
         for _ in 0..MAX_COMMANDS_PER_BLOCK {
             let Ok(cmd) = self.cmd_rx.pop() else { break };
             match cmd {
@@ -409,42 +435,22 @@ impl EngineRt {
                     self.mic_present
                         .set(if present { 1.0 } else { 0.0 }, MUTE_RAMP_FRAMES);
                 }
-                Command::InsertSwap {
-                    chain,
-                    slot,
-                    processor,
-                } => {
-                    let (gtx, pend, shared) = (
-                        &mut self.garbage_tx,
-                        &mut self.pending_garbage,
-                        &*self.shared,
-                    );
-                    self.chains[chain as usize].swap(slot as usize, processor, &mut |p| {
-                        push_garbage(gtx, pend, shared, Garbage::Processor(p))
-                    });
-                    latency_dirty = true;
+                Command::SetGraph(g) => {
+                    if self.fading.is_some() {
+                        // starts when the running crossfade ends
+                        if let Some(old) = self.next_graph.replace(g) {
+                            self.garbage(Garbage::Graph(old));
+                        }
+                    } else {
+                        self.start_graph(g);
+                    }
                 }
-                Command::SetParam {
-                    chain,
-                    slot,
-                    param,
-                    value,
-                } => {
-                    self.chains[chain as usize].set_param(slot as usize, param, value);
+                Command::SetLane { slot, processor } => {
+                    if let Some(old) = self.lanes.set(slot as usize, processor) {
+                        self.garbage(Garbage::Processor(old));
+                    }
                 }
-                Command::SetBypass {
-                    chain,
-                    slot,
-                    bypass,
-                } => {
-                    self.chains[chain as usize].set_bypass(slot as usize, bypass);
-                    latency_dirty = true;
-                }
-                Command::SetMonitorTapWet(w) => self.monitor_wet = w,
             }
-        }
-        if latency_dirty {
-            self.publish_latency();
         }
     }
 
@@ -516,6 +522,20 @@ impl EngineRt {
         self.emit(Event::VoiceStarted { key, voice: id });
     }
 
+    /// Starts the crossfade from the current graph to `g`.
+    fn start_graph(&mut self, g: Box<CompiledGraph>) {
+        // lanes the old graph did not run start from a clean state
+        let fresh = g.lane_mask() & !self.graph.lane_mask();
+        for k in 0..graph::MAX_LANES {
+            if fresh & (1 << k) != 0 {
+                self.lanes.reset(k);
+            }
+        }
+        let old = std::mem::replace(&mut self.graph, g);
+        self.fading = Some(old);
+        self.fade_pos = 0;
+    }
+
     fn process_chunk(
         &mut self,
         mic_in: Option<&[f32]>,
@@ -531,23 +551,6 @@ impl EngineRt {
         }
         self.mic_present.apply(mic);
         self.stages[GainTarget::MicIn as usize].apply(mic);
-        self.mic_dry[..n].copy_from_slice(mic);
-
-        let ctx = ProcessContext {
-            frames: n,
-            frame_clock: self.frame_clock,
-            sidechain: None,
-        };
-        {
-            let (gtx, pend, shared) = (
-                &mut self.garbage_tx,
-                &mut self.pending_garbage,
-                &*self.shared,
-            );
-            let mut sink = |p| push_garbage(gtx, pend, shared, Garbage::Processor(p));
-            let mut chans: [&mut [f32]; 1] = [&mut self.mic[..n]];
-            self.chains[ChainId::MicPre as usize].process(&mut chans, n, &ctx, &mut sink);
-        }
         self.meter.record(
             &self.shared.meters,
             MeterId::Mic,
@@ -555,7 +558,7 @@ impl EngineRt {
             &self.mic[..n],
         );
 
-        // 2. voices
+        // 2. voices into the soundboard's call and headphones sends
         for b in self.clips_mic.iter_mut().chain(self.clips_mon.iter_mut()) {
             b[..n].fill(0.0);
         }
@@ -579,37 +582,83 @@ impl EngineRt {
                 self.emit(Event::VoiceEnded { key, voice: id });
             }
         }
-
-        // 3. virtual mic bus
         {
             let [cml, cmr] = &mut self.clips_mic;
             self.stages[GainTarget::ClipsToMic as usize].apply_stereo(&mut cml[..n], &mut cmr[..n]);
             self.meter
                 .record(&self.shared.meters, MeterId::Clips, &cml[..n], &cmr[..n]);
-            let [bl, br] = &mut self.bus;
-            for i in 0..n {
-                let m = self.mic[i];
-                bl[i] = m + cml[i];
-                br[i] = m + cmr[i];
+            let [cnl, cnr] = &mut self.clips_mon;
+            self.stages[GainTarget::ClipsToMonitor as usize]
+                .apply_stereo(&mut cnl[..n], &mut cnr[..n]);
+        }
+
+        // 3. levels bound to cables
+        {
+            let st = &mut self.stages[GainTarget::MicToMonitor as usize];
+            let hear = &mut self.hear[..n];
+            if !st.level.is_ramping() && !st.mute.is_ramping() {
+                hear.fill(st.level.current() * st.mute.current());
+            } else {
+                for h in hear.iter_mut() {
+                    *h = st.next_value();
+                }
             }
         }
+
+        // 4. the routing graph (and the one fading out)
+        let ctx = ProcessContext {
+            frames: n,
+            frame_clock: self.frame_clock,
+            sidechain: None,
+        };
+        let src = Sources {
+            mic: &self.mic[..n],
+            call: [&self.clips_mic[0][..n], &self.clips_mic[1][..n]],
+            headphones: [&self.clips_mon[0][..n], &self.clips_mon[1][..n]],
+            hear_myself: &self.hear[..n],
+        };
+        self.lanes.new_block();
+        self.graph.run(&src, &mut self.lanes, n, &ctx);
         {
-            let (gtx, pend, shared) = (
-                &mut self.garbage_tx,
-                &mut self.pending_garbage,
-                &*self.shared,
-            );
-            let mut sink = |p| push_garbage(gtx, pend, shared, Garbage::Processor(p));
-            let ctx = ProcessContext {
-                sidechain: Some(&self.mic_dry[..n]),
-                ..ctx
-            };
+            let g = &self.graph;
             let [bl, br] = &mut self.bus;
-            let mut chans: [&mut [f32]; 2] = [&mut bl[..n], &mut br[..n]];
-            self.chains[ChainId::MicBus as usize].process(&mut chans, n, &ctx, &mut sink);
-            let [l, r] = chans;
-            self.stages[GainTarget::Master as usize].apply_stereo(l, r);
-            let mut chans: [&mut [f32]; 2] = [l, r];
+            let [ml, mr] = &mut self.mon;
+            match self.fading.as_mut() {
+                None => {
+                    bl[..n].copy_from_slice(&g.call_out[0][..n]);
+                    br[..n].copy_from_slice(&g.call_out[1][..n]);
+                    ml[..n].copy_from_slice(&g.headphones_out[0][..n]);
+                    mr[..n].copy_from_slice(&g.headphones_out[1][..n]);
+                }
+                Some(old) => {
+                    old.run(&src, &mut self.lanes, n, &ctx);
+                    let step = 1.0 / GRAPH_XFADE_FRAMES as f32;
+                    for i in 0..n {
+                        let t = ((self.fade_pos as usize + i + 1) as f32 * step).min(1.0);
+                        let mix = |new: f32, old: f32| old + (new - old) * t;
+                        bl[i] = mix(g.call_out[0][i], old.call_out[0][i]);
+                        br[i] = mix(g.call_out[1][i], old.call_out[1][i]);
+                        ml[i] = mix(g.headphones_out[0][i], old.headphones_out[0][i]);
+                        mr[i] = mix(g.headphones_out[1][i], old.headphones_out[1][i]);
+                    }
+                    self.fade_pos = (self.fade_pos + n as u32).min(GRAPH_XFADE_FRAMES);
+                }
+            }
+        }
+        if self.fade_pos >= GRAPH_XFADE_FRAMES
+            && let Some(old) = self.fading.take()
+        {
+            self.garbage(Garbage::Graph(old));
+            if let Some(next) = self.next_graph.take() {
+                self.start_graph(next);
+            }
+        }
+
+        // 5. Mico Mic: master level, limiter
+        {
+            let [l, r] = &mut self.bus;
+            self.stages[GainTarget::Master as usize].apply_stereo(&mut l[..n], &mut r[..n]);
+            let mut chans: [&mut [f32]; 2] = [&mut l[..n], &mut r[..n]];
             self.out_limiter.process(&mut chans, n);
         }
         let min_gain = self.out_limiter.take_min_gain();
@@ -624,45 +673,11 @@ impl EngineRt {
         oml.copy_from_slice(&self.bus[0][..n]);
         omr.copy_from_slice(&self.bus[1][..n]);
 
-        // 4. monitor bus
+        // 6. headphones: monitor level, limiter
         {
-            let [cnl, cnr] = &mut self.clips_mon;
-            let [ml, mr] = &mut self.mon;
-            ml[..n].fill(0.0);
-            mr[..n].fill(0.0);
-            self.stages[GainTarget::ClipsToMonitor as usize].mix_into_stereo(
-                [&cnl[..n], &cnr[..n]],
-                [&mut ml[..n], &mut mr[..n]],
-                n,
-            );
-            let tap = if self.monitor_wet {
-                &self.mic[..n]
-            } else {
-                &self.mic_dry[..n]
-            };
-            self.stages[GainTarget::MicToMonitor as usize].mix_into_stereo(
-                [tap, tap],
-                [&mut ml[..n], &mut mr[..n]],
-                n,
-            );
-        }
-        {
-            let (gtx, pend, shared) = (
-                &mut self.garbage_tx,
-                &mut self.pending_garbage,
-                &*self.shared,
-            );
-            let mut sink = |p| push_garbage(gtx, pend, shared, Garbage::Processor(p));
-            let ctx = ProcessContext {
-                sidechain: Some(&self.mic_dry[..n]),
-                ..ctx
-            };
-            let [ml, mr] = &mut self.mon;
-            let mut chans: [&mut [f32]; 2] = [&mut ml[..n], &mut mr[..n]];
-            self.chains[ChainId::MonitorBus as usize].process(&mut chans, n, &ctx, &mut sink);
-            let [l, r] = chans;
-            self.stages[GainTarget::MonitorMaster as usize].apply_stereo(l, r);
-            let mut chans: [&mut [f32]; 2] = [l, r];
+            let [l, r] = &mut self.mon;
+            self.stages[GainTarget::MonitorMaster as usize].apply_stereo(&mut l[..n], &mut r[..n]);
+            let mut chans: [&mut [f32]; 2] = [&mut l[..n], &mut r[..n]];
             self.mon_limiter.process(&mut chans, n);
         }
         self.meter.record(
@@ -675,6 +690,7 @@ impl EngineRt {
         onl.copy_from_slice(&self.mon[0][..n]);
         onr.copy_from_slice(&self.mon[1][..n]);
 
+        self.publish_latency();
         self.frame_clock += n as u64;
     }
 }

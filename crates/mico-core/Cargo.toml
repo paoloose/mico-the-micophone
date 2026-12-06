@@ -13,6 +13,7 @@ authors.workspace = true
 rt-check = ["dep:assert_no_alloc"]
 
 [dependencies]
+mico-graph.workspace = true
 rtrb.workspace = true
 assert_no_alloc = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

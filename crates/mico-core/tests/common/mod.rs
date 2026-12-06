@@ -139,3 +139,48 @@ impl Harness {
         }
     }
 }
+
+/// The default routing graph with plugin node `fx` inserted on cable `on` (None: the default
+/// graph), its lane run in engine lane slot `slot` (None: a wire).
+pub fn graph_with(on: Option<&str>, slot: Option<u8>) -> mico_core::engine::graph::CompiledGraph {
+    use mico_core::engine::graph::{LanePlan, compile, lanes};
+    let mut g = mico_graph::default_graph();
+    if let Some(cable) = on {
+        let node = mico_graph::Node::new(
+            "fx",
+            mico_graph::NodeKind::Plugin {
+                plugin: "test:fx".into(),
+                enabled: true,
+                params: Default::default(),
+            },
+        );
+        mico_graph::insert_on_link(&mut g, cable, node).expect("cable exists");
+    }
+    let plans: Vec<LanePlan> = lanes(&g)
+        .into_iter()
+        .map(|plugins| LanePlan {
+            plugins,
+            slot,
+            max_latency: 1024,
+        })
+        .collect();
+    compile(&g, &plans).expect("compiles")
+}
+
+/// Compiles `g` with lane `i` (in [`lanes`] order) in slot `slots[i]`.
+pub fn compile_with(
+    g: &mico_graph::Graph,
+    slots: &[Option<u8>],
+) -> mico_core::engine::graph::CompiledGraph {
+    use mico_core::engine::graph::{LanePlan, compile, lanes};
+    let plans: Vec<LanePlan> = lanes(g)
+        .into_iter()
+        .zip(slots)
+        .map(|(plugins, slot)| LanePlan {
+            plugins,
+            slot: *slot,
+            max_latency: 1024,
+        })
+        .collect();
+    compile(g, &plans).expect("compiles")
+}

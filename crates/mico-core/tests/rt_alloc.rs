@@ -12,8 +12,8 @@ use common::*;
 use mico_core::engine::{
     Command, EngineConfig, EngineIo, GainTarget, Retrigger, Route, VoiceKey, new_engine,
 };
+use mico_core::fx::Processor;
 use mico_core::fx::builtin::{Gain, Limiter};
-use mico_core::fx::{ChainId, Processor};
 
 #[global_allocator]
 static ALLOC: AllocDisabler = AllocDisabler;
@@ -75,18 +75,14 @@ fn real_time_path_does_not_allocate() {
             1 => Some(Box::new(Limiter::default())),
             _ => None,
         };
-        let _ = ctl.insert(ChainId::ALL[round as usize % 3], (round % 2) as u8, proc);
-        let _ = ctl.send(Command::SetParam {
-            chain: ChainId::MicPre,
-            slot: 0,
-            param: 0,
-            value: -3.0,
-        });
-        let _ = ctl.send(Command::SetBypass {
-            chain: ChainId::MicBus,
-            slot: 1,
-            bypass: round % 4 == 0,
-        });
+        // lanes and graph switches, sometimes several in one block
+        let slot = (round % 4) as u8;
+        let _ = ctl.set_lane(slot + 4, proc);
+        let cable = ["mic-call", "board-call", "call-out", "headphones-out"][round as usize % 4];
+        let _ = ctl.set_graph(graph_with(Some(cable), Some(slot + 4)));
+        if round % 3 == 0 {
+            let _ = ctl.set_graph(graph_with(None, None));
+        }
         if round % 5 == 4 {
             let _ = ctl.send(Command::StopAll);
         }

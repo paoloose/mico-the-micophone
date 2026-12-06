@@ -16,7 +16,7 @@ use mico_core::dsp::{db_to_lin, lin_to_db};
 use mico_core::engine::{
     Command, EngineConfig, GainTarget, Retrigger, Route, VoiceKey, new_engine,
 };
-use mico_core::fx::{ChainId, registry};
+use mico_core::fx::registry;
 use serde::Deserialize;
 
 /// Maximum allowed sample difference (−100 dBFS).
@@ -133,17 +133,15 @@ enum Action {
         muted: bool,
     },
     MicPresent(bool),
-    Insert {
-        chain: String,
+    /// Switches to the default graph with one plugin on cable `on` (none: the default
+    /// graph), run by a fresh processor of `type` in lane slot `slot`.
+    Graph {
+        on: Option<String>,
+        #[serde(default)]
         slot: u8,
         r#type: Option<String>,
         #[serde(default)]
         params: BTreeMap<String, f32>,
-    },
-    Bypass {
-        chain: String,
-        slot: u8,
-        bypass: bool,
     },
 }
 
@@ -157,13 +155,6 @@ fn target(name: &str) -> GainTarget {
         "monitor_master" => GainTarget::MonitorMaster,
         other => panic!("unknown gain target {other:?}"),
     }
-}
-
-fn chain(name: &str) -> ChainId {
-    ChainId::ALL
-        .into_iter()
-        .find(|c| c.key() == name)
-        .unwrap_or_else(|| panic!("unknown chain {name:?}"))
 }
 
 fn render(sc: &Scenario) -> Rendered {
@@ -270,13 +261,13 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
             muted: *muted,
         }),
         Action::MicPresent(p) => h.send(Command::SetMicPresent(*p)),
-        Action::Insert {
-            chain: c,
+        Action::Graph {
+            on,
             slot,
             r#type,
             params,
         } => {
-            let proc = r#type.as_ref().map(|t| {
+            if let Some(t) = r#type {
                 let mut p = registry::create(t).unwrap_or_else(|| panic!("unknown processor {t}"));
                 for (k, v) in params {
                     let id = p
@@ -286,19 +277,13 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
                         .id;
                     p.set_param(id, *v);
                 }
-                p
-            });
-            h.ctl.insert(chain(c), *slot, proc).expect("queue");
+                h.ctl.set_lane(*slot, Some(p)).expect("queue");
+            }
+            let slot = r#type.is_some().then_some(*slot);
+            h.ctl
+                .set_graph(graph_with(on.as_deref(), slot))
+                .expect("queue");
         }
-        Action::Bypass {
-            chain: c,
-            slot,
-            bypass,
-        } => h.send(Command::SetBypass {
-            chain: chain(c),
-            slot: *slot,
-            bypass: *bypass,
-        }),
     }
 }
 

@@ -1,22 +1,13 @@
-//! The effects contract: [`Processor`] and the insert chains that host processors.
-//!
-//! v0.1 ships only utility processors (gain, limiter), but the engine already routes audio
-//! through three insert chains so effects (noise removal, EQ, voice changers, ducking) can be
-//! added later without touching the mixer:
-//!
-//! - [`ChainId::MicPre`]: mono, right after the mic input gain. "Send wet" voice effects go
-//!   here; the monitor taps the mic *before* this chain ("monitor dry").
-//! - [`ChainId::MicBus`]: stereo, the full virtual-mic mix (voice + clips), before the master
-//!   gain and the safety limiter.
-//! - [`ChainId::MonitorBus`]: stereo, what you hear in your headphones.
+//! The effects contract: [`Processor`], what the engine runs in a lane of the routing graph
+//! (see [`crate::engine::graph`]). In the daemon, every lane is the effects bridge; the
+//! built-in utility processors ([`builtin`]) serve tests and tools.
 //!
 //! # Lifecycle
-//! 1. The control thread creates a processor (see [`registry`]) and calls
-//!    [`Processor::prepare`], which may allocate.
-//! 2. It sends the boxed processor to the engine
-//!    ([`crate::engine::EngineController::insert`]). The engine crossfades it in.
-//! 3. A replaced or removed processor is crossfaded out and returned to the control thread to
-//!    be dropped there.
+//! 1. The control thread creates a processor and calls [`Processor::prepare`], which may
+//!    allocate ([`crate::engine::EngineController::set_lane`] does it).
+//! 2. It sends the boxed processor to the engine, into a lane slot. Graphs that use the slot
+//!    run it; switching graphs is crossfaded.
+//! 3. A replaced processor is returned to the control thread to be dropped there.
 //!
 //! Everything except `prepare` runs on the real-time thread and must not allocate or block.
 //! Machine-learning effects that cannot meet a block deadline declare
@@ -24,10 +15,7 @@
 //! fixed latency and fall back to the dry signal on a missed deadline.
 
 pub mod builtin;
-pub mod chain;
 pub mod registry;
-
-pub use chain::{ChainId, InsertChain, SLOTS_PER_CHAIN};
 
 /// Identifies a parameter within one processor type.
 pub type ParamId = u32;

@@ -14,8 +14,8 @@ use mico_core::dsp::{LimiterConfig, db_to_lin};
 use mico_core::engine::{
     Command, EngineConfig, GainTarget, Retrigger, Route, VoiceKey, new_engine,
 };
+use mico_core::fx::Processor;
 use mico_core::fx::builtin::{Gain, Limiter};
-use mico_core::fx::{ChainId, Processor};
 use proptest::prelude::*;
 
 #[derive(Debug, Clone)]
@@ -39,16 +39,12 @@ enum Op {
         muted: bool,
     },
     MicPresent(bool),
-    Insert {
-        chain: u8,
+    /// A plugin of `kind` on cable `cable` in lane slot `slot` (kind 0: the default graph).
+    Graph {
+        cable: u8,
         slot: u8,
         kind: u8,
         db: f32,
-    },
-    Bypass {
-        chain: u8,
-        slot: u8,
-        bypass: bool,
     },
 }
 
@@ -61,8 +57,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (0u8..6, -60.0f32..12.0, 0u16..4000).prop_map(|(target, db, ramp)| Op::Gain { target, db, ramp }),
         1 => (0u8..6, any::<bool>()).prop_map(|(target, muted)| Op::Mute { target, muted }),
         1 => any::<bool>().prop_map(Op::MicPresent),
-        1 => (0u8..3, 0u8..3, 0u8..3, -12.0f32..6.0).prop_map(|(chain, slot, kind, db)| Op::Insert { chain, slot, kind, db }),
-        1 => (0u8..3, 0u8..3, any::<bool>()).prop_map(|(chain, slot, bypass)| Op::Bypass { chain, slot, bypass }),
+        2 => (0u8..4, 0u8..3, 0u8..3, -12.0f32..6.0).prop_map(|(cable, slot, kind, db)| Op::Graph { cable, slot, kind, db }),
     ]
 }
 
@@ -80,8 +75,17 @@ fn clips() -> Vec<Arc<ClipData>> {
     ]
 }
 
-fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Command {
-    let chain = |c: u8| ChainId::ALL[c as usize % 3];
+/// What an op does: a command, or a lane and a graph to switch to.
+#[allow(clippy::large_enum_variant)]
+enum Action {
+    Send(Command),
+    Graph {
+        lane: Option<(u8, Box<dyn Processor>)>,
+        graph: mico_core::engine::graph::CompiledGraph,
+    },
+}
+
+fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Action {
     let target = |t: u8| GainTarget::ALL[t as usize % 6];
     match *op {
         Op::Play {
@@ -90,34 +94,34 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Command {
             gain_db,
             retrigger,
             route,
-        } => Command::Play {
+        } => Action::Send(Command::Play {
             key: VoiceKey(key as u64),
             clip: clips[clip as usize % clips.len()].clone(),
             gain: db_to_lin(gain_db),
             retrigger: [Retrigger::Restart, Retrigger::Overlap, Retrigger::Toggle]
                 [retrigger as usize % 3],
             route: [Route::BOTH, Route::MIC_ONLY, Route::MONITOR_ONLY][route as usize % 3],
-        },
-        Op::Stop(k) => Command::Stop {
+        }),
+        Op::Stop(k) => Action::Send(Command::Stop {
             key: VoiceKey(k as u64),
-        },
-        Op::StopAll => Command::StopAll,
+        }),
+        Op::StopAll => Action::Send(Command::StopAll),
         Op::Gain {
             target: t,
             db,
             ramp,
-        } => Command::SetGain {
+        } => Action::Send(Command::SetGain {
             target: target(t),
             linear: db_to_lin(db),
             ramp_frames: ramp as u32,
-        },
-        Op::Mute { target: t, muted } => Command::SetMute {
+        }),
+        Op::Mute { target: t, muted } => Action::Send(Command::SetMute {
             target: target(t),
             muted,
-        },
-        Op::MicPresent(p) => Command::SetMicPresent(p),
-        Op::Insert {
-            chain: c,
+        }),
+        Op::MicPresent(p) => Action::Send(Command::SetMicPresent(p)),
+        Op::Graph {
+            cable,
             slot,
             kind,
             db,
@@ -131,22 +135,18 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Command {
                 }
                 _ => Some(Box::new(Limiter::default())),
             };
-            // prepared through the controller in `render`
-            Command::InsertSwap {
-                chain: chain(c),
-                slot,
-                processor,
+            let on = ["mic-call", "board-call", "call-out", "board-headphones"][cable as usize % 4];
+            match processor {
+                Some(p) => Action::Graph {
+                    lane: Some((slot, p)),
+                    graph: graph_with(Some(on), Some(slot)),
+                },
+                None => Action::Graph {
+                    lane: None,
+                    graph: graph_with(None, None),
+                },
             }
         }
-        Op::Bypass {
-            chain: c,
-            slot,
-            bypass,
-        } => Command::SetBypass {
-            chain: chain(c),
-            slot,
-            bypass,
-        },
     }
 }
 
@@ -177,14 +177,13 @@ fn render(
         while let Some((f, op)) = ev.peek() {
             if *f <= start {
                 match to_command(op, &clips) {
-                    Command::InsertSwap {
-                        chain,
-                        slot,
-                        processor,
-                    } => {
-                        h.ctl.insert(chain, slot, processor).expect("queue");
+                    Action::Graph { lane, graph } => {
+                        if let Some((slot, p)) = lane {
+                            h.ctl.set_lane(slot, Some(p)).expect("queue");
+                        }
+                        h.ctl.set_graph(graph).expect("queue");
                     }
-                    cmd => h.send(cmd),
+                    Action::Send(cmd) => h.send(cmd),
                 }
                 ev.next();
             } else {

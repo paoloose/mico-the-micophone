@@ -9,8 +9,6 @@ use mico_core::dsp::{LimiterConfig, db_to_lin};
 use mico_core::engine::{
     Command, EngineConfig, Event, GainTarget, Retrigger, Route, VoiceKey, new_engine,
 };
-use mico_core::fx::builtin::{Gain, Limiter};
-use mico_core::fx::{ChainId, Processor};
 
 const LAT: usize = 72; // default limiter lookahead
 
@@ -307,74 +305,6 @@ fn monitor_can_include_dry_mic() {
     });
     h.run(&vec![0.3f32; 2400], 256);
     assert!((h.out.mon[0][2000] - 0.3).abs() < 1e-6);
-}
-
-fn gain_proc(db: f32) -> Box<dyn Processor> {
-    let mut g = Gain::default();
-    g.set_param(Gain::PARAM_GAIN_DB, db);
-    g.snap();
-    Box::new(g)
-}
-
-#[test]
-fn mic_pre_insert_affects_sent_voice_but_not_monitor_dry() {
-    let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::MicToMonitor,
-        linear: 1.0,
-        ramp_frames: 0,
-    });
-    h.ctl
-        .insert(ChainId::MicPre, 0, Some(gain_proc(-6.0206)))
-        .unwrap();
-    h.run(&vec![0.5f32; 4800], 256);
-    assert!(
-        (h.out.mic[0][4799] - 0.25).abs() < 1e-4,
-        "wet on the virtual mic"
-    );
-    assert!(
-        (h.out.mon[0][4799] - 0.5).abs() < 1e-4,
-        "dry in the monitor"
-    );
-}
-
-#[test]
-fn inserted_processor_latency_is_reported() {
-    let mut h = harness();
-    h.ctl
-        .insert(ChainId::MicBus, 2, Some(Box::new(Limiter::default())))
-        .unwrap();
-    h.run_silent(256, 256);
-    assert_eq!(h.ctl.latency_frames(), (LAT * 2) as u32);
-    h.send(Command::SetBypass {
-        chain: ChainId::MicBus,
-        slot: 2,
-        bypass: true,
-    });
-    h.run_silent(256, 256);
-    assert_eq!(h.ctl.latency_frames(), LAT as u32);
-}
-
-#[test]
-fn replaced_processor_is_returned_to_control_thread() {
-    let mut h = harness();
-    h.ctl
-        .insert(ChainId::MonitorBus, 0, Some(gain_proc(0.0)))
-        .unwrap();
-    h.run_silent(1024, 256);
-    h.ctl
-        .insert(ChainId::MonitorBus, 0, Some(gain_proc(-3.0)))
-        .unwrap();
-    h.run_silent(1024, 256);
-    h.send(Command::SetParam {
-        chain: ChainId::MonitorBus,
-        slot: 0,
-        param: Gain::PARAM_GAIN_DB,
-        value: -6.0,
-    });
-    h.ctl.insert(ChainId::MonitorBus, 0, None).unwrap();
-    h.run_silent(2048, 256);
-    assert_eq!(h.ctl.leaked(), 0);
 }
 
 #[test]

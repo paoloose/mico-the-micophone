@@ -1,12 +1,12 @@
-description = "An effect inserted, swapped and removed on the mic crossfades each time."
+description = "A plugin put on the mic's call cable, swapped for another and taken away; each graph switch crossfades."
 frames = 9600
 mic = { kind = "sine", freq = 440.0, db = -6.0 }
 [[events]]
 at = 1000
-insert = { chain = "mic_pre", slot = 0, type = "gain", params = { gain_db = -6.0 } }
+graph = { on = "mic-call", slot = 0, type = "gain", params = { gain_db = -6.0 } }
 [[events]]
 at = 4000
-insert = { chain = "mic_pre", slot = 0, type = "gain", params = { gain_db = -18.0 } }
+graph = { on = "mic-call", slot = 1, type = "gain", params = { gain_db = -18.0 } }
 [[events]]
 at = 7000
-insert = { chain = "mic_pre", slot = 0 }
+graph = {}
