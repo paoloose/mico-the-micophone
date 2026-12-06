@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mico
+GenericName=Virtual Microphone
+Comment=Mix your microphone, effects and soundboard into calls
+Exec=mico-gui
+Icon=mico
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=microphone;soundboard;PipeWire;

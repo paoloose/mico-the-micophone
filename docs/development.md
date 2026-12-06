@@ -103,8 +103,21 @@ npm --prefix web start
 ```
 
 Omit `--release` for debug binaries. The `app` build puts the CLI, GUI, daemon, and host
-beside the bundled `plugins/` directory. Both build modes emit `SHA256SUMS`. The GitHub
-Actions workflow uses the same command on version tags and manual dispatch.
+beside the bundled `plugins/` directory. Both build modes emit `SHA256SUMS`.
+
+Run `sh scripts/package-linux.sh` on Linux x86-64 to build the portable tarball, Debian
+package, RPM and release checksums in `dist/`. Alongside the Rust build dependencies, the
+script uses curl, GNU binutils, tar, dpkg-deb, bsdtar, desktop-file-validate, envsubst and jq. It
+fetches a checksum-pinned nFPM executable into a temporary directory. For an offline build
+set `NFPM` to an existing copy of nFPM 2.43.4. The script extracts all three packages,
+validates their payloads, launches the packaged CLI, and loads the bundled CLAP in the
+plugin scanner. To check a downloaded release, put the three packages and its `SHA256SUMS`
+together and run `sha256sum -c SHA256SUMS`.
+
+GitHub Actions runs the same packaging script on Debian 12. A manual dispatch on a branch
+produces downloadable CI artifacts. Pushing a version tag matching the workspace version
+(for example `v0.1.0`) publishes the tested files together in a GitHub Release after
+the gallery checks pass. Stable filenames keep the website's latest-release links intact.
 
 The gallery needs Node.js 24 or newer. Deploy the Node SSR entry point, client assets, and
 locked dependencies, with a writable working directory or `MICO_DATABASE_URL` pointing

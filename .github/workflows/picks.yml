@@ -1,4 +1,4 @@
-name: Mico catalog and builds
+name: Mico builds and releases
 
 on:
   pull_request:
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -28,21 +28,51 @@ jobs:
         working-directory: web
 
   binaries:
+    name: Package Linux x86-64
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    container: rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install PipeWire build headers on the runner
+      - name: Install build and package inspection tools on the runner
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config
-      - run: cargo xtask build app target/mico-build --release
-      - run: tar -C target -czf target/mico-linux-x64.tar.gz mico-build
+          apt-get update
+          apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev pkg-config libarchive-tools desktop-file-utils gettext-base jq
+      - name: Build and smoke-test all packages on Debian 12
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export RELEASE_TAG="$GITHUB_REF_NAME"; fi
+          sh scripts/package-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mico-linux-x64
-          path: target/mico-linux-x64.tar.gz
+          name: mico-linux-x86_64
+          path: dist/
+          compression-level: 0
           if-no-files-found: error
+
+  release:
+    name: Publish Linux downloads
+    needs: [gallery, binaries]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mico-linux-x86_64
+          path: dist
+      - name: Verify and publish the tagged release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Mico $GITHUB_REF_NAME" --generate-notes --latest \
+            mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS

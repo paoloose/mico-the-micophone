@@ -12,22 +12,19 @@ your own headphones too.
             └──► your headphones (clips only, optional)
 ```
 
-> **Status: early development (v0.1 in progress).** It works today on PipeWire, which is the
-> default on most distributions since 2022. See [What works](#what-works) below.
-
 ## Quick start
 
-```sh
-# 1. build (see "Building" for dependencies)
-cargo build --release
+Download the [latest Linux release](https://github.com/paoloose/mico-the-micophone/releases/latest) for x86-64. You need a desktop running PipeWire.
 
-# 2. start the window (it starts the daemon for you)
-target/release/mico-gui
+| Format | Install and launch |
+|---|---|
+| [Debian / Ubuntu](https://github.com/paoloose/mico-the-micophone/releases/latest/download/mico-linux-amd64.deb) | `sudo apt install ./mico-linux-amd64.deb`, then open **Mico** from your applications |
+| [Fedora / RPM](https://github.com/paoloose/mico-the-micophone/releases/latest/download/mico-linux-x86_64.rpm) | `sudo dnf install ./mico-linux-x86_64.rpm`, then open **Mico** from your applications |
+| [Portable tarball](https://github.com/paoloose/mico-the-micophone/releases/latest/download/mico-linux-x86_64.tar.gz) | `tar -xzf mico-linux-x86_64.tar.gz`, then `./mico/mico-gui` |
 
-# or use the command line
-target/release/mico import ~/Sounds/airhorn.mp3
-target/release/mico play airhorn
-```
+Published binaries are built on Debian 12 (glibc 2.36). The portable directory also contains
+the CLI, helpers, bundled effect and file checksums. Keep its contents together. The native
+packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
 Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
 microphone.
@@ -145,7 +142,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | Verified in Chrome via automated test (raw, Meet-style processing, WebRTC) | ✅ |
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
-| Packages (.deb, .rpm, AppImage, AUR) | ⏳ planned |
+| Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
 ## Building

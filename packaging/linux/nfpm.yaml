@@ -1,0 +1,58 @@
+name: mico
+arch: amd64
+platform: linux
+version: ${MICO_VERSION}
+maintainer: Paolo Flores <pflores.fisi22@gmail.com>
+description: A PipeWire virtual microphone with a soundboard and audio effects.
+homepage: https://github.com/paoloose/mico-the-micophone
+license: GPL-3.0-or-later
+section: sound
+priority: optional
+contents:
+  - src: ${MICO_STAGE}/mico/
+    dst: /usr/lib/mico
+    type: tree
+  - src: ../lib/mico/mico
+    dst: /usr/bin/mico
+    type: symlink
+  - src: ../lib/mico/mico-gui
+    dst: /usr/bin/mico-gui
+    type: symlink
+  - src: packaging/linux/mico.desktop
+    dst: /usr/share/applications/mico.desktop
+  - src: packaging/linux/mico.png
+    dst: /usr/share/icons/hicolor/256x256/apps/mico.png
+  - src: LICENSE
+    dst: /usr/share/doc/mico/copyright
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${MICO_GLIBC})
+      - libgcc-s1
+      - pipewire (>= 0.3.49)
+      - libpipewire-0.3-0 (>= 0.3.49)
+      - libegl1
+      - libgl1
+      - libxkbcommon0
+      - curl
+      - coreutils
+      - unzip
+    recommends:
+      - liblilv-0-0
+      - xdg-utils
+      - zenity | kdialog
+  rpm:
+    depends:
+      - glibc >= ${MICO_GLIBC}
+      - libgcc
+      - pipewire >= 0.3.49
+      - libpipewire-0.3.so.0()(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - /usr/bin/curl
+      - /usr/bin/sha256sum
+      - unzip
+    recommends:
+      - lilv
+      - xdg-utils
