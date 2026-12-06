@@ -64,11 +64,11 @@ impl Default for SectionRegistry {
         };
         r.register(
             SectionId::Microphone,
-            SectionSpec::new("Microphone", (4, 5), (5, 11), draw_microphone),
+            SectionSpec::new("Microphone", (4, 5), (5, 7), draw_microphone),
         );
         r.register(
             SectionId::Output,
-            SectionSpec::new("Output", (4, 4), (5, 7), draw_output),
+            SectionSpec::new("Output", (4, 8), (5, 11), draw_output),
         );
         r.register(
             SectionId::Soundboard,

@@ -535,7 +535,7 @@ impl MicoApp {
             );
             meter(ui, self.meters.mic.peak, self.meters.mic.rms, "Microphone");
         });
-        self.effects_summary(ui);
+        self.mic_test_button(ui);
     }
 
     pub(crate) fn pads(&mut self, ui: &mut Ui) {

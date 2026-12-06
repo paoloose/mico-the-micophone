@@ -242,7 +242,7 @@ impl MicoApp {
     }
 
     /// Keeps one plugin section per effect: places new ones, drops removed ones (giving their
-    /// rows back to the section above). Saves when something changed and `save` is set.
+    /// rows back to the section above). Saves when something changed, unless `quiet`.
     pub(crate) fn sync_plugin_sections(&mut self, quiet: bool) {
         if !self.ws.fx_known {
             return;
@@ -573,7 +573,9 @@ impl MicoApp {
     fn arrange_handles(&mut self, ui: &mut Ui, grid: &Grid, p: &Placement, rect: Rect) {
         let key = p.section.key();
         let cover = ui.interact(rect, Id::unique(("arrange-cover", &key)), Sense::click());
-        if cover.clicked() {
+        let arrange_label = format!("Arrange {}", self.section_title(&p.section));
+        cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &arrange_label));
+        if cover.clicked() || cover.gained_focus() {
             self.ws.focus = Some(p.section.clone());
         }
         let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_H));
@@ -804,12 +806,12 @@ mod tests {
     #[test]
     fn collisions_are_refused() {
         let l = Layout::default();
-        assert!(!fits(&l, &SectionId::Microphone, Cell::new(1, 0, 5, 11)));
+        assert!(!fits(&l, &SectionId::Microphone, Cell::new(1, 0, 5, 7)));
         assert_eq!(
-            blocker(&l, &SectionId::Microphone, Cell::new(1, 0, 5, 11)),
+            blocker(&l, &SectionId::Microphone, Cell::new(1, 0, 5, 7)),
             Some(&SectionId::Soundboard)
         );
-        assert!(fits(&l, &SectionId::Microphone, Cell::new(0, 0, 4, 11)));
+        assert!(fits(&l, &SectionId::Microphone, Cell::new(0, 0, 4, 7)));
     }
 
     #[test]
@@ -817,6 +819,7 @@ mod tests {
         let mut l = Layout::default();
         let min = |s: &SectionId| match s {
             SectionId::Microphone => (4, 5),
+            SectionId::Output => (4, 8),
             _ => (4, 4),
         };
         let place = |l: &mut Layout, id: &str| {
@@ -833,8 +836,8 @@ mod tests {
         // and gives again, above the first plugin
         assert_eq!(place(&mut l, "a"), Cell::new(5, 6, 7, 3));
         assert_eq!(l.get(&SectionId::Soundboard).unwrap().cell.h, 6);
-        // then the Microphone (6 rows to spare)
-        assert_eq!(place(&mut l, "c"), Cell::new(0, 8, 5, 3));
+        // then Output (3 rows to spare)
+        assert_eq!(place(&mut l, "c"), Cell::new(0, 15, 5, 3));
         for (i, a) in l.sections.iter().enumerate() {
             for b in &l.sections[i + 1..] {
                 assert!(!a.cell.overlaps(&b.cell), "{a:?} / {b:?}");

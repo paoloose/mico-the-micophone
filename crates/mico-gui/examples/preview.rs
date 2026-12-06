@@ -312,14 +312,7 @@ fn main() -> eframe::Result {
     let arg = std::env::args().nth(1).unwrap_or_default();
     let modes: Vec<String> = arg.split(',').map(str::to_string).collect();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Mico the Micophone (preview)")
-            .with_app_id(mico_gui::shell::APP_ID)
-            .with_inner_size([1280.0, 800.0])
-            .with_maximized(true)
-            .with_decorations(true)
-            .with_clamp_size_to_monitor_size(true)
-            .with_min_inner_size([480.0, 420.0]),
+        viewport: mico_gui::shell::main_viewport("Mico the Micophone (preview)"),
         ..Default::default()
     };
     eframe::run_native(

@@ -7,7 +7,7 @@
 #   sh scripts/desktop-session.sh stop DIR
 #
 # MICO_SCREEN=WxH sets the screen size (default 1600x1000; Wayland's output is 40 px smaller
-# each way so weston's own window fits).
+# each way so weston's own window fits). MICO_X_DISPLAY overrides the X display number.
 #
 # Prints the environment to use, e.g. `eval "$(sh scripts/desktop-session.sh x11 /tmp/s)"`.
 # Drive windows with xdotool on the Xvfb display (for Wayland, weston forwards the input) and
@@ -23,21 +23,35 @@ screen_w=${screen%x*}
 screen_h=${screen#*x}
 
 start_xvfb() {
+    case $1 in ''|*[!0-9]*) echo "Expected a numeric X display" >&2; exit 2 ;; esac
+    if [ -e "/tmp/.X11-unix/X$1" ]; then
+        echo "Display :$1 already has a socket; choose another with MICO_X_DISPLAY" >&2
+        exit 1
+    fi
     Xvfb ":$1" -screen 0 "${screen}x24" >"$dir/xvfb-$1.log" 2>&1 &
-    echo $! >>"$dir/pids"
+    pid=$!
+    echo "$pid" >>"$dir/pids"
     i=0
-    until [ -e "/tmp/.X11-unix/X$1" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
+    until [ -e "/tmp/.X11-unix/X$1" ]; do
+        if ! kill -0 "$pid" 2>/dev/null || [ "$i" -ge 50 ]; then
+            echo "Xvfb did not start on :$1; see $dir/xvfb-$1.log" >&2
+            exit 1
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
 }
 
 case $mode in
 x11)
-    start_xvfb 77
+    display=${MICO_X_DISPLAY:-77}
+    start_xvfb "$display"
     printf 'font pango:monospace 9\nipc-socket %s/i3.sock\ndefault_border normal\n' \
         "$dir" >"$dir/i3.conf"
-    DISPLAY=:77 i3 -c "$dir/i3.conf" >"$dir/i3.log" 2>&1 &
+    DISPLAY=":$display" i3 -c "$dir/i3.conf" >"$dir/i3.log" 2>&1 &
     echo $! >>"$dir/pids"
     sleep 1
-    echo "export DISPLAY=:77; unset WAYLAND_DISPLAY; export MICO_I3_SOCK=$dir/i3.sock"
+    echo "export DISPLAY=:$display; unset WAYLAND_DISPLAY; export MICO_I3_SOCK=$dir/i3.sock"
     ;;
 wayland)
     root=$dir/weston/root
@@ -59,11 +73,12 @@ wayland)
         export WESTON_MODULE_MAP="$map"
         weston=$root/usr/bin/weston
     fi
-    start_xvfb 78
+    display=${MICO_X_DISPLAY:-78}
+    start_xvfb "$display"
     mkdir -p "$dir/run"
     chmod 700 "$dir/run"
     printf '[core]\nxwayland=false\n[shell]\npanel-position=none\nbackground-color=0xff202020\n' >"$dir/weston.ini"
-    DISPLAY=:78 XDG_RUNTIME_DIR="$dir/run" "$weston" --backend=x11 --renderer=pixman \
+    DISPLAY=":$display" XDG_RUNTIME_DIR="$dir/run" "$weston" --backend=x11 --renderer=pixman \
         --width=$((screen_w - 40)) --height=$((screen_h - 40)) --socket=wayland-mico -c "$dir/weston.ini" \
         --log="$dir/weston.log" >/dev/null 2>&1 &
     echo $! >>"$dir/pids"

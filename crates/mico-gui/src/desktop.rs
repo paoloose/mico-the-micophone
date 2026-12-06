@@ -124,8 +124,8 @@ impl Default for Layout {
         };
         Layout {
             sections: vec![
-                p(SectionId::Microphone, Cell::new(0, 0, 5, 11)),
-                p(SectionId::Output, Cell::new(0, 11, 5, 7)),
+                p(SectionId::Microphone, Cell::new(0, 0, 5, 7)),
+                p(SectionId::Output, Cell::new(0, 7, 5, 11)),
                 p(SectionId::Soundboard, Cell::new(5, 0, 7, 12)),
                 p(SectionId::NowPlaying, Cell::new(5, 12, 7, 6)),
             ],

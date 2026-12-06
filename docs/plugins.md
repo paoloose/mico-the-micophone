@@ -18,7 +18,7 @@ Mico ships one plugin of its own, **Input Sensitivity** (a Discord-style voice g
 
 ## Using effects
 
-In the window: **Add effect…** in the Microphone section, or **Add section → Plugin…**. The
+In the window: **Add section → Plugin…** The
 picker says where the effect goes (after the last one, before Mico Mic). Each effect gets its
 own section with the controls the plugin offers; its **•••** menu bypasses it (**Bypass
 plugin**), removes it (**Remove plugin**), hides the section (it keeps working) or opens the
@@ -94,7 +94,7 @@ Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
    - CLAP: the `.clap` file in `~/.clap/`
    - LV2: the whole `<name>.lv2/` folder in `~/.lv2/`
    - LADSPA: the `.so` file in `~/.ladspa/`
-3. **Rescan**: `mico plugins --rescan` (or **Rescan** in the *Add effect* window). If the plugin
+3. **Rescan**: `mico plugins --rescan` (or **Rescan** in the *Add plugin* window). If the plugin
    is missing, `mico plugins --all` lists it with the reason Mico cannot use it.
 4. **Try it before a call** (optional): run it over a recording without the daemon. This
    prints its delay and CPU cost:

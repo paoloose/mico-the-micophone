@@ -59,7 +59,9 @@ impl egui::DroppedFile for Dropped {
 /// Opens the plugin picker and types into its search box.
 fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
     settle(h);
-    h.get_by_label("Add effect…").click();
+    h.get_by_label("Add section").click();
+    settle(h);
+    h.get_by_label("Plugin…").click();
     run_until(h, 5, "the picker", |h| {
         h.query_by_role(egui::accesskit::Role::TextInput).is_some()
     });

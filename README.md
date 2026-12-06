@@ -34,14 +34,13 @@ microphone.
 ### The window (`mico-gui`)
 
 Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone lists. The
-status at the bottom left shows *Ready* (nobody is using it yet) or *On air* with the number of
-apps using Mico Mic right now; click it for **Session details** (devices, connection, latency,
-warnings and diagnostics).
+status at the bottom left shows *Ready* or *On air*. Click it for **Session details**, which
+shows the devices, connection, latency, active consumer count, warnings and diagnostics.
 
 The window is a workspace of sections:
 
-- **Microphone**: mute your real mic, choose which one to use, set its volume, and see your
-  **effects** in order (see below).
+- **Microphone**: choose your input, mute it, set its volume, and check its level with
+  **Test mic**.
 - **Output**: what the call receives (meter), how loud clips are in the call and in your
   headphones, which headphones, hearing yourself, and the output levels. Untick
   *Hear clips in my headphones* if you don't want to hear them yourself.
@@ -66,8 +65,7 @@ If a call is using Mico Mic when you close the window, Mico asks first and lets 
 
 ### Effects
 
-**Add effect…** in the Microphone section (or **Add section → Plugin…**) puts an effect on your voice before it reaches the
-call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
+**Add section → Plugin…** puts a plugin on your voice before it reaches the call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
 level bar so your voice is green and the background noise stays yellow (silenced). Press
 **Test mic** to tune it before a call.
 

@@ -1,4 +1,4 @@
-//! Effects: the summary in the Microphone section, one plugin section per effect with generic
+//! Plugin sections and generic
 //! controls built from each plugin's description (and the Discord-style threshold bar), the
 //! plugin inspector windows, "Test mic" and the plugin picker.
 
@@ -324,82 +324,23 @@ impl MicoApp {
         }
     }
 
-    /// The Microphone section's view of the effects: the chain in order, Test mic, Add.
-    pub(crate) fn effects_summary(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(theme::caption("Effects"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Add effect…").clicked() {
-                    self.open_picker();
-                }
-                let label = if self.fx.testing {
-                    "Stop test"
-                } else {
-                    "Test mic"
-                };
-                if ui
-                    .add(egui::Button::new(label).selected(self.fx.testing))
-                    .on_hover_text(
-                        "Keep your microphone open to tune the effects before a call. Nobody \
-                         hears you unless an app is using Mico Mic.",
-                    )
-                    .clicked()
-                {
-                    self.fx.testing = !self.fx.testing;
-                    self.link.send(Request::HoldMic {
-                        on: self.fx.testing,
-                    });
-                }
-            });
-        });
-        if self.fx.effects.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No effects. Input Sensitivity silences your mic while you are not talking.",
-                )
-                .color(theme::DIM),
-            );
-            return;
-        }
-        let ids: Vec<String> = self.fx.effects.iter().map(|e| e.id.clone()).collect();
-        for (n, id) in ids.iter().enumerate() {
-            let Some(e) = self.fx.effects.iter().find(|e| &e.id == id).cloned() else {
-                continue;
-            };
-            let sid = crate::desktop::SectionId::Plugin(id.clone());
-            let title = self.section_title(&sid);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{}", n + 1))
-                        .monospace()
-                        .color(theme::DIM),
-                );
-                let (state, color) = match status_line(&e) {
-                    Some((_, c)) if c != theme::DIM => ("problem", c),
-                    _ if !e.enabled => ("bypassed", theme::WARN),
-                    _ => ("on", theme::OK),
-                };
-                ui.add(egui::Label::new(RichText::new(&title)).truncate());
-                ui.label(RichText::new(state).size(11.0).color(color));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let hidden = self.layout().get(&sid).is_none_or(|p| p.hidden);
-                    let r = ui
-                        .add(
-                            egui::Button::new(RichText::new("Open").color(theme::DIM)).frame(false),
-                        )
-                        .on_hover_text(if hidden {
-                            "Show its controls in their own window"
-                        } else {
-                            "Show its controls in their own window (they are also on the Workspace)"
-                        });
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {title}"))
-                    });
-                    if r.clicked() {
-                        self.fx.inspectors.insert(id.clone());
-                    }
-                });
+    /// Keep the input active while tuning plugins before a call.
+    pub(crate) fn mic_test_button(&mut self, ui: &mut Ui) {
+        let label = if self.fx.testing {
+            "Stop test"
+        } else {
+            "Test mic"
+        };
+        if ui
+            .add(egui::Button::new(label).selected(self.fx.testing))
+            .on_hover_text(
+                "Keep the microphone open while you check its level and tune your plugins.",
+            )
+            .clicked()
+        {
+            self.fx.testing = !self.fx.testing;
+            self.link.send(Request::HoldMic {
+                on: self.fx.testing,
             });
         }
     }
@@ -479,11 +420,11 @@ impl MicoApp {
         let closed = crate::shell::native_window(
             ctx,
             "picker",
-            "Add effect — Mico",
+            "Add plugin — Mico",
             [480.0, 560.0],
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Add effect").size(17.0).strong());
+                    ui.label(RichText::new("Add plugin").size(17.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Close").clicked() {
                             open = false;
@@ -498,12 +439,14 @@ impl MicoApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(&destination).color(theme::TEXT))
-                            .on_hover_text("New effects go at the end of your microphone's chain");
+                            .on_hover_text(
+                                "Choose the plugin to add at this point in the signal path",
+                            );
                     });
                 ui.horizontal(|ui| {
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.fx.query)
-                            .hint_text("Search effects")
+                            .hint_text("Search plugins")
                             .desired_width((ui.available_width() - 195.0).max(100.0)),
                     );
                     if std::mem::take(&mut self.fx.focus_search) {

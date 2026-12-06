@@ -21,6 +21,18 @@ const TOOLBAR_H: f32 = 30.0;
 pub const APP_ID: &str = "site.paoloose.apps.mico";
 pub const STATUS_TIP: &str = "Select Mico Mic in your call app";
 
+/// The decorated, resizable workspace window used by the app and preview.
+pub fn main_viewport(title: &str) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(APP_ID)
+        .with_inner_size([1200.0, 800.0])
+        .with_decorations(true)
+        .with_clamp_size_to_monitor_size(true)
+        .with_min_inner_size([480.0, 420.0])
+        .with_drag_and_drop(true)
+}
+
 /// Shows `body` in its own native window (an immediate viewport). Window managers float it
 /// as a dialog on X11; Wayland compositors place it. Returns `true` when the user closed it
 /// (window manager close button or Escape). Where native windows are not available (tests),
@@ -81,8 +93,11 @@ impl MicoApp {
                 let size = logo.size * (34.0 / logo.size.y);
                 ui.add(egui::Image::from_texture(logo).fit_to_exact_size(size));
                 ui.label(RichText::new("Mico").size(19.0).strong());
-                ui.label(RichText::new("the Micophone").size(14.0).color(theme::DIM));
-                ui.add_space(24.0);
+                let compact = ui.available_width() < 650.0;
+                if !compact {
+                    ui.label(RichText::new("the Micophone").size(14.0).color(theme::DIM));
+                }
+                ui.add_space(if compact { 4.0 } else { 24.0 });
                 // view switch: one segmented control
                 egui::Frame::new()
                     .fill(theme::BG)
@@ -98,7 +113,10 @@ impl MicoApp {
                             let b = egui::Button::new(label)
                                 .selected(self.view == view)
                                 .frame_when_inactive(false)
-                                .min_size(Vec2::new(96.0, TOOLBAR_H - 4.0));
+                                .min_size(Vec2::new(
+                                    if compact { 0.0 } else { 96.0 },
+                                    TOOLBAR_H - 4.0,
+                                ));
                             if ui.add(b).clicked() {
                                 self.view = view;
                             }
@@ -126,7 +144,12 @@ impl MicoApp {
                         } else {
                             "Drag headers to move · edges to resize · arrows / Shift+arrows"
                         };
-                        ui.label(RichText::new(hint).size(12.0).color(theme::DIM));
+                        if !compact {
+                            ui.add(
+                                egui::Label::new(RichText::new(hint).size(12.0).color(theme::DIM))
+                                    .truncate(),
+                            );
+                        }
                     } else if tool_button(ui, "Arrange", false)
                         .on_hover_text("Move and resize the sections")
                         .clicked()
@@ -178,8 +201,7 @@ impl MicoApp {
         let (word, lamp) = match self.link.state() {
             LinkState::Connected { .. } => match self.consumers() {
                 0 => ("Ready".to_string(), theme::OK),
-                1 => ("On air · 1 app".to_string(), theme::LIVE),
-                n => (format!("On air · {n} apps"), theme::LIVE),
+                _ => ("On air".to_string(), theme::LIVE),
             },
             LinkState::Connecting => ("Connecting…".to_string(), theme::DIM),
             LinkState::Off => ("Off".to_string(), theme::DIM),
@@ -373,7 +395,7 @@ impl MicoApp {
                             .map_or("None".to_string(), |d| d.description.clone());
                         row(ui, "Headphones", phones, theme::TEXT);
                         let apps = match s.consumers {
-                            0 => "None yet. Select Mico Mic in your call app.".to_string(),
+                            0 => "None".to_string(),
                             1 => "1 app is using Mico Mic".to_string(),
                             n => format!("{n} apps are using Mico Mic"),
                         };

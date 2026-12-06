@@ -262,14 +262,14 @@ fn shows_whether_apps_are_using_the_virtual_mic() {
     drop(h);
     let mock = Mock::default();
     let h = loaded(&mock, 2);
-    h.get_by_label("On air · 2 apps");
+    h.get_by_label("On air");
 }
 
 #[test]
 fn the_status_opens_session_details() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 1);
-    h.get_by_label("On air · 1 app").click();
+    h.get_by_label("On air").click();
     h.run_steps(3);
     h.get_by_label("Session details");
     h.get_by_label("1 app is using Mico Mic");
@@ -429,10 +429,12 @@ fn daemon_errors_are_reported() {
 }
 
 #[test]
-fn add_effect_opens_the_picker_and_adds_the_chosen_plugin() {
+fn add_section_opens_the_plugin_picker() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
-    h.get_by_label("Add effect…").click();
+    h.get_by_label("Add section").click();
+    h.run_steps(2);
+    h.get_by_label("Plugin…").click();
     h.run_steps(2);
     assert!(
         mock.sent().contains(&Request::ListPlugins),
@@ -467,7 +469,7 @@ fn arrange_keyboard_moves_and_resizes_and_persists() {
     h.get_by_label("Arrange").click();
     h.run_steps(2);
     assert!(h.state().ws.arrange);
-    // the first section in reading order has the keyboard: Microphone (0, 0, 5×11)
+    // the first section in reading order has the keyboard: Microphone (0, 0, 5×7)
     assert_eq!(h.state().ws.focus, Some(SectionId::Microphone));
     // moving right is refused: Soundboard is in the way
     h.key_press(egui::Key::ArrowRight);
@@ -475,24 +477,24 @@ fn arrange_keyboard_moves_and_resizes_and_persists() {
     let mic = |h: &Harness<'static, MicoApp>| {
         h.state().layout().get(&SectionId::Microphone).unwrap().cell
     };
-    assert_eq!(mic(&h), Cell::new(0, 0, 5, 11));
+    assert_eq!(mic(&h), Cell::new(0, 0, 5, 7));
     h.get_by_label_contains("Soundboard is in the way");
     // Shift+Left narrows it, then there is room to move right
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     h.run_steps(2);
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
-    assert_eq!(mic(&h), Cell::new(1, 0, 4, 11));
+    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
     let saved = Desktop::load(&file);
     assert_eq!(
         saved.workspace.get(&SectionId::Microphone).unwrap().cell,
-        Cell::new(1, 0, 4, 11)
+        Cell::new(1, 0, 4, 7)
     );
     // a new window starts from the saved layout; Reset layout restores the default
     drop(h);
     let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
     let mut h = harness_with(app, LAPTOP);
-    assert_eq!(mic(&h), Cell::new(1, 0, 4, 11));
+    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
     h.get_by_label("Arrange").click();
     h.run_steps(2);
     h.get_by_label("Reset layout").click();
@@ -506,7 +508,7 @@ fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("desktop.toml");
     let mut stored = Desktop::default();
-    stored.workspace.sections[0].cell = Cell::new(0, 0, 4, 11);
+    stored.workspace.sections[0].cell = Cell::new(0, 0, 4, 7);
     stored.save(&file).unwrap();
     let mock = Mock::default();
     mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
@@ -646,7 +648,9 @@ fn a_plugin_opens_in_its_own_window() {
     let mock = Mock::default();
     with_gates(&mock);
     let mut h = loaded(&mock, 0);
-    h.get_by_label("Open Input Sensitivity 2").click();
+    h.get_by_label("Input Sensitivity 2 actions").click();
+    h.run_steps(2);
+    h.get_by_label("Open in window").click();
     h.run_steps(3);
     assert!(h.state().fx.inspectors.contains("C"));
     // the section points to the window; the controls live there
