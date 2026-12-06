@@ -1,20 +1,27 @@
 //! The window with made-up data and no daemon, for working on the look:
-//! `cargo run -p mico-gui --example preview [-- off|live|muted]`.
-//! Nothing here touches the sound server.
+//! `cargo run -p mico-gui --example preview [-- MODE]`.
+//!
+//! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
+//! picker open), `arrange` (Arrange mode), `session` (Session details), `inspector` (the first
+//! plugin in its own window), `routing` (Routing view), `detached` (Routing in its own window),
+//! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
+//! playing), two Input Sensitivity instances with different thresholds (the second
+//! bypassed). The layout is kept in memory only. Nothing here touches the sound server.
 
 use std::time::Instant;
 
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
     ClipInfo, Device, EffectInfo, EffectMeters, EffectStatus, Event, Level, MeterPair, Meters,
-    ParamInfo, ParamKind, Request, RetriggerName, RouteName, Status, Target, Widget,
+    ParamInfo, ParamKind, Request, Response, RetriggerName, RouteName, Status, Target, Widget,
 };
 
 struct Fake {
-    mode: String,
+    mode: Vec<String>,
     started: Instant,
     sent_initial: bool,
     on: bool,
+    replies: Vec<Incoming>,
 }
 
 fn dev(name: &str, desc: &str, class: &str, api: &str) -> Device {
@@ -49,6 +56,10 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
 }
 
 impl Fake {
+    fn has(&self, mode: &str) -> bool {
+        self.mode.iter().any(|m| m == mode)
+    }
+
     fn status(&self) -> Status {
         Status {
             daemon_version: "0.1.0".into(),
@@ -58,7 +69,7 @@ impl Fake {
             virtual_mic_node: "mico_mic".into(),
             mic: Some(dev("snowball", "Blue Snowball Mono", "source", "alsa")),
             monitor: Some(dev("hdmi", "HDMI / DisplayPort", "sink", "alsa")),
-            mic_muted: self.mode == "muted",
+            mic_muted: self.has("muted"),
             clips_muted: false,
             monitor_muted: false,
             levels: Target::ALL
@@ -73,7 +84,7 @@ impl Fake {
                     },
                 })
                 .collect(),
-            consumers: if self.mode == "live" { 2 } else { 0 },
+            consumers: if self.has("live") { 2 } else { 0 },
             latency_ms: 6.8,
             playing: vec![],
             warnings: vec![],
@@ -155,52 +166,61 @@ fn plugin_list() -> mico_ipc::PluginList {
     }
 }
 
-fn effects() -> Vec<EffectInfo> {
+fn doctor() -> serde_json::Value {
+    serde_json::json!({
+        "checks": [
+            {"level": "ok", "what": "Audio server", "detail": "PipeWire 1.4.2"},
+            {"level": "ok", "what": "Mico Mic", "detail": "mico_mic is published"},
+            {"level": "warn", "what": "Headphones", "detail": "HDMI / DisplayPort has 40 ms of latency"},
+            {"level": "ok", "what": "Effects host", "detail": "running, 0 underruns"},
+        ],
+        "log_file": "/tmp/mico-preview.log",
+    })
+}
+
+fn input_sensitivity(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
     let mut thr = param("0", "Threshold", -80.0, 0.0, "dB", ParamKind::Float);
     thr.widget = Some(Widget::Threshold);
+    EffectInfo {
+        id: id.into(),
+        plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
+        name: "Input Sensitivity".into(),
+        enabled,
+        status: EffectStatus::Running,
+        params: vec![
+            thr,
+            param("1", "Automatic", 0.0, 1.0, "", ParamKind::Toggle),
+        ],
+        values: vec![threshold, 0.0],
+        meters: vec![],
+    }
+}
+
+fn effects() -> Vec<EffectInfo> {
     vec![
-        EffectInfo {
-            id: "A".into(),
-            plugin: "lv2:https://github.com/werman/noise-suppression-for-voice#mono".into(),
-            name: "RNNoise suppression for voice".into(),
-            enabled: true,
-            status: EffectStatus::Running,
-            params: vec![param(
-                "vad",
-                "VAD Threshold (%)",
-                0.0,
-                99.0,
-                "%",
-                ParamKind::Float,
-            )],
-            values: vec![50.0],
-            meters: vec![],
-        },
-        EffectInfo {
-            id: "B".into(),
-            plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
-            name: "Input Sensitivity".into(),
-            enabled: true,
-            status: EffectStatus::Running,
-            params: vec![
-                thr,
-                param("1", "Automatic", 0.0, 1.0, "", ParamKind::Toggle),
-            ],
-            values: vec![-38.0, 0.0],
-            meters: vec![],
-        },
+        input_sensitivity("B", -38.0, true),
+        input_sensitivity("C", -50.0, false),
     ]
 }
 
 impl DaemonLink for Fake {
     fn send(&mut self, req: Request) {
         eprintln!("-> {req:?}");
+        match req {
+            Request::ListPlugins => self
+                .replies
+                .push(Incoming::Reply(Response::Plugins(plugin_list()))),
+            Request::Doctor => self
+                .replies
+                .push(Incoming::Reply(Response::Doctor { report: doctor() })),
+            _ => {}
+        }
     }
     fn poll(&mut self) -> Vec<Incoming> {
         if !self.on {
             return vec![];
         }
-        let mut out = vec![];
+        let mut out = std::mem::take(&mut self.replies);
         if !self.sent_initial {
             self.sent_initial = true;
             out.push(Incoming::Event(Event::Status(self.status())));
@@ -219,12 +239,12 @@ impl DaemonLink for Fake {
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
             }));
-            if self.mode != "nofx" {
+            if !self.has("nofx") {
                 out.push(Incoming::Event(Event::Effects { effects: effects() }));
             }
         }
         let t = self.started.elapsed().as_secs_f32();
-        let mic = if self.mode == "muted" {
+        let mic = if self.has("muted") {
             f32::NEG_INFINITY
         } else {
             -24.0 + 8.0 * (t * 3.1).sin()
@@ -240,13 +260,13 @@ impl DaemonLink for Fake {
             },
             effects: vec![
                 EffectMeters {
-                    id: "A".into(),
+                    id: "B".into(),
                     input_rms: mic,
                     input_peak: mic + 6.0,
                     meters: vec![],
                 },
                 EffectMeters {
-                    id: "B".into(),
+                    id: "C".into(),
                     input_rms: mic - 2.0,
                     input_peak: mic + 4.0,
                     meters: vec![],
@@ -271,12 +291,28 @@ impl DaemonLink for Fake {
     }
 }
 
+/// The app, plus opening the pad editor once the fake clips have arrived.
+struct Preview {
+    app: MicoApp,
+    edit: Option<String>,
+}
+
+impl eframe::App for Preview {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.app.draw(ui);
+        if !self.app.clips.is_empty()
+            && let Some(id) = self.edit.take()
+        {
+            self.app.edit_clip(&id);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
-    let mode = std::env::args().nth(1).unwrap_or_default();
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    let modes: Vec<String> = arg.split(',').map(str::to_string).collect();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Mico the Micophone (preview)")
-            .with_inner_size([600.0, 720.0]),
+        viewport: mico_gui::shell::main_viewport("Mico the Micophone (preview)"),
         ..Default::default()
     };
     eframe::run_native(
@@ -284,18 +320,34 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             mico_gui::theme::apply(&cc.egui_ctx);
-            let picker = mode == "picker";
             let mut app = MicoApp::new(Box::new(Fake {
-                on: mode != "off",
-                mode,
+                on: !modes.iter().any(|m| m == "off"),
+                mode: modes.clone(),
                 started: Instant::now(),
                 sent_initial: false,
+                replies: vec![],
             }));
-            if picker {
-                app.fx.picker_open = true;
-                app.fx.plugins = Some(plugin_list());
+            for mode in &modes {
+                match mode.as_str() {
+                    "picker" => {
+                        app.fx.picker_open = true;
+                        app.fx.plugins = Some(plugin_list());
+                    }
+                    "arrange" => app.ws.arrange = true,
+                    "session" => app.session_open = true,
+                    "inspector" => {
+                        app.fx.inspectors.insert("B".into());
+                    }
+                    "routing" => app.view = mico_gui::shell::View::Routing,
+                    "detached" => {
+                        app.view = mico_gui::shell::View::Routing;
+                        app.routing_detached = true;
+                    }
+                    _ => {}
+                }
             }
-            Ok(Box::new(app))
+            let edit = modes.iter().any(|m| m == "editor").then(|| "2".to_string());
+            Ok(Box::new(Preview { app, edit }))
         }),
     )
 }

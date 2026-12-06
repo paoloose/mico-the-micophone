@@ -6,11 +6,12 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{By, NodeT, Queryable};
+use mico_gui::desktop::{Cell, Desktop, Layout, SectionId};
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
-    ClipInfo, Device, Event, Level, MuteTarget, Request, Response, RetriggerName, RouteName,
-    Status, Switch, Target,
+    ClipInfo, Device, EffectInfo, EffectStatus, Event, Level, MuteTarget, ParamInfo, ParamKind,
+    Request, Response, RetriggerName, RouteName, Status, Switch, Target, Widget,
 };
 
 #[derive(Clone, Default)]
@@ -113,13 +114,65 @@ fn clip(id: &str, name: &str) -> ClipInfo {
     }
 }
 
+/// The reference laptop size.
+const LAPTOP: egui::Vec2 = egui::Vec2::new(1280.0, 800.0);
+
 fn harness(mock: &Mock) -> Harness<'static, MicoApp> {
-    let app = MicoApp::new(Box::new(mock.clone()));
+    harness_with(MicoApp::new(Box::new(mock.clone())), LAPTOP)
+}
+
+fn harness_with(app: MicoApp, size: egui::Vec2) -> Harness<'static, MicoApp> {
     let mut h = Harness::builder()
-        .with_size(egui::Vec2::new(640.0, 900.0))
+        .with_size(size)
         .build_ui_state(|ui, app: &mut MicoApp| app.draw(ui), app);
     h.run_steps(2);
     h
+}
+
+/// Mico's Input Sensitivity, as the daemon describes an instance of it.
+fn gate(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
+    let p = |key: &str, name: &str, min: f32, max: f32, kind| ParamInfo {
+        key: key.into(),
+        name: name.into(),
+        min,
+        max,
+        default: min,
+        unit: String::new(),
+        kind,
+        choices: vec![],
+        widget: None,
+        log: false,
+    };
+    let mut thr = p("0", "Threshold", -80.0, 0.0, ParamKind::Float);
+    thr.widget = Some(Widget::Threshold);
+    EffectInfo {
+        id: id.into(),
+        plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
+        name: "Input Sensitivity".into(),
+        enabled,
+        status: EffectStatus::Running,
+        params: vec![thr, p("1", "Automatic", 0.0, 1.0, ParamKind::Toggle)],
+        values: vec![threshold, 0.0],
+        meters: vec![],
+    }
+}
+
+/// Two Input Sensitivity instances: B at −38 dB, C at −50 dB and bypassed.
+fn with_gates(mock: &Mock) {
+    mock.push(Incoming::Event(Event::Effects {
+        effects: vec![gate("B", -38.0, true), gate("C", -50.0, false)],
+    }));
+}
+
+/// The threshold bars (not their row labels).
+fn thresholds() -> By<'static> {
+    By::new()
+        .label("Threshold")
+        .role(egui::accesskit::Role::Slider)
+}
+
+fn plugin(id: &str) -> SectionId {
+    SectionId::Plugin(id.into())
 }
 
 fn loaded(mock: &Mock, consumers: u32) -> Harness<'static, MicoApp> {
@@ -205,13 +258,28 @@ fn hear_clips_checkbox_mutes_the_monitor() {
 fn shows_whether_apps_are_using_the_virtual_mic() {
     let mock = Mock::default();
     let h = loaded(&mock, 0);
-    h.get_by_label_contains("in Meet or Discord");
-    h.get_by_label("READY");
+    h.get_by_label("Ready");
     drop(h);
     let mock = Mock::default();
     let h = loaded(&mock, 2);
-    h.get_by_label_contains("In use by 2 apps");
-    h.get_by_label("ON AIR");
+    h.get_by_label("On air");
+}
+
+#[test]
+fn the_status_opens_session_details() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 1);
+    h.get_by_label("On air").click();
+    h.run_steps(3);
+    h.get_by_label("Session details");
+    h.get_by_label("1 app is using Mico Mic");
+    h.get_by_label("Blue Snowball");
+    h.get_by_label("6.8 ms engine latency");
+    // the diagnostics moved here
+    assert!(mock.sent().contains(&Request::Doctor));
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(!h.state().session_open);
 }
 
 #[test]
@@ -361,10 +429,12 @@ fn daemon_errors_are_reported() {
 }
 
 #[test]
-fn add_effect_opens_the_picker_and_adds_the_chosen_plugin() {
+fn add_section_opens_the_plugin_picker() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
-    h.get_by_label("Add effect…").click();
+    h.get_by_label("Add section").click();
+    h.run_steps(2);
+    h.get_by_label("Plugin…").click();
     h.run_steps(2);
     assert!(
         mock.sent().contains(&Request::ListPlugins),
@@ -372,4 +442,250 @@ fn add_effect_opens_the_picker_and_adds_the_chosen_plugin() {
         mock.sent()
     );
     assert!(h.state().fx.picker_open, "picker opened");
+}
+
+#[test]
+fn default_layout_shows_the_four_sections() {
+    let mock = Mock::default();
+    let h = loaded(&mock, 0);
+    for title in ["MICROPHONE", "OUTPUT", "SOUNDBOARD", "NOW PLAYING"] {
+        h.get_by_label(title);
+    }
+    assert!(!h.state().ws.stacked, "1280×800 shows the grid");
+    assert_eq!(h.state().layout(), &Layout::default());
+    // transport and the footer are on screen too
+    h.get_by_label("Stop all");
+    h.get_by_label("Turn off");
+}
+
+#[test]
+fn arrange_keyboard_moves_and_resizes_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("desktop.toml");
+    let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
+    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
+    let mut h = harness_with(app, LAPTOP);
+    h.get_by_label("Arrange").click();
+    h.run_steps(2);
+    assert!(h.state().ws.arrange);
+    // the first section in reading order has the keyboard: Microphone (0, 0, 5×7)
+    assert_eq!(h.state().ws.focus, Some(SectionId::Microphone));
+    // moving right is refused: Soundboard is in the way
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let mic = |h: &Harness<'static, MicoApp>| {
+        h.state().layout().get(&SectionId::Microphone).unwrap().cell
+    };
+    assert_eq!(mic(&h), Cell::new(0, 0, 5, 7));
+    h.get_by_label_contains("Soundboard is in the way");
+    // Shift+Left narrows it, then there is room to move right
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
+    let saved = Desktop::load(&file);
+    assert_eq!(
+        saved.workspace.get(&SectionId::Microphone).unwrap().cell,
+        Cell::new(1, 0, 4, 7)
+    );
+    // a new window starts from the saved layout; Reset layout restores the default
+    drop(h);
+    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
+    let mut h = harness_with(app, LAPTOP);
+    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
+    h.get_by_label("Arrange").click();
+    h.run_steps(2);
+    h.get_by_label("Reset layout").click();
+    h.run_steps(2);
+    assert_eq!(h.state().layout(), &Layout::default());
+    assert_eq!(Desktop::load(&file).workspace, Layout::default());
+}
+
+#[test]
+fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("desktop.toml");
+    let mut stored = Desktop::default();
+    stored.workspace.sections[0].cell = Cell::new(0, 0, 4, 7);
+    stored.save(&file).unwrap();
+    let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
+    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
+    let mut h = harness_with(app, egui::Vec2::new(600.0, 800.0));
+    assert!(h.state().ws.stacked);
+    for title in ["MICROPHONE", "OUTPUT", "SOUNDBOARD", "NOW PLAYING"] {
+        h.get_by_label(title);
+    }
+    // arrange keys do nothing while stacked
+    h.get_by_label("Arrange").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().layout(), &stored.workspace);
+    assert_eq!(Desktop::load(&file), stored);
+    // widening brings the grid back as stored
+    h.set_size(LAPTOP);
+    h.run_steps(2);
+    assert!(!h.state().ws.stacked);
+    assert_eq!(h.state().layout(), &stored.workspace);
+}
+
+#[test]
+fn two_plugin_instances_have_independent_sections() {
+    let mock = Mock::default();
+    with_gates(&mock);
+    let mut h = loaded(&mock, 0);
+    let (b, c) = {
+        let l = h.state().layout();
+        (
+            l.get(&plugin("B")).expect("B placed").clone(),
+            l.get(&plugin("C")).expect("C placed").clone(),
+        )
+    };
+    assert!(!b.hidden && !c.hidden);
+    assert!(!b.cell.overlaps(&c.cell));
+    for p in &h.state().layout().sections {
+        for q in &h.state().layout().sections {
+            assert!(
+                p.section == q.section || !p.cell.overlaps(&q.cell),
+                "{p:?} / {q:?}"
+            );
+        }
+    }
+    // in chain order, top-down
+    assert!(b.cell.y < c.cell.y);
+    h.get_by_label("INPUT SENSITIVITY");
+    h.get_by_label("INPUT SENSITIVITY 2");
+    let mut values: Vec<f64> = h
+        .query_all(thresholds())
+        .map(|n| n.accesskit_node().numeric_value().unwrap())
+        .collect();
+    values.sort_by(f64::total_cmp);
+    assert_eq!(values, vec![-50.0, -38.0]);
+    // clicking the second one's threshold changes only that instance
+    let second = h
+        .query_all(thresholds())
+        .find(|n| n.accesskit_node().numeric_value() == Some(-50.0))
+        .unwrap();
+    second.click();
+    h.run_steps(2);
+    let params: Vec<String> = mock
+        .sent()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::SetEffectParam { effect, .. } => Some(effect),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !params.is_empty() && params.iter().all(|e| e == "C"),
+        "{params:?}"
+    );
+}
+
+#[test]
+fn section_actions_hide_bypass_and_remove_are_distinct() {
+    let mock = Mock::default();
+    with_gates(&mock);
+    let mut h = loaded(&mock, 0);
+    let actions = |h: &mut Harness<'static, MicoApp>, section: &str, item: &str| {
+        h.get_by_label(&format!("{section} actions")).click();
+        h.run_steps(2);
+        h.get_by_label(item).click();
+        h.run_steps(2);
+    };
+
+    // Bypass: only the enabled switch, nothing about the layout
+    actions(&mut h, "Input Sensitivity", "Bypass plugin");
+    assert!(mock.sent().contains(&Request::SetEffectEnabled {
+        effect: "B".into(),
+        on: false
+    }));
+    actions(&mut h, "Input Sensitivity 2", "Turn plugin on");
+    assert!(mock.sent().contains(&Request::SetEffectEnabled {
+        effect: "C".into(),
+        on: true
+    }));
+    assert!(h.state().layout().sections.iter().all(|p| !p.hidden));
+
+    // Hide: layout only, no request
+    let before = mock.sent().len();
+    actions(&mut h, "Input Sensitivity", "Hide section");
+    assert_eq!(mock.sent().len(), before, "{:?}", &mock.sent()[before..]);
+    assert!(h.state().layout().get(&plugin("B")).unwrap().hidden);
+    assert!(h.query_by_label("INPUT SENSITIVITY").is_none());
+    // and back from Add section
+    h.get_by_label("Add section").click();
+    h.run_steps(2);
+    h.get_by_label("Show Input Sensitivity").click();
+    h.run_steps(2);
+    assert!(!h.state().layout().get(&plugin("B")).unwrap().hidden);
+
+    // fixed sections hide the same way
+    actions(&mut h, "Now Playing", "Hide section");
+    assert!(
+        h.state()
+            .layout()
+            .get(&SectionId::NowPlaying)
+            .unwrap()
+            .hidden
+    );
+
+    // Remove: the graph edit, and the section goes with it
+    actions(&mut h, "Input Sensitivity 2", "Remove plugin");
+    assert!(
+        mock.sent()
+            .contains(&Request::RemoveEffect { effect: "C".into() })
+    );
+    assert!(h.state().layout().get(&plugin("C")).is_none());
+    assert!(h.query_by_label("INPUT SENSITIVITY 2").is_none());
+}
+
+#[test]
+fn a_plugin_opens_in_its_own_window() {
+    let mock = Mock::default();
+    with_gates(&mock);
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Input Sensitivity 2 actions").click();
+    h.run_steps(2);
+    h.get_by_label("Open in window").click();
+    h.run_steps(3);
+    assert!(h.state().fx.inspectors.contains("C"));
+    // the section points to the window; the controls live there
+    h.get_by_label("The controls are open in their own window.");
+    assert_eq!(h.query_all(thresholds()).count(), 2);
+    h.get_by_label("Bring back").click();
+    h.run_steps(2);
+    assert!(h.state().fx.inspectors.is_empty());
+}
+
+#[test]
+fn the_picker_shows_where_a_plugin_goes() {
+    let mock = Mock::default();
+    with_gates(&mock);
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Add section").click();
+    h.run_steps(2);
+    h.get_by_label("Plugin…").click();
+    h.run_steps(2);
+    assert!(h.state().fx.picker_open);
+    h.get_by_label("Adds after Input Sensitivity 2, before Mico Mic");
+}
+
+#[test]
+fn routing_view_has_a_slot_and_detaches() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Routing").click();
+    h.run_steps(2);
+    h.get_by_label("Routing canvas");
+    h.get_by_label("Open in window").click();
+    h.run_steps(3);
+    assert!(h.state().routing_detached);
+    h.get_by_label("Routing is open in its own window.");
+    h.get_by_label("Bring back").click();
+    h.run_steps(2);
+    assert!(!h.state().routing_detached);
 }

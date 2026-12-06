@@ -1,7 +1,8 @@
-//! The Effects area of the Microphone card: the chain, generic controls built from each
-//! plugin's description, the Discord-style threshold bar, "Test mic" and the plugin picker.
+//! Plugin sections and generic
+//! controls built from each plugin's description (and the Discord-style threshold bar), the
+//! plugin inspector windows, "Test mic" and the plugin picker.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, Ui, Vec2};
@@ -27,6 +28,8 @@ pub struct EffectsState {
     focus_search: bool,
     /// "Test mic" is on (this window holds the mic open).
     pub testing: bool,
+    /// Effects whose controls are open in their own window.
+    pub inspectors: BTreeSet<String>,
     last_sent: HashMap<(String, String), Instant>,
 }
 
@@ -232,7 +235,11 @@ impl MicoApp {
                 }
                 (_, ParamKind::Toggle) => {
                     let mut on = v >= 0.5;
-                    if ui.checkbox(&mut on, "").changed() {
+                    let r = ui.checkbox(&mut on, "");
+                    r.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &p.name)
+                    });
+                    if r.changed() {
                         v = if on { 1.0 } else { 0.0 };
                         changed = true;
                         release = true;
@@ -278,94 +285,127 @@ impl MicoApp {
         }
     }
 
-    pub(crate) fn effects_section(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(theme::caption("Effects"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Add effect…").clicked() {
-                    self.fx.picker_open = true;
-                    self.fx.query.clear();
-                    self.fx.format = None;
-                    self.fx.focus_search = true;
-                    self.link.send(Request::ListPlugins);
-                }
-                let label = if self.fx.testing {
-                    "Stop test"
-                } else {
-                    "Test mic"
-                };
-                if ui
-                    .add(egui::Button::new(label).selected(self.fx.testing))
-                    .on_hover_text(
-                        "Keep your microphone open to tune the effects before a call. Nobody \
-                         hears you unless an app is using Mico Mic.",
-                    )
-                    .clicked()
-                {
-                    self.fx.testing = !self.fx.testing;
-                    self.link.send(Request::HoldMic {
-                        on: self.fx.testing,
-                    });
-                }
-            });
+    /// Opens the plugin picker (adds to the end of the mic path).
+    pub fn open_picker(&mut self) {
+        self.fx.picker_open = true;
+        self.fx.query.clear();
+        self.fx.format = None;
+        self.fx.focus_search = true;
+        self.link.send(Request::ListPlugins);
+    }
+
+    pub(crate) fn set_effect_enabled(&mut self, id: &str, on: bool) {
+        if let Some(e) = self.fx.effects.iter_mut().find(|x| x.id == id) {
+            e.enabled = on;
+        }
+        self.link.send(Request::SetEffectEnabled {
+            effect: id.to_string(),
+            on,
         });
-        if self.fx.effects.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No effects. Input Sensitivity silences your mic while you are not talking.",
-                )
-                .color(theme::DIM),
-            );
+    }
+
+    pub(crate) fn remove_effect(&mut self, id: &str) {
+        self.link.send(Request::RemoveEffect {
+            effect: id.to_string(),
+        });
+        self.fx.effects.retain(|x| x.id != id);
+        self.fx.inspectors.remove(id);
+        self.sync_plugin_sections(false);
+    }
+
+    /// Where a plugin added from the Workspace goes: the end of the mic path.
+    pub fn add_destination(&self) -> String {
+        match self.fx.effects.last() {
+            Some(e) => format!(
+                "Adds after {}, before Mico Mic",
+                self.section_title(&crate::desktop::SectionId::Plugin(e.id.clone()))
+            ),
+            None => "Adds after your microphone, before Mico Mic".to_string(),
+        }
+    }
+
+    /// Keep the input active while tuning plugins before a call.
+    pub(crate) fn mic_test_button(&mut self, ui: &mut Ui) {
+        let label = if self.fx.testing {
+            "Stop test"
+        } else {
+            "Test mic"
+        };
+        if ui
+            .add(egui::Button::new(label).selected(self.fx.testing))
+            .on_hover_text(
+                "Keep the microphone open while you check its level and tune your plugins.",
+            )
+            .clicked()
+        {
+            self.fx.testing = !self.fx.testing;
+            self.link.send(Request::HoldMic {
+                on: self.fx.testing,
+            });
+        }
+    }
+
+    /// A plugin section's body: status, bypass note and the plugin's controls.
+    pub(crate) fn plugin_section(&mut self, ui: &mut Ui, effect: &str) {
+        if self.fx.inspectors.contains(effect) {
+            ui.label(RichText::new("The controls are open in their own window.").color(theme::DIM));
+            if ui.button("Bring back").clicked() {
+                self.fx.inspectors.remove(effect);
+            }
             return;
         }
-        for i in 0..self.fx.effects.len() {
-            let e = self.fx.effects[i].clone();
-            egui::Frame::new()
-                .fill(theme::CONTROL.gamma_multiply(0.6))
-                .stroke(egui::Stroke::new(1.0, theme::LINE))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+        self.plugin_controls(ui, effect);
+    }
+
+    fn plugin_controls(&mut self, ui: &mut Ui, effect: &str) {
+        let Some(i) = self.fx.effects.iter().position(|e| e.id == effect) else {
+            ui.label(RichText::new("This plugin was removed.").color(theme::DIM));
+            return;
+        };
+        let e = self.fx.effects[i].clone();
+        if let Some((s, c)) = status_line(&e) {
+            ui.label(RichText::new(s).size(11.0).color(c));
+        }
+        if e.params.is_empty() {
+            ui.label(RichText::new("This plugin has no controls.").color(theme::DIM));
+        }
+        ui.push_id(("fx-controls", &e.id), |ui| {
+            for k in 0..e.params.len() {
+                if i < self.fx.effects.len() {
+                    self.param_row(ui, i, k);
+                }
+            }
+        });
+    }
+
+    /// Plugin inspectors: a plugin's controls in their own window.
+    pub(crate) fn inspector_windows(&mut self, ctx: &egui::Context) {
+        let open: Vec<String> = self.fx.inspectors.iter().cloned().collect();
+        for id in open {
+            let title = self.section_title(&crate::desktop::SectionId::Plugin(id.clone()));
+            let mut close = false;
+            let closed = crate::shell::native_window(
+                ctx,
+                &format!("inspector-{id}"),
+                &format!("{title} — Mico"),
+                [460.0, 320.0],
+                |ui| {
                     ui.horizontal(|ui| {
-                        let mut on = e.enabled;
-                        if ui
-                            .checkbox(&mut on, RichText::new(&e.name).strong())
-                            .on_hover_text("Turn this effect on or off")
-                            .changed()
-                        {
-                            self.fx.effects[i].enabled = on;
-                            self.link.send(Request::SetEffectEnabled {
-                                effect: e.id.clone(),
-                                on,
-                            });
-                        }
-                        if let Some((s, c)) = status_line(&e) {
-                            ui.label(RichText::new(s).size(11.0).color(c));
-                        }
+                        ui.label(RichText::new(&title).size(17.0).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Remove").color(theme::DIM))
-                                        .frame(false),
-                                )
-                                .clicked()
-                            {
-                                self.link.send(Request::RemoveEffect {
-                                    effect: e.id.clone(),
-                                });
-                                self.fx.effects.retain(|x| x.id != e.id);
+                            if ui.button("Close").clicked() {
+                                close = true;
                             }
                         });
                     });
-                    if !e.enabled || i >= self.fx.effects.len() {
-                        return;
-                    }
-                    for k in 0..e.params.len() {
-                        self.param_row(ui, i, k);
-                    }
-                });
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.plugin_controls(ui, &id));
+                },
+            );
+            if closed || close {
+                self.fx.inspectors.remove(&id);
+            }
         }
     }
 
@@ -376,16 +416,37 @@ impl MicoApp {
         let mut open = true;
         let mut chosen = None;
         let mut install_url = None;
-        egui::Window::new("Add effect")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([440.0, 465.0])
-            .show(ctx, |ui| {
+        let destination = self.add_destination();
+        let closed = crate::shell::native_window(
+            ctx,
+            "picker",
+            "Add plugin — Mico",
+            [480.0, 560.0],
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Add plugin").size(17.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                egui::Frame::new()
+                    .fill(theme::ACCENT.gamma_multiply(0.10))
+                    .stroke(egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.4)))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&destination).color(theme::TEXT))
+                            .on_hover_text(
+                                "Choose the plugin to add at this point in the signal path",
+                            );
+                    });
                 ui.horizontal(|ui| {
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.fx.query)
-                            .hint_text("Search effects")
+                            .hint_text("Search plugins")
                             .desired_width((ui.available_width() - 195.0).max(100.0)),
                     );
                     if std::mem::take(&mut self.fx.focus_search) {
@@ -506,7 +567,11 @@ impl MicoApp {
                         ui.label(RichText::new("No matching plugins.").color(theme::DIM));
                     }
                 });
-            });
+            },
+        );
+        if closed {
+            open = false;
+        }
         if let Some(request) = chosen {
             self.link.send(request);
             open = false;

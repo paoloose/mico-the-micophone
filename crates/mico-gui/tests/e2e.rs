@@ -59,7 +59,9 @@ impl egui::DroppedFile for Dropped {
 /// Opens the plugin picker and types into its search box.
 fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
     settle(h);
-    h.get_by_label("Add effect…").click();
+    h.get_by_label("Add section").click();
+    settle(h);
+    h.get_by_label("Plugin…").click();
     run_until(h, 5, "the picker", |h| {
         h.query_by_role(egui::accesskit::Role::TextInput).is_some()
     });
@@ -117,7 +119,7 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
     let mut h = window(&d.socket);
     run_until(&mut h, 10, "connected", |h| {
-        h.query_by_label("READY").is_some()
+        h.query_by_label("Ready").is_some()
     });
 
     // --- import a clip by dropping a file on the window, then play it from its pad

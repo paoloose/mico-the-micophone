@@ -61,6 +61,16 @@ pub struct MicoApp {
     pub diag: crate::diagnostics::DiagnosticsState,
     /// "Mico Mic is in use" dialog shown when the window is closed during a call.
     pub quit_prompt: bool,
+    /// Workspace or Routing.
+    pub view: crate::shell::View,
+    /// Layout, Arrange mode and `desktop.toml`.
+    pub ws: crate::workspace::WorkspaceState,
+    /// What can sit on the Workspace.
+    pub sections: crate::sections::SectionRegistry,
+    /// The Session details window is open.
+    pub session_open: bool,
+    /// The Routing view is in its own window.
+    pub routing_detached: bool,
     allow_close: bool,
     picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     pub picker_missing: bool,
@@ -161,29 +171,6 @@ pub(crate) fn field_label(ui: &mut Ui, text: RichText) {
     );
 }
 
-/// A small rounded status lamp with a word, e.g. "ON AIR".
-fn pill(ui: &mut Ui, text: &str, color: Color32, filled: bool) {
-    let (fill, fg) = if filled {
-        (color, Color32::from_rgb(0x12, 0x0c, 0x0a))
-    } else {
-        (Color32::TRANSPARENT, color)
-    };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, color))
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(11.0)
-                    .strong()
-                    .extra_letter_spacing(1.0)
-                    .color(fg),
-            );
-        });
-}
-
 impl MicoApp {
     pub fn new(link: Box<dyn DaemonLink>) -> Self {
         Self {
@@ -198,6 +185,11 @@ impl MicoApp {
             fx: Default::default(),
             diag: Default::default(),
             quit_prompt: false,
+            view: Default::default(),
+            ws: Default::default(),
+            sections: Default::default(),
+            session_open: false,
+            routing_detached: false,
             allow_close: false,
             picker: None,
             picker_missing: false,
@@ -206,15 +198,30 @@ impl MicoApp {
         }
     }
 
+    /// Loads and saves the Workspace layout in `desktop.toml` at `path` (without one, the
+    /// layout lives in memory only).
+    pub fn with_desktop_file(mut self, path: PathBuf) -> Self {
+        self.ws.desktop = crate::desktop::Desktop::load(&path);
+        self.ws.path = Some(path);
+        self
+    }
+
+    /// Opens the pad editor for a clip.
+    pub fn edit_clip(&mut self, id: &str) {
+        if let Some(c) = self.clips.iter().find(|c| c.id == id) {
+            self.editor = Some(ClipEditor::from(c));
+        }
+    }
+
     pub(crate) fn toast(&mut self, msg: impl Into<String>) {
         self.toasts.push((msg.into(), Instant::now()));
     }
 
-    fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         matches!(self.link.state(), LinkState::Connected { .. })
     }
 
-    fn consumers(&self) -> u32 {
+    pub(crate) fn consumers(&self) -> u32 {
         self.status.as_ref().map_or(0, |s| s.consumers)
     }
 
@@ -255,7 +262,10 @@ impl MicoApp {
                 Incoming::Event(Event::ImportFailed { path, error }) => {
                     self.toast(format!("Could not add {path}: {error}"))
                 }
-                Incoming::Event(Event::Effects { effects }) => self.fx.effects = effects,
+                Incoming::Event(Event::Effects { effects }) => {
+                    self.fx.effects = effects;
+                    self.ws.fx_known = true;
+                }
                 Incoming::Event(Event::PluginsScanned) => {
                     if self.fx.picker_open {
                         self.link.send(Request::ListPlugins);
@@ -263,7 +273,10 @@ impl MicoApp {
                 }
                 Incoming::Event(_) => {}
                 Incoming::Reply(Response::Plugins(l)) => self.fx.plugins = Some(l),
-                Incoming::Reply(Response::Effects { effects }) => self.fx.effects = effects,
+                Incoming::Reply(Response::Effects { effects }) => {
+                    self.fx.effects = effects;
+                    self.ws.fx_known = true;
+                }
                 Incoming::Reply(Response::Effect(e)) => {
                     match self.fx.effects.iter_mut().find(|x| x.id == e.id) {
                         Some(x) => *x = e,
@@ -294,6 +307,10 @@ impl MicoApp {
         }
         self.toasts
             .retain(|(_, t)| t.elapsed().as_secs_f32() < TOAST_SECS);
+        self.fx
+            .inspectors
+            .retain(|id| self.fx.effects.iter().any(|e| &e.id == id));
+        self.sync_plugin_sections(false);
     }
 
     pub fn import(&mut self, files: Vec<PathBuf>) {
@@ -368,7 +385,8 @@ impl MicoApp {
 
     // ------------------------------------------------------------------ sections
 
-    fn header(&mut self, ui: &mut Ui) {
+    /// The Mico logo as a texture (loaded once).
+    pub(crate) fn logo(&mut self, ctx: &egui::Context) -> egui::load::SizedTexture {
         let logo = self.logo.get_or_insert_with(|| {
             let png = include_bytes!("../assets/mico-logo.png");
             let icon = eframe::icon_data::from_png_bytes(png).expect("valid embedded Mico logo");
@@ -376,78 +394,13 @@ impl MicoApp {
                 [icon.width as usize, icon.height as usize],
                 &icon.rgba,
             );
-            ui.ctx().load_texture(
+            ctx.load_texture(
                 "Mico logo",
                 image,
                 egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
             )
         });
-        let logo = egui::load::SizedTexture::from_handle(logo);
-        ui.horizontal(|ui| {
-            let size = logo.size * (48.0 / logo.size.y);
-            ui.add(egui::Image::from_texture(logo).fit_to_exact_size(size));
-            ui.label(RichText::new("Mico").size(22.0).strong());
-            ui.label(RichText::new("the Micophone").size(15.0).color(theme::DIM));
-            ui.with_layout(
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| match self.link.state() {
-                    LinkState::Connected { .. } => {
-                        if ui
-                            .button("Turn off")
-                            .on_hover_text(
-                                "Stop Mico. Mico Mic disappears until you turn it on again.",
-                            )
-                            .clicked()
-                        {
-                            self.power_off();
-                            return;
-                        }
-                        let n = self.consumers();
-                        let name = self
-                            .status
-                            .as_ref()
-                            .map_or("Mico Mic".to_string(), |s| s.virtual_mic.clone());
-                        let txt = match n {
-                            0 => format!("Select “{name}” in Meet or Discord"),
-                            1 => "In use by 1 app".to_string(),
-                            n => format!("In use by {n} apps"),
-                        };
-                        ui.label(RichText::new(txt).color(if n > 0 {
-                            theme::TEXT
-                        } else {
-                            theme::DIM
-                        }));
-                        if n > 0 {
-                            pill(ui, "ON AIR", theme::LIVE, true);
-                        } else {
-                            pill(ui, "READY", theme::DIM, false);
-                        }
-                    }
-                    LinkState::Connecting => {
-                        ui.spinner();
-                        ui.label(RichText::new("Starting…").color(theme::DIM));
-                    }
-                    LinkState::Off => pill(ui, "OFF", theme::DIM, false),
-                    LinkState::Disconnected(why) => {
-                        ui.label(RichText::new("Not connected").color(theme::LIVE))
-                            .on_hover_text(why);
-                    }
-                },
-            );
-        });
-        if let Some(s) = &self.status {
-            for w in &s.warnings {
-                egui::Frame::new()
-                    .fill(theme::WARN.gamma_multiply(0.12))
-                    .stroke(egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.5)))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(format!("Warning: {w}")).color(theme::WARN));
-                    });
-            }
-        }
+        egui::load::SizedTexture::from_handle(logo)
     }
 
     /// What the window shows instead of the controls while Mico is not running.
@@ -540,7 +493,7 @@ impl MicoApp {
         choice
     }
 
-    fn mic_section(&mut self, ui: &mut Ui) {
+    pub(crate) fn mic_section(&mut self, ui: &mut Ui) {
         let current = self
             .status
             .as_ref()
@@ -582,10 +535,10 @@ impl MicoApp {
             );
             meter(ui, self.meters.mic.peak, self.meters.mic.rms, "Microphone");
         });
-        self.effects_section(ui);
+        self.mic_test_button(ui);
     }
 
-    fn pads(&mut self, ui: &mut Ui) {
+    pub(crate) fn pads(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("Add clips…").clicked() && self.picker.is_none() {
                 let (tx, rx) = mpsc::channel();
@@ -669,14 +622,23 @@ impl MicoApp {
         });
     }
 
-    fn clips_section(&mut self, ui: &mut Ui) {
-        self.level_slider(ui, Target::ClipsToMic, "In the call", -60.0..=12.0);
+    /// Output: clip volume in the call and headphones, hearing yourself, the output levels
+    /// and what the call receives.
+    pub(crate) fn output_section(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        self.output_meter(ui);
+        self.level_slider(ui, Target::ClipsToMic, "Clips in the call", -60.0..=12.0);
         let hear = !self.status.as_ref().is_some_and(|s| s.monitor_muted);
-        let mut h = hear;
         if hear {
-            self.level_slider(ui, Target::ClipsToMonitor, "In my headphones", -60.0..=12.0);
+            self.level_slider(
+                ui,
+                Target::ClipsToMonitor,
+                "Clips in headphones",
+                -60.0..=12.0,
+            );
         }
         ui.horizontal(|ui| {
+            let mut h = hear;
             if ui.checkbox(&mut h, "Hear clips in my headphones").changed() {
                 self.link.send(Request::SetMute {
                     target: MuteTarget::Monitor,
@@ -700,28 +662,9 @@ impl MicoApp {
                 }
             });
         });
-    }
-
-    fn advanced(&mut self, ui: &mut Ui) {
-        egui::CollapsingHeader::new(RichText::new("Advanced").color(theme::DIM))
-            .id_salt("advanced")
-            .show(ui, |ui| {
-                self.level_slider(ui, Target::MicToMonitor, "Hear myself", -60.0..=6.0);
-                self.level_slider(ui, Target::Master, "Mico Mic output", -60.0..=12.0);
-                self.level_slider(ui, Target::Monitor, "Headphones output", -60.0..=12.0);
-                if let Some(s) = &self.status {
-                    ui.label(
-                        RichText::new(format!(
-                            "{:.1} ms engine latency · {} · {}",
-                            s.latency_ms, s.backend, s.server
-                        ))
-                        .monospace()
-                        .size(11.0)
-                        .color(theme::DIM),
-                    );
-                }
-                self.diagnostics(ui);
-            });
+        self.level_slider(ui, Target::MicToMonitor, "Hear myself", -60.0..=6.0);
+        self.level_slider(ui, Target::Master, "Mico Mic output", -60.0..=12.0);
+        self.level_slider(ui, Target::Monitor, "Headphones output", -60.0..=12.0);
     }
 
     fn output_meter(&mut self, ui: &mut Ui) {
@@ -819,65 +762,69 @@ impl MicoApp {
         }
     }
 
-    fn editor_window(&mut self, ctx: &egui::Context) {
+    /// The pad editor, in its own window.
+    pub(crate) fn editor_window(&mut self, ctx: &egui::Context) {
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
         let mut open = true;
         let mut save = false;
-        egui::Window::new("Edit clip")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                egui::Grid::new("clip-edit")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut ed.name);
-                        ui.end_row();
-                        ui.label("Volume");
-                        ui.add(egui::Slider::new(&mut ed.gain_db, -30.0..=12.0).suffix(" dB"));
-                        ui.end_row();
-                        ui.label("Plays in");
-                        egui::ComboBox::from_id_salt("edit-route")
-                            .selected_text(route_label(ed.route))
-                            .show_ui(ui, |ui| {
-                                for r in [RouteName::Both, RouteName::Mic, RouteName::Monitor] {
-                                    ui.selectable_value(&mut ed.route, r, route_label(r));
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Pressing again");
-                        egui::ComboBox::from_id_salt("edit-retrigger")
-                            .selected_text(retrigger_label(ed.retrigger))
-                            .show_ui(ui, |ui| {
-                                for r in [
-                                    RetriggerName::Restart,
-                                    RetriggerName::Overlap,
-                                    RetriggerName::Toggle,
-                                ] {
-                                    ui.selectable_value(&mut ed.retrigger, r, retrigger_label(r));
-                                }
-                            });
-                        ui.end_row();
-                        ui.label("Shortcut");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut ed.hotkey).hint_text("e.g. Ctrl+Alt+1"),
-                        );
-                        ui.end_row();
-                        ui.label("Colour");
-                        ui.add(egui::TextEdit::singleline(&mut ed.color).hint_text("#ff8800"));
-                        ui.end_row();
-                    });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        save = true;
-                    }
+        let title = format!("Edit {} — Mico", ed.name);
+        let closed = crate::shell::native_window(ctx, "pad-editor", &title, [420.0, 330.0], |ui| {
+            ui.label(RichText::new("Edit clip").size(17.0).strong());
+            ui.add_space(4.0);
+            egui::Grid::new("clip-edit")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut ed.name);
+                    ui.end_row();
+                    ui.label("Volume");
+                    ui.add(egui::Slider::new(&mut ed.gain_db, -30.0..=12.0).suffix(" dB"));
+                    ui.end_row();
+                    ui.label("Plays in");
+                    egui::ComboBox::from_id_salt("edit-route")
+                        .selected_text(route_label(ed.route))
+                        .show_ui(ui, |ui| {
+                            for r in [RouteName::Both, RouteName::Mic, RouteName::Monitor] {
+                                ui.selectable_value(&mut ed.route, r, route_label(r));
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Pressing again");
+                    egui::ComboBox::from_id_salt("edit-retrigger")
+                        .selected_text(retrigger_label(ed.retrigger))
+                        .show_ui(ui, |ui| {
+                            for r in [
+                                RetriggerName::Restart,
+                                RetriggerName::Overlap,
+                                RetriggerName::Toggle,
+                            ] {
+                                ui.selectable_value(&mut ed.retrigger, r, retrigger_label(r));
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Shortcut");
+                    ui.add(egui::TextEdit::singleline(&mut ed.hotkey).hint_text("e.g. Ctrl+Alt+1"));
+                    ui.end_row();
+                    ui.label("Colour");
+                    ui.add(egui::TextEdit::singleline(&mut ed.color).hint_text("#ff8800"));
+                    ui.end_row();
                 });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    open = false;
+                }
             });
+        });
+        if closed {
+            open = false;
+        }
         if save {
             let ed = self.editor.take().expect("open");
             let opt = |s: &str| {
@@ -952,59 +899,36 @@ impl MicoApp {
             // a new daemon knows nothing about our test
             self.fx.testing = false;
         }
-        egui::Panel::top("header")
+        egui::Panel::top("toolbar")
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
+                    .stroke(egui::Stroke::new(1.0, theme::LINE))
+                    .inner_margin(egui::Margin::symmetric(14, 7)),
             )
-            .show(ui, |ui| self.header(ui));
-        if running || !self.toasts.is_empty() {
-            egui::Panel::bottom("footer")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::CARD)
-                        .stroke(egui::Stroke::new(1.0, theme::LINE))
-                        .inner_margin(egui::Margin::symmetric(16, 10)),
-                )
-                .show(ui, |ui| {
-                    if running {
-                        self.output_meter(ui);
-                    }
-                    for (t, _) in &self.toasts {
-                        ui.label(RichText::new(t).color(theme::WARN));
-                    }
-                });
-        }
+            .show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::BG)
+                    .stroke(egui::Stroke::new(1.0, theme::LINE))
+                    .inner_margin(egui::Margin::symmetric(12, 4)),
+            )
+            .show(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(theme::BG)
-                    .inner_margin(egui::Margin {
-                        left: 16,
-                        right: 16,
-                        top: 4,
-                        bottom: 12,
-                    }),
+                    .inner_margin(egui::Margin::same(12)),
             )
-            .show(ui, |ui| {
-                if !running {
-                    self.not_running(ui);
-                    return;
-                }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    theme::card(ui, "Microphone", |ui| self.mic_section(ui));
-                    theme::card(ui, "Soundboard", |ui| self.pads(ui));
-                    theme::card(ui, "Clip volume", |ui| {
-                        self.clips_section(ui);
-                        self.advanced(ui);
-                    });
-                });
+            .show(ui, |ui| match self.view {
+                crate::shell::View::Routing => self.routing_slot(ui),
+                crate::shell::View::Workspace if !running => self.not_running(ui),
+                crate::shell::View::Workspace => self.workspace(ui),
             });
-        self.editor_window(&ctx);
+        self.secondary_windows(&ctx);
         self.remove_dialog(&ctx);
         self.quit_dialog(&ctx);
-        self.plugin_picker(&ctx);
         // meters arrive ~30×/s; keep the window fresh while connected
         ctx.request_repaint_after(Duration::from_millis(if running { 33 } else { 250 }));
     }
