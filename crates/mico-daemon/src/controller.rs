@@ -21,7 +21,6 @@ use mico_core::engine::{
     Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, new_engine,
     ramp_frames,
 };
-use mico_core::fx::ChainId;
 use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
     Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginInfo, PluginList,
@@ -29,6 +28,7 @@ use mico_ipc::{
 };
 use mico_soundboard::Soundboard;
 
+use crate::routing::Routing;
 use crate::server::ClientId;
 use crate::{Backend, DaemonOptions, StartBackend};
 
@@ -94,16 +94,14 @@ pub struct Controller {
     fx: Option<Fx>,
     fx_error: Option<String>,
     fx_plugin_path: Option<std::ffi::OsString>,
-    /// The engine's mic chain holds the effects bridge.
-    bridge_in: bool,
+    /// The routing graph (`routing.toml`) and how the engine runs it.
+    routing: Routing,
     scanning: bool,
     managed_revision: Option<SystemTime>,
     scan_revision: Option<SystemTime>,
     next_plugin_check: Instant,
     /// Clients holding the mic open ("Test mic").
     mic_holders: HashSet<ClientId>,
-    /// Debounced configuration save (effect controls change many times a second).
-    config_save_at: Option<Instant>,
     /// Playback instances (Now Playing).
     playbacks: playback::Playbacks,
 }
@@ -162,31 +160,6 @@ fn setup_fx(
     }
 }
 
-fn specs_of(c: &Config) -> Vec<EffectSpec> {
-    c.effects
-        .mic
-        .iter()
-        .map(|e| EffectSpec {
-            id: e.id.clone(),
-            plugin: e.plugin.clone(),
-            enabled: e.enabled,
-            params: e.params.clone(),
-        })
-        .collect()
-}
-
-fn entries_of(specs: &[EffectSpec]) -> Vec<mico_config::EffectEntry> {
-    specs
-        .iter()
-        .map(|e| mico_config::EffectEntry {
-            id: e.id.clone(),
-            plugin: e.plugin.clone(),
-            enabled: e.enabled,
-            params: e.params.clone(),
-        })
-        .collect()
-}
-
 fn device(d: &DeviceInfo) -> Device {
     Device {
         name: d.name.clone(),
@@ -239,7 +212,8 @@ impl Controller {
         tx: mpsc::Sender<Msg>,
     ) -> Result<Self, String> {
         let mut warnings = Vec::new();
-        let (config, config_writable) = match mico_config::load_config(&opts.paths.config_file) {
+        let (mut config, config_writable) = match mico_config::load_config(&opts.paths.config_file)
+        {
             Ok(l) => {
                 if l.migrated
                     && let Err(e) = mico_config::save_config(&opts.paths.config_file, &l.value)
@@ -266,7 +240,21 @@ impl Controller {
         );
         warnings.extend(library_warning);
 
-        let (fx, fx_error, fx_plugin_path) = setup_fx(&opts.paths, specs_of(&config));
+        // the graph, migrated from the v0.1 mic effects on the first start
+        let (routing, took_over, routing_warning) = Routing::load(
+            opts.paths.routing_file.clone(),
+            &config.effects.mic,
+            config_writable,
+        );
+        warnings.extend(routing_warning);
+        if took_over {
+            config.effects.mic.clear();
+            if let Err(e) = mico_config::save_config(&opts.paths.config_file, &config) {
+                warnings.push(e.to_string());
+            }
+        }
+        let (fx, fx_error, fx_plugin_path) =
+            setup_fx(&opts.paths, crate::routing::specs(routing.graph()));
         let managed_revision = mico_config::plugins::revision(&opts.paths.plugins_dir);
         let (engine, rt) = new_engine(Self::engine_config(&config));
         let mut c = Self {
@@ -294,17 +282,17 @@ impl Controller {
             fx,
             fx_error,
             fx_plugin_path,
-            bridge_in: false,
+            routing,
             scanning: false,
             managed_revision,
             scan_revision: managed_revision,
             next_plugin_check: Instant::now(),
             mic_holders: HashSet::new(),
-            config_save_at: None,
             playbacks: playback::Playbacks::default(),
         };
         c.start_scan();
         c.apply_levels(0);
+        c.routing.engine_started(&mut c.engine, c.fx.as_mut());
         c.start_backend(rt)?;
         Ok(c)
     }
@@ -401,9 +389,7 @@ impl Controller {
         if let Some(fx) = self.fx.as_mut() {
             fx.shutdown();
         }
-        if self.config_save_at.take().is_some() {
-            self.save_config();
-        }
+        self.routing.tick(true);
         self.engine.collect_garbage();
     }
 
@@ -511,7 +497,8 @@ impl Controller {
         // A fresh engine: the old real-time half died with the backend thread.
         let (engine, rt) = new_engine(Self::engine_config(&self.config));
         self.engine = engine;
-        self.bridge_in = false;
+        self.routing
+            .engine_started(&mut self.engine, self.fx.as_mut());
         self.soundboard.engine_restarted();
         self.playbacks_restarted();
         self.apply_levels(0);
@@ -653,6 +640,8 @@ impl Controller {
                         let effects = fx.info();
                         self.send_to(client, ServerEnvelope::event(Event::Effects { effects }));
                     }
+                    let graph = self.routing.info(&self.engine, self.fx.as_ref());
+                    self.send_to(client, ServerEnvelope::event(Event::Graph(graph)));
                     if let Some(v) = voices {
                         self.send_to(client, v);
                     }
@@ -842,43 +831,15 @@ impl Controller {
             Request::ListEffects => ok(Response::Effects {
                 effects: self.fx.as_ref().map(|f| f.info()).unwrap_or_default(),
             }),
-            Request::AddEffect { plugin } => Some(self.effect_request(rid, |fx| {
-                let id = fx
-                    .add(&plugin)
-                    .map_err(|e| (ErrorCode::PluginNotFound, e))?;
-                Ok(id)
-            })),
-            Request::AddEffectWithPreset { plugin, preset } => {
-                Some(self.effect_request(rid, |fx| {
-                    fx.add_with_preset(&plugin, Some(&preset))
-                        .map_err(|e| (ErrorCode::BadRequest, e))
-                }))
-            }
-            Request::RemoveEffect { effect } => Some(self.effect_request(rid, |fx| {
-                let id = find_effect(fx, &effect)?;
-                fx.remove(&id).map_err(|e| (ErrorCode::EffectNotFound, e))?;
-                Ok(String::new())
-            })),
-            Request::MoveEffect { effect, to } => Some(self.effect_request(rid, |fx| {
-                let id = find_effect(fx, &effect)?;
-                fx.move_to(&id, to)
-                    .map_err(|e| (ErrorCode::EffectNotFound, e))?;
-                Ok(id)
-            })),
-            Request::SetEffectEnabled { effect, on } => Some(self.effect_request(rid, |fx| {
-                let id = find_effect(fx, &effect)?;
-                fx.enable(&id, on)
-                    .map_err(|e| (ErrorCode::EffectNotFound, e))?;
-                Ok(id)
-            })),
-            Request::SetEffectParam { effect, key, value } => {
-                Some(self.effect_request(rid, |fx| {
-                    let id = find_effect(fx, &effect)?;
-                    fx.set_param(&id, &key, value)
-                        .map_err(|e| (ErrorCode::BadRequest, e))?;
-                    Ok(id)
-                }))
-            }
+            Request::GetGraph
+            | Request::CheckGraph { .. }
+            | Request::ApplyGraph { .. }
+            | Request::AddEffect { .. }
+            | Request::AddEffectWithPreset { .. }
+            | Request::RemoveEffect { .. }
+            | Request::MoveEffect { .. }
+            | Request::SetEffectEnabled { .. }
+            | Request::SetEffectParam { .. } => Some(self.routing_request(rid, &req)),
             Request::SetLogLevel { filter } => match crate::set_log_level(&filter) {
                 Ok(()) => ok(Response::Ok),
                 Err(e) => Some(ServerEnvelope::err(rid, ErrorCode::BadRequest, e)),
@@ -893,14 +854,6 @@ impl Controller {
                     self.mic_hold_changed();
                 }
                 ok(Response::Ok)
-            }
-            // Routing (protocol 1.2) is being implemented.
-            Request::GetGraph | Request::CheckGraph { .. } | Request::ApplyGraph { .. } => {
-                Some(ServerEnvelope::err(
-                    rid,
-                    ErrorCode::Unavailable,
-                    "not supported by this daemon yet",
-                ))
             }
         }
     }
@@ -1012,74 +965,44 @@ impl Controller {
         }
     }
 
-    /// Runs an effect edit and replies with the effect's new state (or Ok after a removal).
-    fn effect_request(
-        &mut self,
-        rid: u64,
-        f: impl FnOnce(&mut Fx) -> Result<String, (ErrorCode, String)>,
-    ) -> ServerEnvelope {
-        let Some(fx) = self.fx.as_mut() else {
-            return ServerEnvelope::err(
-                rid,
-                ErrorCode::Unavailable,
-                self.fx_error
-                    .clone()
-                    .unwrap_or_else(|| "effects are not available".into()),
-            );
+    /// Routing and effect requests (`routing.rs`), then the broadcasts they call for.
+    fn routing_request(&mut self, rid: u64, req: &Request) -> ServerEnvelope {
+        let Some((reply, changed)) = crate::routing::request(
+            &mut self.routing,
+            rid,
+            req,
+            &mut self.engine,
+            self.fx.as_mut(),
+            self.fx_error.as_deref(),
+        ) else {
+            return ServerEnvelope::err(rid, ErrorCode::BadRequest, "not a routing request");
         };
-        match f(fx) {
-            Ok(id) => {
-                self.fx_tick();
-                let fx = self.fx.as_ref().expect("checked");
-                match fx.info().into_iter().find(|e| e.id == id) {
-                    Some(info) => ServerEnvelope::ok(rid, Response::Effect(info)),
-                    None => ServerEnvelope::ok(rid, Response::Ok),
-                }
-            }
-            Err((code, msg)) => ServerEnvelope::err(rid, code, msg),
+        self.fx_tick();
+        if changed {
+            let graph = self.routing.info(&self.engine, self.fx.as_ref());
+            self.broadcast(Topic::State, Event::Graph(graph));
+            self.state_dirty = true;
         }
+        reply
     }
 
-    /// Effect housekeeping: supervisor, bridge in the engine, config, broadcasts.
+    /// Effect housekeeping: supervisor, lanes in the engine, broadcasts, saving.
     fn fx_tick(&mut self) {
-        let Some(fx) = self.fx.as_mut() else { return };
-        fx.poll();
-        let want = fx.wants_bridge();
-        if want != self.bridge_in {
-            let p = want.then(|| fx.processor());
-            if self.engine.insert(ChainId::MicPre, 0, p).is_ok() {
-                self.bridge_in = want;
-                // "hear myself" plays what the call hears while effects are on
-                let _ = self.engine.send(Command::SetMonitorTapWet(want));
+        if let Some(fx) = self.fx.as_mut() {
+            fx.poll();
+            let changed = fx.take_changed();
+            if changed || self.routing.sync_pending() {
+                self.routing.sync(&mut self.engine, Some(fx));
+            }
+            if changed {
+                let effects = fx.info();
+                let graph = self.routing.info(&self.engine, Some(fx));
+                self.broadcast(Topic::State, Event::Effects { effects });
+                self.broadcast(Topic::State, Event::Graph(graph));
                 self.state_dirty = true;
             }
         }
-        if fx.take_changed() {
-            let entries = entries_of(&fx.specs());
-            let effects = fx.info();
-            if entries != self.config.effects.mic {
-                self.config.effects.mic = entries;
-                if self.config_save_at.is_none() {
-                    self.config_save_at = Some(Instant::now() + Duration::from_millis(500));
-                }
-            }
-            self.broadcast(Topic::State, Event::Effects { effects });
-        }
-        if self.config_save_at.is_some_and(|t| Instant::now() >= t) {
-            self.config_save_at = None;
-            self.save_config();
-        }
-    }
-
-    /// Delay the effects add to your voice (bridge cushion), in samples.
-    fn fx_latency(&self) -> u32 {
-        match &self.fx {
-            Some(fx) if self.bridge_in => fx
-                .stats()
-                .latency
-                .load(std::sync::atomic::Ordering::Relaxed),
-            _ => 0,
-        }
+        self.routing.tick(false);
     }
 
     fn mic_hold_changed(&mut self) {
@@ -1152,9 +1075,7 @@ impl Controller {
                 },
             ],
             consumers: self.consumers,
-            latency_ms: (self.engine.latency_frames()
-                + self.config.audio.latency_frames
-                + self.fx_latency()) as f32
+            latency_ms: (self.engine.latency_frames() + self.config.audio.latency_frames) as f32
                 * 1000.0
                 / ENGINE_RATE as f32,
             playing: self.soundboard.playing_ids(),
@@ -1179,7 +1100,6 @@ impl Controller {
 
     /// A checklist for `mico doctor` and the window: `{level: ok|warn|fail, what, detail}`.
     fn checks(&self) -> Vec<serde_json::Value> {
-        use std::sync::atomic::Ordering::Relaxed;
         let mut v = Vec::new();
         let mut add = |level: &str, what: &str, detail: String| {
             v.push(serde_json::json!({ "level": level, "what": what, "detail": detail }));
@@ -1303,8 +1223,8 @@ impl Controller {
                         Some(true) => add("ok", "Effects priority", "real-time".into()),
                         None => {}
                     }
-                    let under = fx.stats().underruns.load(Relaxed);
-                    let lat = fx.stats().latency.load(Relaxed);
+                    let under = fx.underruns();
+                    let lat = fx.cushion();
                     add(
                         if under > 0 { "warn" } else { "ok" },
                         "Effects timing",
@@ -1333,9 +1253,11 @@ impl Controller {
             "plugins_unsupported": cat.plugins.iter().filter(|p| p.unsupported.is_some()).count(),
             "scan_problems": cat.problems.len(),
             "unavailable_formats": cat.unavailable,
-            "bridge_active": self.bridge_in,
-            "bridge_latency_samples": fx.stats().latency.load(std::sync::atomic::Ordering::Relaxed),
-            "underruns": fx.stats().underruns.load(std::sync::atomic::Ordering::Relaxed),
+            "bridge_active": (0..mico_bridge::shm::MAX_LANES)
+                .any(|k| fx.stats(k).active.load(std::sync::atomic::Ordering::Relaxed)),
+            "bridge_latency_samples": fx.cushion(),
+            "underruns": fx.underruns(),
+            "routing_revision": self.routing.graph().revision,
             "effects": fx.info(),
         })
     }
@@ -1377,16 +1299,6 @@ impl Controller {
             "uptime_secs": self.started.elapsed().as_secs(),
         })
     }
-}
-
-/// Resolves an effect reference for a request.
-fn find_effect(fx: &Fx, q: &str) -> Result<String, (ErrorCode, String)> {
-    fx.find(q).ok_or_else(|| {
-        (
-            ErrorCode::EffectNotFound,
-            format!("no effect '{q}' (see `mico fx list`)"),
-        )
-    })
 }
 
 /// A soundboard error as a protocol reply.

@@ -65,33 +65,54 @@ fn fx() -> Fx {
     fx
 }
 
+/// Puts plugin `reference` alone in lane 0 and returns its node id.
+fn add(fx: &mut Fx, reference: &str) -> String {
+    let spec = fx.new_spec(reference, None).unwrap();
+    let id = spec.id.clone();
+    let mut specs = fx.specs();
+    specs.push(spec);
+    fx.set_effects(specs);
+    fx.set_lanes(vec![vec![id.clone()]]);
+    id
+}
+
 struct Driver {
     p: Box<dyn Processor>,
     clock: u64,
+    /// Right = -left (stereo plugins); otherwise both sides are equal (mono plugins hear the
+    /// average of the two).
+    stereo: bool,
 }
 
 impl Driver {
     fn new(fx: &Fx) -> Self {
-        let mut p = fx.processor();
+        let mut p = fx.lane_processor(0);
         p.prepare(&ProcessConfig {
             sample_rate: 48_000,
             max_block: 8192,
-            channels: 1,
+            channels: 2,
         });
-        Driver { p, clock: 0 }
+        Driver {
+            p,
+            clock: 0,
+            stereo: false,
+        }
     }
 
-    /// Runs `blocks` blocks of 256 samples of a ramp signal, roughly in real time.
+    /// Runs `blocks` blocks of 256 frames of a ramp signal (right = -left), roughly in real
+    /// time. Returns the left input and the left and right outputs.
     fn run(&mut self, fx: &mut Fx, blocks: usize) -> (Vec<f32>, Vec<f32>) {
         let (mut ins, mut outs) = (Vec::new(), Vec::new());
         for _ in 0..blocks {
-            let mut buf = [0.0f32; 256];
-            for (i, x) in buf.iter_mut().enumerate() {
+            let mut l = [0.0f32; 256];
+            for (i, x) in l.iter_mut().enumerate() {
                 *x = (((self.clock + i as u64) % 1000) as f32 + 1.0) / 1000.0;
             }
-            ins.extend_from_slice(&buf);
+            let sign = if self.stereo { -1.0 } else { 1.0 };
+            let mut r = l.map(|x| x * sign);
+            ins.extend_from_slice(&l);
             {
-                let mut chans: [&mut [f32]; 1] = [&mut buf];
+                let mut chans: [&mut [f32]; 2] = [&mut l, &mut r];
                 let mut b = AudioBlock::new(&mut chans, 256);
                 let ctx = ProcessContext {
                     frames: 256,
@@ -101,12 +122,31 @@ impl Driver {
                 let p = &mut self.p;
                 assert_no_alloc(|| p.process(&mut b, &ctx));
             }
-            outs.extend_from_slice(&buf);
+            for (a, b) in l.iter().zip(&r) {
+                assert_eq!(*a, *b * sign, "left and right stay apart");
+            }
+            outs.extend_from_slice(&l);
             self.clock += 256;
             fx.poll();
             std::thread::sleep(Duration::from_micros(1500));
         }
         (ins, outs)
+    }
+
+    fn latency(&self) -> usize {
+        self.p.latency() as usize
+    }
+}
+
+/// `outs` is `ins` delayed by `lat` frames (times `gain`) from frame `from` on.
+fn assert_delayed(ins: &[f32], outs: &[f32], lat: usize, gain: f32, from: usize) {
+    for t in from.max(lat)..outs.len() {
+        let want = ins[t - lat] * gain;
+        assert!(
+            (outs[t] - want).abs() < 1e-4,
+            "t={t}: {} vs {want} (latency {lat})",
+            outs[t]
+        );
     }
 }
 
@@ -129,7 +169,7 @@ fn wait_status(
 #[test]
 fn processed_audio_is_exact_and_delayed_by_the_reported_latency() {
     let mut fx = fx();
-    let id = fx.add("clap:mico.test.gain").unwrap();
+    let id = add(&mut fx, "clap:mico.test.gain");
     let mut d = Driver::new(&fx);
     assert!(wait_status(
         &mut fx,
@@ -140,20 +180,13 @@ fn processed_audio_is_exact_and_delayed_by_the_reported_latency() {
     fx.set_param(&id, "Gain", -6.020_6).unwrap();
     d.run(&mut fx, 100);
     assert!(
-        fx.stats().wet.load(Ordering::Relaxed),
+        fx.stats(0).wet.load(Ordering::Relaxed),
         "processed audio is playing"
     );
     let (ins, outs) = d.run(&mut fx, 50);
-    let lat = fx.stats().latency.load(Ordering::Relaxed) as usize;
+    let lat = d.latency();
     assert!((256..=4096).contains(&lat), "latency {lat}");
-    for t in lat..outs.len() {
-        let want = ins[t - lat] * 0.5;
-        assert!(
-            (outs[t] - want).abs() < 1e-4,
-            "t={t}: {} vs {want}",
-            outs[t]
-        );
-    }
+    assert_delayed(&ins, &outs, lat, 0.5, 0);
     let m = fx.meters();
     assert_eq!(m.len(), 1);
     assert!(m[0].input_rms > -20.0 && m[0].input_rms < 0.0, "{:?}", m[0]);
@@ -161,17 +194,57 @@ fn processed_audio_is_exact_and_delayed_by_the_reported_latency() {
 }
 
 #[test]
-fn without_a_host_the_mic_passes_dry() {
+fn a_stereo_plugin_keeps_left_and_right_apart() {
+    let mut fx = fx();
+    let id = add(&mut fx, "clap:mico.test.stereo-gain");
+    let mut d = Driver::new(&fx);
+    d.stereo = true;
+    assert!(wait_status(
+        &mut fx,
+        &mut d,
+        |s| *s == EffectStatus::Running,
+        5
+    ));
+    fx.set_param(&id, "Gain", -6.020_6).unwrap();
+    d.run(&mut fx, 100);
+    let (ins, outs) = d.run(&mut fx, 50);
+    assert_delayed(&ins, &outs, d.latency(), 0.5, 0);
+    fx.shutdown();
+}
+
+#[test]
+fn a_plugin_latency_is_part_of_the_lane_latency() {
+    let mut fx = fx();
+    add(&mut fx, "clap:mico.test.delay");
+    let mut d = Driver::new(&fx);
+    assert!(wait_status(
+        &mut fx,
+        &mut d,
+        |s| *s == EffectStatus::Running,
+        5
+    ));
+    d.run(&mut fx, 100);
+    let (ins, outs) = d.run(&mut fx, 50);
+    let lat = d.latency();
+    assert_eq!(fx.plugin_latency(&fx.specs()[0].id), 64);
+    assert!(lat >= 256 + 64, "latency {lat}");
+    assert_delayed(&ins, &outs, lat, 1.0, 0);
+    fx.shutdown();
+}
+
+#[test]
+fn without_a_host_the_lane_passes_its_input_delayed() {
     let mut fx = fx();
     let mut d = Driver::new(&fx);
     let (ins, outs) = d.run(&mut fx, 20);
-    assert_eq!(ins, outs);
+    assert_eq!(d.latency(), 256);
+    assert_delayed(&ins, &outs, 256, 1.0, 0);
 }
 
 #[test]
 fn a_crashing_plugin_falls_back_to_dry_and_is_turned_off() {
     let mut fx = fx();
-    fx.add("clap:mico.test.crash").unwrap();
+    add(&mut fx, "clap:mico.test.crash");
     let mut d = Driver::new(&fx);
     assert!(
         wait_status(
@@ -187,17 +260,18 @@ fn a_crashing_plugin_falls_back_to_dry_and_is_turned_off() {
         unreachable!()
     };
     assert!(reason.contains("crashed"), "{reason}");
-    // the failed effect is not run any more: no host, the mic passes through untouched
+    assert!(!fx.usable(&fx.specs()[0].id));
+    // the failed effect is not run any more: no host, the input passes unprocessed
     d.run(&mut fx, 10);
     assert_eq!(fx.host_pid(), None);
     let (ins, outs) = d.run(&mut fx, 20);
-    assert_eq!(ins, outs);
+    assert_delayed(&ins, &outs, d.latency(), 1.0, 0);
 }
 
 #[test]
 fn a_hanging_plugin_is_killed_and_the_mic_stays_alive() {
     let mut fx = fx();
-    fx.add("clap:mico.test.hang").unwrap();
+    add(&mut fx, "clap:mico.test.hang");
     let mut d = Driver::new(&fx);
     assert!(wait_status(
         &mut fx,
@@ -215,8 +289,8 @@ fn a_hanging_plugin_is_killed_and_the_mic_stays_alive() {
             || matches!(fx.info()[0].status, EffectStatus::Restarting)
         {
             restarted = true;
-            // meanwhile the mic passes dry (after a short de-click)
-            assert_eq!(ins[256..], outs[256..]);
+            // meanwhile the input passes unprocessed (after a short de-click)
+            assert_delayed(&ins, &outs, d.latency(), 1.0, 256);
             break;
         }
     }

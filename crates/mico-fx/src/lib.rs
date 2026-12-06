@@ -1,9 +1,11 @@
 //! Daemon side of Mico's effects.
 //!
-//! - [`bridge::BridgeProcessor`] sits in the engine's mic insert chain and exchanges audio with
-//!   the effects host through shared memory, never waiting for it.
-//! - [`Fx`] (the supervisor) owns the effect list, starts `mico-fx-host`, sends it the chain,
-//!   restarts it when it crashes or hangs, and turns off a plugin that keeps crashing.
+//! - [`bridge::BridgeLane`] runs one plugin lane of the routing graph: the engine's graph
+//!   runtime calls it, and it exchanges audio with the effects host through shared memory,
+//!   never waiting for it.
+//! - [`Fx`] (the supervisor) owns the plugin nodes, starts `mico-fx-host`, sends it the
+//!   instances and the lanes they play in, restarts it when it crashes or hangs, and turns off
+//!   a plugin that keeps crashing.
 
 pub mod bridge;
 pub mod hints;
@@ -19,21 +21,22 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use mico_bridge::shm::MAX_LANES;
 use mico_bridge::{
     API_VERSION, Catalog, ENV_BRIDGE, EventFd, FromHost, Region, ToHost, decode, encode,
 };
 use mico_core::fx::Processor;
 use mico_ipc::{EffectInfo, EffectMeters, EffectStatus, PluginInfo};
 
-pub use bridge::{BridgeProcessor, BridgeStats};
+pub use bridge::{BridgeLane, BridgeStats, MAX_LANE_LATENCY};
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const CRASH_LIMIT: usize = 3;
 const HANG_AFTER: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
 
-/// An effect as stored in the configuration.
-#[derive(Debug, Clone, PartialEq)]
+/// A plugin node of the routing graph, as the supervisor runs it.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EffectSpec {
     pub id: String,
     pub plugin: String,
@@ -44,6 +47,8 @@ pub struct EffectSpec {
 struct Effect {
     spec: EffectSpec,
     info: Option<PluginInfo>,
+    /// Latency the plugin reported when it loaded (frames).
+    latency: u32,
     values: Vec<f32>,
     slot: Option<usize>,
     status: EffectStatus,
@@ -65,7 +70,6 @@ struct Host {
     writer: UnixStream,
     rx: mpsc::Receiver<Option<FromHost>>,
     started: Instant,
-    last_input: u64,
     last_beat: u64,
     stalled_since: Option<Instant>,
 }
@@ -77,9 +81,11 @@ pub struct Fx {
     plugin_path: Option<std::ffi::OsString>,
     region: Arc<Region>,
     wake: Arc<EventFd>,
-    stats: Arc<BridgeStats>,
+    stats: [Arc<BridgeStats>; MAX_LANES],
     catalog: Catalog,
     effects: Vec<Effect>,
+    /// The plugin list of every lane (by node id), as the host should run it.
+    lanes: Vec<Vec<String>>,
     host: Option<Host>,
     restart_at: Option<Instant>,
     backoff: Duration,
@@ -97,7 +103,8 @@ impl std::fmt::Debug for Fx {
     }
 }
 
-fn new_id() -> String {
+/// A fresh node id for a plugin.
+pub fn new_id() -> String {
     ulid::Ulid::generate().to_string()
 }
 
@@ -110,9 +117,10 @@ impl Fx {
             plugin_path,
             region: Arc::new(Region::create(mico_core::ENGINE_RATE)?),
             wake: Arc::new(EventFd::new()?),
-            stats: Arc::new(BridgeStats::default()),
+            stats: std::array::from_fn(|_| Arc::new(BridgeStats::default())),
             catalog: Catalog::default(),
             effects: Vec::new(),
+            lanes: vec![Vec::new(); MAX_LANES],
             host: None,
             restart_at: None,
             backoff: Duration::from_millis(250),
@@ -192,46 +200,207 @@ impl Fx {
         self.resync();
     }
 
-    /// Replaces the effect list (start-up, from the configuration).
+    /// Recreates the host and audio memory when a lane might expose old private audio.
+    /// The engine switches to processors backed by this region together with its new graph.
+    pub fn renew_audio(&mut self) -> std::io::Result<()> {
+        let region = Region::create(mico_core::ENGINE_RATE)?;
+        let wake = EventFd::new()?;
+        self.stop_host();
+        self.region = Arc::new(region);
+        self.wake = Arc::new(wake);
+        self.stats = std::array::from_fn(|_| Arc::new(BridgeStats::default()));
+        self.restart_at = None;
+        Ok(())
+    }
+
+    fn new_effect(spec: EffectSpec) -> Effect {
+        Effect {
+            spec,
+            info: None,
+            latency: 0,
+            values: Vec::new(),
+            slot: None,
+            status: EffectStatus::Starting,
+            loading: false,
+            crashes: Vec::new(),
+        }
+    }
+
+    /// Replaces the plugin nodes (start-up, from the graph).
     pub fn load(&mut self, specs: Vec<EffectSpec>) {
         self.stop_host();
-        self.effects = specs
-            .into_iter()
-            .map(|spec| Effect {
-                spec,
-                info: None,
-                values: Vec::new(),
-                slot: None,
-                status: EffectStatus::Starting,
-                loading: false,
-                crashes: Vec::new(),
-            })
-            .collect();
+        self.effects = specs.into_iter().map(Self::new_effect).collect();
+        self.lanes = vec![Vec::new(); MAX_LANES];
         self.changed = true;
         self.resync();
     }
 
-    /// The effect list in configuration form.
+    /// Makes the plugin nodes match `specs` (in graph order): loads new ones, unloads
+    /// removed ones and applies changed on/off states and controls. Instances that stay keep
+    /// their state. Call [`Fx::set_lanes`] afterwards.
+    pub fn set_effects(&mut self, specs: Vec<EffectSpec>) {
+        let mut old = std::mem::take(&mut self.effects);
+        let mut msgs = Vec::new();
+        let mut to_load = Vec::new();
+        for spec in specs {
+            let kept = old
+                .iter()
+                .position(|e| e.spec.id == spec.id && e.spec.plugin == spec.plugin)
+                .map(|i| old.remove(i));
+            let e = match kept {
+                Some(mut e) => {
+                    if e.spec.enabled != spec.enabled {
+                        if spec.enabled && matches!(e.status, EffectStatus::Failed { .. }) {
+                            // give it another chance
+                            e.crashes.clear();
+                            e.status = EffectStatus::Starting;
+                            to_load.push(self.effects.len());
+                        } else {
+                            msgs.push(ToHost::Enable {
+                                id: spec.id.clone(),
+                                on: spec.enabled,
+                            });
+                        }
+                    }
+                    for (k, v) in &spec.params {
+                        if e.spec.params.get(k) == Some(v) {
+                            continue;
+                        }
+                        if let Some(i) = e
+                            .info
+                            .as_ref()
+                            .and_then(|info| info.params.iter().position(|p| &p.key == k))
+                            && let Some(x) = e.values.get_mut(i)
+                        {
+                            *x = *v;
+                        }
+                        msgs.push(ToHost::Set {
+                            id: spec.id.clone(),
+                            key: k.clone(),
+                            value: *v,
+                        });
+                    }
+                    e.spec = spec;
+                    e
+                }
+                None => {
+                    if let Some(i) = old.iter().position(|e| e.spec.id == spec.id) {
+                        // the same node now holds another plugin
+                        msgs.push(ToHost::Remove {
+                            id: old.remove(i).spec.id,
+                        });
+                    }
+                    let mut e = Self::new_effect(spec);
+                    if !self.catalog.plugins.is_empty()
+                        && self.catalog.find(&e.spec.plugin).is_none()
+                    {
+                        e.status = EffectStatus::Missing;
+                    }
+                    to_load.push(self.effects.len());
+                    e
+                }
+            };
+            self.effects.push(e);
+        }
+        for gone in old {
+            msgs.push(ToHost::Remove { id: gone.spec.id });
+        }
+        for m in msgs {
+            self.send(m);
+        }
+        if self.host.is_some() && !to_load.is_empty() {
+            for i in to_load {
+                if let Some(m) = self.add_msg(i) {
+                    self.effects[i].loading = true;
+                    self.send(m);
+                }
+            }
+            self.send_lanes(false);
+        }
+        self.changed = true;
+        self.resync();
+    }
+
+    /// Sets the plugins each lane runs (`lanes[k]`, by node id). Lanes that did not change
+    /// are left alone.
+    pub fn set_lanes(&mut self, lanes: Vec<Vec<String>>) {
+        let mut lanes = lanes;
+        lanes.resize(MAX_LANES, Vec::new());
+        let old = std::mem::replace(&mut self.lanes, lanes);
+        // lanes that lose plugins first, so a plugin moving between lanes is never in two
+        let mut order: Vec<usize> = (0..MAX_LANES).collect();
+        order.sort_by_key(|&k| self.lanes[k].len() >= old[k].len());
+        for k in order {
+            if self.lanes[k] != old[k] {
+                let plugins = self.lanes[k].clone();
+                self.send(ToHost::Lane { lane: k, plugins });
+            }
+        }
+    }
+
+    fn send_lanes(&mut self, all: bool) {
+        for k in 0..MAX_LANES {
+            if all || !self.lanes[k].is_empty() {
+                let plugins = self.lanes[k].clone();
+                self.send(ToHost::Lane { lane: k, plugins });
+            }
+        }
+    }
+
+    /// The plugin nodes in their configuration form.
     pub fn specs(&self) -> Vec<EffectSpec> {
         self.effects.iter().map(|e| e.spec.clone()).collect()
     }
 
-    /// Whether the engine should have a [`BridgeProcessor`] in its mic chain.
-    pub fn wants_bridge(&self) -> bool {
-        self.effects.iter().any(|e| e.spec.enabled && !e.failed())
+    /// Whether plugin node `id` can run (installed and not turned off after failing).
+    pub fn usable(&self, id: &str) -> bool {
+        self.effects
+            .iter()
+            .any(|e| e.spec.id == id && !e.failed() && self.catalog.find(&e.spec.plugin).is_some())
     }
 
-    /// A processor for the engine's mic chain (one per engine).
-    pub fn processor(&self) -> Box<dyn Processor> {
-        Box::new(BridgeProcessor::new(
+    /// Latency of plugin node `id` as reported when it loaded (frames).
+    pub fn plugin_latency(&self, id: &str) -> u32 {
+        self.effects
+            .iter()
+            .find(|e| e.spec.id == id)
+            .map_or(0, |e| e.latency)
+    }
+
+    /// The engine processor for lane `k` (`k < MAX_LANES`).
+    pub fn lane_processor(&self, k: usize) -> Box<dyn Processor> {
+        Box::new(BridgeLane::new(
             self.region.clone(),
+            k,
             self.wake.clone(),
-            self.stats.clone(),
+            self.stats[k].clone(),
         ))
     }
 
-    pub fn stats(&self) -> &BridgeStats {
-        &self.stats
+    /// Readings of lane `k`.
+    pub fn stats(&self, k: usize) -> &BridgeStats {
+        &self.stats[k]
+    }
+
+    /// Late blocks over all lanes since start.
+    pub fn underruns(&self) -> u64 {
+        self.stats
+            .iter()
+            .map(|s| s.underruns.load(std::sync::atomic::Ordering::Relaxed))
+            .sum()
+    }
+
+    /// The largest bridge cushion of the lanes in use (frames).
+    pub fn cushion(&self) -> u32 {
+        (0..MAX_LANES)
+            .filter(|&k| !self.lanes[k].is_empty())
+            .map(|k| {
+                self.stats[k]
+                    .latency
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Whether the host's audio thread runs with real-time priority (None: not running).
@@ -259,70 +428,41 @@ impl Fx {
         }
     }
 
-    fn add_msg(&self, i: usize) -> ToHost {
+    /// The `add` message for effect `i`, unless it cannot be loaded.
+    fn add_msg(&self, i: usize) -> Option<ToHost> {
         let e = &self.effects[i];
-        let index = self.effects[..i].iter().filter(|x| !x.failed()).count();
-        ToHost::Add {
+        if e.failed() {
+            return None;
+        }
+        let path = self.catalog.find(&e.spec.plugin)?.path.clone();
+        Some(ToHost::Add {
             id: e.spec.id.clone(),
             plugin: e.spec.plugin.clone(),
-            path: self
-                .catalog
-                .find(&e.spec.plugin)
-                .map(|p| p.path.clone())
-                .unwrap_or_default(),
-            index,
+            path,
             enabled: e.spec.enabled,
             params: e.spec.params.clone(),
-        }
+        })
     }
 
-    /// Adds `plugin` (a reference or a unique, case-insensitive name) at the end of the chain.
-    pub fn add(&mut self, plugin: &str) -> Result<String, String> {
-        self.add_with_preset(plugin, None)
-    }
-
-    pub fn add_with_preset(
-        &mut self,
-        plugin: &str,
-        preset: Option<&str>,
-    ) -> Result<String, String> {
+    /// A new plugin node for `plugin` (a reference or a unique, case-insensitive name), with
+    /// a fresh id and the values of a bundled preset if one is named.
+    pub fn new_spec(&self, plugin: &str, preset: Option<&str>) -> Result<EffectSpec, String> {
         let info = self
             .resolve(plugin)
             .ok_or_else(|| format!("no installed plugin '{plugin}' (try `mico plugins`)"))?;
         if let Some(r) = &info.unsupported {
             return Err(format!("{} cannot be used: {r}", info.name));
         }
-        if self.effects.len() >= mico_bridge::shm::MAX_EFFECTS {
-            return Err("too many effects".into());
-        }
         let params = match preset {
             Some(id) => picks::bundled().preset_values(&info, id)?,
             None => BTreeMap::new(),
         };
-        let id = new_id();
-        self.effects.push(Effect {
-            spec: EffectSpec {
-                id: id.clone(),
-                plugin: info.reference.clone(),
-                enabled: true,
-                params,
-            },
-            info: Some(info),
-            values: Vec::new(),
-            slot: None,
-            status: EffectStatus::Starting,
-            loading: false,
-            crashes: Vec::new(),
-        });
-        let i = self.effects.len() - 1;
-        if self.host.is_some() {
-            let m = self.add_msg(i);
-            self.effects[i].loading = true;
-            self.send(m);
-        }
-        self.changed = true;
-        self.resync();
-        Ok(id)
+        Ok(EffectSpec {
+            id: new_id(),
+            plugin: info.reference.clone(),
+            enabled: true,
+            params,
+        })
     }
 
     /// Finds a plugin by exact reference, or by unique name / reference suffix.
@@ -363,29 +503,6 @@ impl Fx {
         (m.len() == 1).then(|| m[0].spec.id.clone())
     }
 
-    pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        let i = self.index_of(id)?;
-        self.effects.remove(i);
-        self.send(ToHost::Remove { id: id.to_string() });
-        self.changed = true;
-        self.resync();
-        Ok(())
-    }
-
-    pub fn move_to(&mut self, id: &str, to: usize) -> Result<(), String> {
-        let i = self.index_of(id)?;
-        let e = self.effects.remove(i);
-        let to = to.min(self.effects.len());
-        self.effects.insert(to, e);
-        let index = self.effects[..to].iter().filter(|x| !x.failed()).count();
-        self.send(ToHost::Move {
-            id: id.to_string(),
-            to: index,
-        });
-        self.changed = true;
-        Ok(())
-    }
-
     pub fn enable(&mut self, id: &str, on: bool) -> Result<(), String> {
         let i = self.index_of(id)?;
         let e = &mut self.effects[i];
@@ -394,10 +511,12 @@ impl Fx {
             // give it another chance
             e.crashes.clear();
             e.status = EffectStatus::Starting;
-            if self.host.is_some() {
-                let m = self.add_msg(i);
+            if self.host.is_some()
+                && let Some(m) = self.add_msg(i)
+            {
                 self.effects[i].loading = true;
                 self.send(m);
+                self.send_lanes(false);
             }
         } else {
             self.send(ToHost::Enable {
@@ -579,7 +698,6 @@ impl Fx {
             writer: ours,
             rx,
             started: Instant::now(),
-            last_input: self.region.input().write_pos(),
             last_beat: self.region.heartbeat(),
             stalled_since: None,
         });
@@ -589,15 +707,13 @@ impl Fx {
             max_block: mico_core::MAX_BLOCK as u32,
         });
         for i in 0..self.effects.len() {
-            let e = &self.effects[i];
-            if e.failed() || self.catalog.find(&e.spec.plugin).is_none() {
-                continue;
+            if let Some(m) = self.add_msg(i) {
+                self.effects[i].loading = true;
+                self.effects[i].status = EffectStatus::Starting;
+                self.send(m);
             }
-            let m = self.add_msg(i);
-            self.effects[i].loading = true;
-            self.effects[i].status = EffectStatus::Starting;
-            self.send(m);
         }
+        self.send_lanes(false);
         self.changed = true;
         Ok(())
     }
@@ -694,11 +810,10 @@ impl Fx {
             if died.is_none() && matches!(h.child.try_wait(), Ok(Some(_))) {
                 died = Some("crashed");
             }
-            // hang detection: audio waits in the input ring, the heartbeat does not move
+            // hang detection: audio waits in an input ring, the heartbeat does not move
             // (the input position alone is not enough: it stops once the ring is full)
-            let input = self.region.input().write_pos();
             let beat = self.region.heartbeat();
-            let waiting = self.region.input().available() > 0;
+            let waiting = self.region.input_waiting();
             if beat != h.last_beat || !waiting {
                 h.stalled_since = None;
             } else if h.stalled_since.is_none() {
@@ -708,7 +823,6 @@ impl Fx {
                 died = Some("stopped responding");
             }
             h.last_beat = beat;
-            h.last_input = input;
             for m in msgs {
                 self.on_message(m);
             }
@@ -744,17 +858,20 @@ impl Fx {
                     tracing::info!("effects host runs without real-time priority");
                 }
             }
-            FromHost::Loading { .. } | FromHost::Log { .. } | FromHost::Latency { .. } => {}
+            FromHost::Loading { .. } | FromHost::Log { .. } => {}
+            // the lane's latency moves the graph's delay compensation
+            FromHost::Latency { .. } => self.changed = true,
             FromHost::Added {
                 id,
                 slot,
                 mut info,
                 values,
-                ..
+                latency,
             } => {
                 hints::apply(&mut info);
                 if let Some(e) = self.effects.iter_mut().find(|e| e.spec.id == id) {
                     e.loading = false;
+                    e.latency = latency;
                     e.slot = Some(slot);
                     e.values = values;
                     e.info = Some(info);

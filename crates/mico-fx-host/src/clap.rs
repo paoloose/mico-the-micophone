@@ -626,19 +626,21 @@ impl Effect for ClapEffect {
         }
     }
 
-    fn process(&mut self, input: &[f32], output: &mut [f32], _meters: &mut [f32]) {
+    fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _meters: &mut [f32]) {
         let plugin = self.inst.plugin;
         if !self.processing {
             mark_audio_thread();
             // SAFETY: audio thread, plugin active.
             self.processing = unsafe { (*plugin).start_processing.is_none_or(|s| s(plugin)) };
             if !self.processing {
-                output.copy_from_slice(input);
+                let [ol, or] = output;
+                ol.copy_from_slice(input[0]);
+                or.copy_from_slice(input[1]);
                 return;
             }
         }
-        let n = input.len().min(MAX_BLOCK);
-        self.bufs.load(&input[..n]);
+        let n = input[0].len().min(input[1].len()).min(MAX_BLOCK);
+        self.bufs.load([&input[0][..n], &input[1][..n]]);
         let ins = clap_audio_buffer {
             data32: self.in_ptrs.as_mut_ptr(),
             data64: ptr::null_mut(),
@@ -668,7 +670,8 @@ impl Effect for ClapEffect {
         unsafe { ((*plugin).process.unwrap())(plugin, &proc) };
         self.events.events.clear();
         self.steady += n as i64;
-        self.bufs.store(&mut output[..n]);
+        let [ol, or] = output;
+        self.bufs.store([&mut ol[..n], &mut or[..n]]);
     }
 
     fn stop(&mut self) {

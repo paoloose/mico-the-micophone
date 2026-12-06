@@ -20,9 +20,15 @@ pub trait Effect: Send {
     /// `process` call.
     fn set_param(&mut self, index: usize, value: f32);
 
-    /// Processes mono audio. `meters` has one value per `info().meters` entry. Audio thread;
-    /// `input.len() == output.len() <= MAX_BLOCK`.
-    fn process(&mut self, input: &[f32], output: &mut [f32], meters: &mut [f32]);
+    /// Processes stereo audio (left, right). `meters` has one value per `info().meters`
+    /// entry. Audio thread; every slice has the same length, at most `MAX_BLOCK`.
+    fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], meters: &mut [f32]);
+
+    /// Processes mono audio (offline tools and tests; allocates, not for the audio thread).
+    fn process(&mut self, input: &[f32], output: &mut [f32], meters: &mut [f32]) {
+        let mut right = vec![0.0f32; output.len()];
+        self.process_stereo([input, input], [output, &mut right], meters);
+    }
 
     /// Called on the audio thread before the effect leaves it (CLAP `stop_processing`).
     fn stop(&mut self) {}
@@ -39,8 +45,9 @@ pub trait MainThreadHandle: Send {
     fn idle(&mut self);
 }
 
-/// Mono ↔ plugin channel adaptation: the mic is copied into every input channel and the first
-/// output channel is used.
+/// Stereo ↔ plugin channel adaptation. A mono plugin gets the average of left and right and
+/// its output goes to both sides; a plugin with two or more inputs gets left on even and
+/// right on odd channels, and its first two outputs are used.
 #[derive(Debug)]
 pub struct ChannelBuffers {
     pub inputs: Vec<Vec<f32>>,
@@ -55,15 +62,24 @@ impl ChannelBuffers {
         }
     }
 
-    pub fn load(&mut self, input: &[f32]) {
-        for c in &mut self.inputs {
-            c[..input.len()].copy_from_slice(input);
+    pub fn load(&mut self, [l, r]: [&[f32]; 2]) {
+        let n = l.len().min(r.len());
+        if let [only] = self.inputs.as_mut_slice() {
+            for ((o, a), b) in only[..n].iter_mut().zip(l).zip(r) {
+                *o = 0.5 * (a + b);
+            }
+            return;
+        }
+        for (i, c) in self.inputs.iter_mut().enumerate() {
+            c[..n].copy_from_slice(if i % 2 == 0 { &l[..n] } else { &r[..n] });
         }
     }
 
-    pub fn store(&self, output: &mut [f32]) {
-        let n = output.len();
-        output.copy_from_slice(&self.outputs[0][..n]);
+    pub fn store(&self, [l, r]: [&mut [f32]; 2]) {
+        let n = l.len().min(r.len());
+        let second = self.outputs.get(1).unwrap_or(&self.outputs[0]);
+        l[..n].copy_from_slice(&self.outputs[0][..n]);
+        r[..n].copy_from_slice(&second[..n]);
     }
 }
 

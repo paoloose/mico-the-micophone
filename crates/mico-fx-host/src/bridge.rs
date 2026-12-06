@@ -1,4 +1,4 @@
-//! Host side of the bridge: control loop on the main thread, effect chain on an audio thread.
+//! Host side of the bridge: control loop on the main thread, effect lanes on an audio thread.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use mico_bridge::shm::{FLAG_REALTIME, FLAG_RUNNING, MAX_EFFECTS};
+use mico_bridge::shm::{FLAG_REALTIME, FLAG_RUNNING, MAX_EFFECTS, MAX_LANES};
 use mico_bridge::{
     API_VERSION, CONTROL_FD, EventFd, FromHost, Region, SHM_FD, ToHost, WAKE_FD, decode, encode,
     split_reference,
 };
 use mico_ipc::PluginFormat;
 
-use crate::chain::{Chain, Edit, Slot};
+use crate::chain::{Edit, Lanes, Slot};
 use crate::effect::{Effect, MAX_BLOCK, MainThreadHandle};
 use crate::{clap, ladspa, lv2};
 
@@ -120,6 +120,8 @@ struct Entry {
     enabled: bool,
     latency: u32,
     main: Option<Box<dyn MainThreadHandle>>,
+    /// Fading out after `remove`; no lane may list it again.
+    removed: bool,
 }
 
 fn send(w: &mut UnixStream, m: &FromHost) -> bool {
@@ -190,10 +192,10 @@ pub fn run() -> Result<(), String> {
                 let rt = try_realtime();
                 let _ = rt_tx.send(rt);
                 region.set_flags(FLAG_RUNNING | if rt { FLAG_REALTIME } else { 0 });
-                let mut chain = Chain::new();
-                let mut buf = vec![0.0f32; MAX_BLOCK];
+                let mut lanes = Lanes::new();
+                let (mut bl, mut br) = (vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]);
                 // start from the newest input (anything older is stale) and line the output
-                // ring up with it
+                // rings up with it
                 region.host_start();
                 let mut retire = |s: Box<Slot>| {
                     let _ = retire_tx.push(s);
@@ -201,19 +203,22 @@ pub fn run() -> Result<(), String> {
                 while !stop.load(Ordering::Acquire) {
                     wake.wait(Duration::from_millis(50));
                     while let Ok(e) = edit_rx.pop() {
-                        chain.apply(e, &mut retire);
+                        lanes.apply(e, &mut retire);
                     }
-                    loop {
-                        let n = region.input().pop(&mut buf);
-                        if n == 0 {
-                            break;
+                    for k in 0..MAX_LANES {
+                        let lane = region.lane(k);
+                        loop {
+                            let n = lane.input().pop(&mut bl, &mut br);
+                            if n == 0 {
+                                break;
+                            }
+                            lanes.process(k, [&mut bl[..n], &mut br[..n]], &region, &mut retire);
+                            lane.output().push(&bl[..n], &br[..n]);
+                            region.beat();
                         }
-                        chain.process(&mut buf[..n], &region, &mut retire);
-                        region.output().push(&buf[..n]);
-                        region.beat();
                     }
                 }
-                chain.drain(&mut retire);
+                lanes.drain(&mut retire);
                 region.set_flags(0);
             })
             .map_err(|e| e.to_string())?
@@ -233,7 +238,9 @@ pub fn run() -> Result<(), String> {
     let mut entries: HashMap<String, Entry> = HashMap::new();
     let mut free_tel: Vec<usize> = (0..MAX_EFFECTS).rev().collect();
     let mut tel_owner: HashMap<usize, String> = HashMap::new();
-    let mut last_latency = 0u32;
+    // which plugins each lane runs, as the audio thread will see it
+    let mut lanes: Vec<Vec<String>> = vec![Vec::new(); MAX_LANES];
+    let mut last_latency = [0u32; MAX_LANES];
     loop {
         let msg = rx.recv_timeout(Duration::from_millis(20));
         match msg {
@@ -243,12 +250,16 @@ pub fn run() -> Result<(), String> {
                     id,
                     plugin,
                     path,
-                    index,
                     enabled,
                     params,
                 } => {
-                    if entries.contains_key(&id) {
-                        continue;
+                    match entries.get(&id) {
+                        Some(e) if !e.removed => continue,
+                        // re-added while the old instance fades out: they part ways here
+                        Some(_) => {
+                            entries.remove(&id);
+                        }
+                        None => {}
                     }
                     let Some(tel) = free_tel.pop() else {
                         send(
@@ -272,7 +283,7 @@ pub fn run() -> Result<(), String> {
                             let latency = effect.latency();
                             let main = effect.main_thread_handle();
                             let slot = Slot::new(tel, effect, enabled);
-                            if edit_tx.push(Edit::Insert { index, slot }).is_err() {
+                            if edit_tx.push(Edit::Insert { slot }).is_err() {
                                 free_tel.push(tel);
                                 send(
                                     &mut writer,
@@ -291,6 +302,7 @@ pub fn run() -> Result<(), String> {
                                     enabled,
                                     latency,
                                     main,
+                                    removed: false,
                                 },
                             );
                             tel_owner.insert(tel, id.clone());
@@ -311,16 +323,37 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                ToHost::Lane { lane, plugins } => {
+                    if lane >= MAX_LANES {
+                        continue;
+                    }
+                    let list: Vec<String> = plugins
+                        .into_iter()
+                        .filter(|id| entries.get(id).is_some_and(|e| !e.removed))
+                        .take(MAX_EFFECTS)
+                        .collect();
+                    for (k, other) in lanes.iter_mut().enumerate() {
+                        if k != lane {
+                            other.retain(|id| !list.contains(id));
+                        }
+                    }
+                    let mut tels = [0usize; MAX_EFFECTS];
+                    for (t, id) in tels.iter_mut().zip(&list) {
+                        *t = entries[id].tel;
+                    }
+                    let len = list.len();
+                    lanes[lane] = list;
+                    let _ = edit_tx.push(Edit::Lane { lane, tels, len });
+                }
                 ToHost::Remove { id } => {
                     if let Some(e) = entries.get_mut(&id) {
                         e.main = None;
                         e.enabled = false;
+                        e.removed = true;
                         let _ = edit_tx.push(Edit::Remove { tel: e.tel });
                     }
-                }
-                ToHost::Move { id, to } => {
-                    if let Some(e) = entries.get(&id) {
-                        let _ = edit_tx.push(Edit::Move { tel: e.tel, to });
+                    for l in &mut lanes {
+                        l.retain(|x| *x != id);
                     }
                 }
                 ToHost::Enable { id, on } => {
@@ -348,7 +381,9 @@ pub fn run() -> Result<(), String> {
         // effects that left the audio thread are destroyed here, on the main thread
         while let Ok(slot) = retire_rx.pop() {
             if let Some(id) = tel_owner.remove(&slot.tel) {
-                entries.remove(&id);
+                if entries.get(&id).is_some_and(|e| e.tel == slot.tel) {
+                    entries.remove(&id);
+                }
                 send(&mut writer, &FromHost::Removed { id });
             }
             free_tel.push(slot.tel);
@@ -359,15 +394,24 @@ pub fn run() -> Result<(), String> {
                 m.idle();
             }
         }
-        let lat: u32 = entries
-            .values()
-            .filter(|e| e.enabled)
-            .map(|e| e.latency)
-            .sum();
-        if lat != last_latency {
-            last_latency = lat;
-            region.set_chain_latency(lat);
-            send(&mut writer, &FromHost::Latency { samples: lat });
+        for (k, list) in lanes.iter().enumerate() {
+            let lat: u32 = list
+                .iter()
+                .filter_map(|id| entries.get(id))
+                .filter(|e| e.enabled)
+                .map(|e| e.latency)
+                .sum();
+            if lat != last_latency[k] {
+                last_latency[k] = lat;
+                region.lane(k).set_chain_latency(lat);
+                send(
+                    &mut writer,
+                    &FromHost::Latency {
+                        lane: k,
+                        samples: lat,
+                    },
+                );
+            }
         }
     }
     stop.store(true, Ordering::Release);

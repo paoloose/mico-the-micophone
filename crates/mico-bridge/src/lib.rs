@@ -1,4 +1,4 @@
-//! Bridge protocol v1 between `micod` and `mico-fx-host`, the process that runs effect
+//! Bridge protocol v2 between `micod` and `mico-fx-host`, the process that runs effect
 //! plugins (CLAP, LV2, LADSPA) away from the daemon, so a crashing or hanging plugin can never
 //! take Mico Mic down.
 //!
@@ -7,13 +7,18 @@
 //! | fd | what |
 //! |----|------|
 //! | 3  | control socket (stream): newline-delimited JSON, [`ToHost`] / [`FromHost`] |
-//! | 4  | shared memory ([`shm::Region`]): audio rings and telemetry |
-//! | 5  | eventfd: "new audio in the input ring" ([`eventfd::EventFd`]) |
+//! | 4  | shared memory ([`shm::Region`]): up to 16 stereo lanes and telemetry |
+//! | 5  | eventfd: "new audio in an input ring" ([`eventfd::EventFd`]) |
 //!
-//! Audio flow per block: the daemon's audio callback pushes the block into the input ring and
-//! notifies fd 5; the host's audio thread wakes, runs the effect chain over everything in the
-//! input ring and pushes the result into the output ring; the daemon takes that output one
-//! block later. The daemon never waits for the host.
+//! A **lane** is a stereo stream through an ordered list of plugin instances: one maximal
+//! serial run of plugin nodes of the routing graph. Instances are loaded once (`add`, keyed
+//! by the graph's node id) and placed into lanes (`lane`); an instance that moves to another
+//! lane keeps its state.
+//!
+//! Audio flow per block: for each lane in use, the daemon's audio callback pushes the block
+//! into the lane's input ring and notifies fd 5; the host's audio thread wakes, runs every
+//! lane over everything in its input ring and pushes the result into the lane's output ring;
+//! the daemon takes that output one block later. The daemon never waits for the host.
 //!
 //! The protocol is deliberately independent of plugin formats: a future "executable plugin"
 //! (for example a Python noise remover) only has to speak this protocol.
@@ -30,7 +35,7 @@ pub use eventfd::EventFd;
 pub use shm::Region;
 
 /// Version of the control protocol and shared-memory layout.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 pub const CONTROL_FD: i32 = 3;
 pub const SHM_FD: i32 = 4;
 pub const WAKE_FD: i32 = 5;
@@ -46,24 +51,26 @@ pub enum ToHost {
         sample_rate: u32,
         max_block: u32,
     },
-    /// Inserts an effect at `index` of the chain.
+    /// Loads a plugin instance for node `id` (it plays once a `lane` lists it).
     Add {
         id: String,
         plugin: String,
         /// File or bundle the plugin was found in by the last scan.
         #[serde(default)]
         path: String,
-        index: usize,
         enabled: bool,
         #[serde(default)]
         params: BTreeMap<String, f32>,
     },
+    /// Sets the ordered plugin list of lane `lane` (`0..MAX_LANES`). Instances listed here
+    /// leave the lane they were in; instances that drop out of every lane stay loaded (silent)
+    /// until `remove`. Unknown ids are skipped.
+    Lane {
+        lane: usize,
+        plugins: Vec<String>,
+    },
     Remove {
         id: String,
-    },
-    Move {
-        id: String,
-        to: usize,
     },
     Enable {
         id: String,
@@ -109,8 +116,9 @@ pub enum FromHost {
     Removed {
         id: String,
     },
-    /// Latency of the whole chain changed (samples).
+    /// Latency of a lane's plugins changed (frames).
     Latency {
+        lane: usize,
         samples: u32,
     },
     Log {
@@ -176,13 +184,20 @@ mod tests {
             id: "01J".into(),
             plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
             path: "/usr/lib/clap/mico-input-sensitivity.clap".into(),
-            index: 0,
             enabled: true,
             params: [("threshold".to_string(), -45.0)].into(),
         };
         let line = encode(&m);
         assert!(line.ends_with('\n'));
         assert_eq!(decode::<ToHost>(&line).unwrap(), m);
+        let lane = ToHost::Lane {
+            lane: 2,
+            plugins: vec!["gate".into(), "eq".into()],
+        };
+        assert_eq!(
+            encode(&lane),
+            "{\"type\":\"lane\",\"lane\":2,\"plugins\":[\"gate\",\"eq\"]}\n"
+        );
     }
 
     #[test]

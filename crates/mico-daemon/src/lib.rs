@@ -11,6 +11,7 @@
 
 pub mod controller;
 pub mod notify;
+pub mod routing;
 pub mod server;
 pub mod sys;
 

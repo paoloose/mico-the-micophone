@@ -686,6 +686,7 @@ fn run(cli: Cli) -> Res<()> {
                 _ => {}
             }
         }
+        Cmd::Route { action } => route(&mut c, action, json)?,
         Cmd::Debug {
             action: DebugCmd::Level { filter },
         } => {
@@ -699,6 +700,175 @@ fn run(cli: Cli) -> Res<()> {
         | Cmd::Debug {
             action: DebugCmd::Record { .. },
         } => unreachable!("handled above"),
+    }
+    Ok(())
+}
+
+/// Reads a routing file: TOML (as `routing.toml`) or JSON (a graph, or `mico route --json`).
+fn read_graph(file: &Path) -> Res<mico_graph::Graph> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| Failure::Usage(format!("cannot read {}: {e}", file.display())))?;
+    let bad = |e: String| Failure::Usage(format!("{} is not a routing graph: {e}", file.display()));
+    if text.trim_start().starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+        let v = v.get("graph").cloned().unwrap_or(v);
+        serde_json::from_value(v).map_err(|e| bad(e.to_string()))
+    } else {
+        toml::from_str(&text).map_err(|e| bad(e.to_string()))
+    }
+}
+
+fn print_problems(problems: &[mico_graph::Problem]) {
+    for p in problems {
+        let level = match p.severity {
+            mico_graph::Severity::Error => "error",
+            mico_graph::Severity::Warning => "warning",
+        };
+        println!("{level}: {p}");
+    }
+}
+
+fn print_graph(info: &mico_ipc::GraphInfo) {
+    let g = &info.graph;
+    println!(
+        "Routing revision {}   ({:.1} ms from the mic to Mico Mic)",
+        g.revision, info.latency_ms
+    );
+    println!("Nodes:");
+    let w = g.nodes.iter().map(|n| n.id.len()).max().unwrap_or(4).max(4);
+    for n in &g.nodes {
+        let what = match &n.kind {
+            mico_graph::NodeKind::Plugin {
+                plugin, enabled, ..
+            } => format!("Plugin {plugin} [{}]", if *enabled { "on" } else { "off" }),
+            k => k.label().to_string(),
+        };
+        let label = n
+            .label
+            .as_deref()
+            .map(|l| format!("  \"{l}\""))
+            .unwrap_or_default();
+        println!("  {:w$}  {what}{label}", n.id);
+    }
+    println!("Cables:");
+    let w = g.links.iter().map(|l| l.id.len()).max().unwrap_or(4).max(4);
+    for l in &g.links {
+        let gain = if l.gain_db == 0.0 {
+            String::new()
+        } else {
+            format!("  {}", fmt_db(l.gain_db))
+        };
+        let level = match l.level {
+            Some(mico_graph::LinkLevel::MicToMonitor) => "  (hear-myself level)",
+            None => "",
+        };
+        println!("  {:w$}  {} → {}{gain}{level}", l.id, l.from, l.to);
+    }
+    print_problems(&info.problems);
+}
+
+/// Finds an installed plugin by reference, or by unique name or reference suffix.
+fn resolve_plugin(l: &PluginList, q: &str) -> Res<String> {
+    if l.installed(q).is_some() {
+        return Ok(q.to_string());
+    }
+    let ql = q.to_lowercase();
+    let m: Vec<_> = l
+        .plugins
+        .iter()
+        .filter(|p| {
+            p.name.to_lowercase() == ql
+                || p.name.to_lowercase().replace(' ', "-") == ql
+                || p.reference.to_lowercase().ends_with(&ql)
+        })
+        .collect();
+    match m.as_slice() {
+        [p] => Ok(p.reference.clone()),
+        [] => Err(Failure::Usage(format!(
+            "no installed plugin '{q}' (see `mico plugins`)"
+        ))),
+        _ => Err(Failure::Usage(format!(
+            "'{q}' matches {} plugins; use its reference (see `mico plugins`)",
+            m.len()
+        ))),
+    }
+}
+
+fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
+    let applied = |r: Response| {
+        if let Response::Graph(info) = r {
+            if json {
+                print_json(&info)
+            } else {
+                println!("Applied: routing revision {}", info.graph.revision);
+                print_problems(&info.problems);
+            }
+        }
+    };
+    match action {
+        None => match c.request(Request::GetGraph)? {
+            Response::Graph(info) if json => print_json(&info),
+            Response::Graph(info) => print_graph(&info),
+            other => return Err(Failure::Daemon(format!("unexpected reply {other:?}"))),
+        },
+        Some(RouteCmd::Check { file }) => {
+            let graph = read_graph(&file)?;
+            let Response::GraphCheck { problems } = c.request(Request::CheckGraph { graph })?
+            else {
+                return Err(Failure::Daemon("unexpected reply".into()));
+            };
+            if json {
+                print_json(&problems);
+            } else if problems.is_empty() {
+                println!("No problems.");
+            } else {
+                print_problems(&problems);
+            }
+            if problems
+                .iter()
+                .any(|p| p.severity == mico_graph::Severity::Error)
+            {
+                return Err(Failure::Daemon("the graph has errors".into()));
+            }
+        }
+        Some(RouteCmd::Apply {
+            file,
+            accept_warnings,
+        }) => {
+            let graph = read_graph(&file)?;
+            let r = c.request(Request::ApplyGraph {
+                base_revision: graph.revision,
+                graph,
+                accept_warnings,
+            })?;
+            applied(r);
+        }
+        Some(RouteCmd::Insert { plugin, on }) => {
+            let Response::Plugins(list) = c.request(Request::ListPlugins)? else {
+                return Err(Failure::Daemon("unexpected reply".into()));
+            };
+            let reference = resolve_plugin(&list, &plugin)?;
+            let Response::Graph(info) = c.request(Request::GetGraph)? else {
+                return Err(Failure::Daemon("unexpected reply".into()));
+            };
+            let mut graph = info.graph;
+            let node = mico_graph::Node::new(
+                mico_fx::new_id(),
+                mico_graph::NodeKind::Plugin {
+                    plugin: reference,
+                    enabled: true,
+                    params: Default::default(),
+                },
+            );
+            mico_graph::insert_on_link(&mut graph, &on, node)
+                .map_err(|e| Failure::Usage(format!("{e} (see `mico route`)")))?;
+            let r = c.request(Request::ApplyGraph {
+                base_revision: graph.revision,
+                graph,
+                accept_warnings: false,
+            })?;
+            applied(r);
+        }
     }
     Ok(())
 }

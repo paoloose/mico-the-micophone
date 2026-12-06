@@ -1,0 +1,543 @@
+//! The routing graph at run time.
+//!
+//! The control thread compiles a validated [`mico_graph::Graph`] into a [`CompiledGraph`]
+//! ([`compile`]): nodes in processing order, one preallocated stereo buffer per output, the
+//! mono microphone duplicated onto both channels, per-cable gains and bound levels, and a
+//! delay line on every Mix input that may need one. Each maximal serial run of plugin nodes
+//! ([`lanes`]) becomes one *lane*: a [`crate::fx::Processor`] in one of the engine's
+//! [`MAX_LANES`] lane slots (the effects bridge in the daemon), or a plain wire when the
+//! lane has nothing to run.
+//!
+//! At run time every node's latency is tracked block by block (lanes report theirs), and each
+//! Mix input is delayed so all its inputs line up: a dry branch merged with a processed one
+//! never comb-filters, even when the effects host falls back to dry.
+//!
+//! The engine runs the sources (microphone after its level, the soundboard's two sends after
+//! the clip levels) into the graph and takes the `call` and `headphones` inputs out of it;
+//! master and monitor levels and both limiters stay outside, so they never restart when the
+//! graph changes. See [`super::EngineRt`] for the crossfade between graphs.
+
+use mico_graph::{BOARD, CALL, Endpoint, Graph, HEADPHONES, Link, LinkLevel, MIC, NodeKind};
+
+use crate::MAX_BLOCK;
+use crate::dsp::db_to_lin;
+use crate::fx::{AudioBlock, ProcessContext, Processor};
+
+/// Lane slots of the engine (one per serial run of plugins; the graph allows 16 plugins).
+pub const MAX_LANES: usize = 16;
+
+/// How one lane of a graph is run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanePlan {
+    /// The lane's plugin nodes, in order (as returned by [`lanes`]).
+    pub plugins: Vec<String>,
+    /// The engine lane slot that runs it; `None` passes the audio through untouched.
+    pub slot: Option<u8>,
+    /// Largest latency the lane may report, in frames (sizes the delay lines).
+    pub max_latency: u32,
+}
+
+/// The maximal serial runs of plugin nodes, in processing order. A run continues from one
+/// plugin into the next while the cable between them is the only one leaving the first and
+/// carries no gain or bound level.
+pub fn lanes(g: &Graph) -> Vec<Vec<String>> {
+    let Ok(order) = g.order() else {
+        return Vec::new();
+    };
+    let is_plugin = |id: &str| {
+        g.node(id)
+            .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { .. }))
+    };
+    // the plugin that continues the run of `id`, if any
+    let next_in_run = |id: &str| -> Option<String> {
+        let out: Vec<&Link> = g.links_from(id).collect();
+        match out.as_slice() {
+            [l] if is_plugin(&l.to.node) && l.gain_db == 0.0 && l.level.is_none() => {
+                Some(l.to.node.clone())
+            }
+            _ => None,
+        }
+    };
+    let mut continued = std::collections::HashSet::new();
+    for n in g.plugins() {
+        if let Some(next) = next_in_run(&n.id) {
+            continued.insert(next);
+        }
+    }
+    let mut out = Vec::new();
+    for i in order {
+        let id = &g.nodes[i].id;
+        if !is_plugin(id) || continued.contains(id) {
+            continue;
+        }
+        let mut run = vec![id.clone()];
+        while let Some(next) = next_in_run(run.last().expect("non-empty")) {
+            run.push(next);
+        }
+        out.push(run);
+    }
+    out
+}
+
+const MIC_BUF: usize = 0;
+const CALL_BUF: usize = 1;
+const HEADPHONES_BUF: usize = 2;
+const SILENT_BUF: usize = 3;
+const FIRST_NODE_BUF: usize = 4;
+// Bound the delay-line memory per compiled graph (the old and new coexist during a fade).
+const MAX_DELAY_BYTES: usize = 64 * 1024 * 1024;
+
+/// A delay line for one stereo cable.
+struct Delay {
+    buf: [Vec<f32>; 2],
+    mask: usize,
+    pos: usize,
+    /// Largest delay it can apply.
+    max: usize,
+}
+
+impl Delay {
+    fn new(max: usize) -> Self {
+        let len = (max + MAX_BLOCK).next_power_of_two();
+        Self {
+            buf: [vec![0.0; len], vec![0.0; len]],
+            mask: len - 1,
+            pos: 0,
+            max,
+        }
+    }
+
+    /// Writes `src[..n]` and reads it `delay` frames late into `dst[..n]`.
+    fn run(&mut self, src: [&[f32]; 2], dst: [&mut [f32]; 2], n: usize, delay: usize) {
+        let delay = delay.min(self.max);
+        let start = self.pos;
+        for (c, d) in dst.into_iter().enumerate() {
+            let line = &mut self.buf[c];
+            for i in 0..n {
+                line[(start + i) & self.mask] = src[c][i];
+            }
+            for (i, o) in d[..n].iter_mut().enumerate() {
+                *o = line[(start + self.mask + 1 + i - delay) & self.mask];
+            }
+        }
+        self.pos = (start + n) & self.mask;
+    }
+}
+
+/// A cable into a node.
+#[derive(Debug, Clone, Copy)]
+struct Input {
+    src: usize,
+    gain: f32,
+    /// Multiply by the "hear myself" level.
+    hear_myself: bool,
+    /// Index into `delays` (Mix inputs only).
+    delay: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// One lane of plugins (`slot` None: a wire).
+    Lane {
+        slot: Option<usize>,
+        input: Option<Input>,
+        out: usize,
+    },
+    /// Sums `inputs[from..to]`.
+    Mix { from: usize, to: usize, out: usize },
+}
+
+/// The engine's lane slots: one processor each, shared by the graphs running during a
+/// crossfade (a lane present in both is processed once per block).
+pub struct LaneTable {
+    slots: Vec<LaneSlot>,
+}
+
+struct LaneSlot {
+    proc: Option<Box<dyn Processor>>,
+    buf: [Vec<f32>; 2],
+    done: bool,
+    latency: u32,
+}
+
+impl LaneTable {
+    pub(super) fn new() -> Self {
+        Self {
+            slots: (0..MAX_LANES)
+                .map(|_| LaneSlot {
+                    proc: None,
+                    buf: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+                    done: false,
+                    latency: 0,
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn set(
+        &mut self,
+        slot: usize,
+        proc: Option<Box<dyn Processor>>,
+    ) -> Option<Box<dyn Processor>> {
+        match self.slots.get_mut(slot) {
+            Some(s) => std::mem::replace(&mut s.proc, proc),
+            None => proc,
+        }
+    }
+
+    pub(super) fn reset(&mut self, slot: usize) {
+        if let Some(p) = self.slots.get_mut(slot).and_then(|s| s.proc.as_mut()) {
+            p.reset();
+        }
+    }
+
+    pub(super) fn new_block(&mut self) {
+        for s in &mut self.slots {
+            s.done = false;
+        }
+    }
+}
+
+/// What the engine feeds a graph for one block.
+pub(super) struct Sources<'a> {
+    /// The microphone after its level and mute (mono).
+    pub mic: &'a [f32],
+    /// The soundboard's sends after the clip levels.
+    pub call: [&'a [f32]; 2],
+    pub headphones: [&'a [f32]; 2],
+    /// The "hear myself" level, per frame.
+    pub hear_myself: &'a [f32],
+}
+
+/// A graph ready for the audio thread. Built (and dropped) on the control thread.
+pub struct CompiledGraph {
+    revision: u64,
+    steps: Vec<Step>,
+    inputs: Vec<Input>,
+    call_in: Option<Input>,
+    headphones_in: Option<Input>,
+    bufs: Vec<[Vec<f32>; 2]>,
+    /// Latency of each buffer this block (frames).
+    lat: Vec<u32>,
+    delays: Vec<Delay>,
+    tmp: [Vec<f32>; 2],
+    /// Pre-master outputs.
+    pub(super) call_out: [Vec<f32>; 2],
+    pub(super) headphones_out: [Vec<f32>; 2],
+    /// Bit `k`: lane slot `k` is used.
+    lane_mask: u32,
+    latency: u32,
+    /// Private-source provenance; never share a lane across privacy domains.
+    pub(super) private_lanes: u32,
+    pub(super) private_call: bool,
+    pub(super) fresh_lanes: Option<LaneTable>,
+}
+
+impl std::fmt::Debug for CompiledGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledGraph")
+            .field("revision", &self.revision)
+            .field("steps", &self.steps)
+            .field("buffers", &self.bufs.len())
+            .field("delays", &self.delays.len())
+            .field("lane_mask", &format_args!("{:#06x}", self.lane_mask))
+            .finish()
+    }
+}
+
+fn gain_of(l: &Link) -> f32 {
+    if l.gain_db.is_finite() {
+        db_to_lin(l.gain_db)
+    } else {
+        0.0
+    }
+}
+
+/// Compiles `g` (which must validate without errors) with `plans` for its lanes (one per
+/// entry of [`lanes`]; a lane without a plan is a wire).
+pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
+    if let Some(p) = mico_graph::validate(g)
+        .into_iter()
+        .find(|p| p.severity == mico_graph::Severity::Error)
+    {
+        return Err(p.to_string());
+    }
+    let order = g.order().map_err(|p| p.to_string())?;
+    let runs = lanes(g);
+
+    // the buffer each node's output lands in
+    let mut out_buf: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    out_buf.insert(MIC, MIC_BUF);
+    let mut nbufs = FIRST_NODE_BUF;
+    // max latency per buffer, for sizing delay lines
+    let mut max_lat: Vec<u64> = vec![0; FIRST_NODE_BUF];
+
+    let mut steps = Vec::new();
+    let mut inputs = Vec::new();
+    let mut delays = Vec::new();
+    let mut delay_bytes = 0;
+    let mut lane_mask = 0u32;
+    let private_source = Endpoint::new(BOARD, "headphones");
+    let mut private_lanes = 0u32;
+
+    let source = |l: &Link, out_buf: &std::collections::HashMap<&str, usize>| -> usize {
+        if l.from.node == BOARD {
+            if l.from.port == "headphones" {
+                HEADPHONES_BUF
+            } else {
+                CALL_BUF
+            }
+        } else {
+            out_buf
+                .get(l.from.node.as_str())
+                .copied()
+                .unwrap_or(SILENT_BUF)
+        }
+    };
+    let input_of = |l: &Link, out_buf: &std::collections::HashMap<&str, usize>| Input {
+        src: source(l, out_buf),
+        gain: gain_of(l),
+        hear_myself: l.level == Some(LinkLevel::MicToMonitor),
+        delay: None,
+    };
+
+    for i in order {
+        let node = &g.nodes[i];
+        match &node.kind {
+            NodeKind::Plugin { .. } => {
+                // only the first plugin of a run is a step; the run's output is the last's
+                let Some(run) = runs.iter().find(|r| r[0] == node.id) else {
+                    continue;
+                };
+                let plan = plans.iter().find(|p| &p.plugins == run);
+                let slot = plan.and_then(|p| p.slot).map(usize::from);
+                if let Some(s) = slot {
+                    if s >= MAX_LANES {
+                        return Err(format!("lane slot {s} out of range"));
+                    }
+                    if lane_mask & (1 << s) != 0 {
+                        return Err(format!("lane slot {s} used twice"));
+                    }
+                    lane_mask |= 1 << s;
+                    if g.reaches(&private_source, &node.id) {
+                        private_lanes |= 1 << s;
+                    }
+                }
+                let input = g.links_to(&node.id).next().map(|l| input_of(l, &out_buf));
+                let out = nbufs;
+                nbufs += 1;
+                let lane_lat = if slot.is_some() {
+                    plan.map_or(0, |p| p.max_latency as u64)
+                } else {
+                    0
+                };
+                max_lat.push(input.map_or(0, |i| max_lat[i.src]) + lane_lat);
+                out_buf.insert(run.last().expect("non-empty run"), out);
+                steps.push(Step::Lane { slot, input, out });
+            }
+            NodeKind::Mix => {
+                let from = inputs.len();
+                let mut mix_max = 0;
+                for l in g.links_to(&node.id) {
+                    let inp = input_of(l, &out_buf);
+                    mix_max = mix_max.max(max_lat[inp.src]);
+                    inputs.push(inp);
+                }
+                for inp in &mut inputs[from..] {
+                    if mix_max > 0 {
+                        let bytes = (mix_max as usize + MAX_BLOCK)
+                            .next_power_of_two()
+                            .saturating_mul(2 * size_of::<f32>());
+                        if bytes > MAX_DELAY_BYTES - delay_bytes {
+                            return Err(format!(
+                                "'{}' exceeds the graph's delay memory budget; simplify its delayed inputs",
+                                node.title()
+                            ));
+                        }
+                        delay_bytes += bytes;
+                        inp.delay = Some(delays.len());
+                        delays.push(Delay::new(mix_max as usize));
+                    }
+                }
+                let out = nbufs;
+                nbufs += 1;
+                max_lat.push(mix_max);
+                out_buf.insert(&node.id, out);
+                steps.push(Step::Mix {
+                    from,
+                    to: inputs.len(),
+                    out,
+                });
+            }
+            NodeKind::Microphone
+            | NodeKind::Soundboard
+            | NodeKind::MicoMic
+            | NodeKind::Headphones => {}
+        }
+    }
+    let call_in = g.links_to(CALL).next().map(|l| input_of(l, &out_buf));
+    let headphones_in = g.links_to(HEADPHONES).next().map(|l| input_of(l, &out_buf));
+    let buf = || [vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]];
+    Ok(CompiledGraph {
+        revision: g.revision,
+        steps,
+        inputs,
+        call_in,
+        headphones_in,
+        bufs: (0..nbufs).map(|_| buf()).collect(),
+        lat: vec![0; nbufs],
+        delays,
+        tmp: buf(),
+        call_out: buf(),
+        headphones_out: buf(),
+        lane_mask,
+        latency: 0,
+        private_lanes,
+        private_call: g.reaches(&private_source, CALL),
+        fresh_lanes: None,
+    })
+}
+
+impl CompiledGraph {
+    /// Revision of the graph this was compiled from.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Lane slots this graph runs (bit `k` = slot `k`).
+    pub fn lane_mask(&self) -> u32 {
+        self.lane_mask
+    }
+
+    /// Delay from the sources to Mico Mic, as of the last block (frames).
+    pub fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// Writes `input` (gain, bound level, delay) into `self.tmp[..][..n]`; returns its
+    /// latency.
+    fn feed(&mut self, input: Option<Input>, delay: usize, src: &Sources<'_>, n: usize) -> u32 {
+        let Some(inp) = input else {
+            self.tmp[0][..n].fill(0.0);
+            self.tmp[1][..n].fill(0.0);
+            return 0;
+        };
+        let [tl, tr] = &mut self.tmp;
+        let [sl, sr] = &self.bufs[inp.src];
+        match inp.delay.and_then(|d| self.delays.get_mut(d)) {
+            Some(line) => line.run([&sl[..n], &sr[..n]], [&mut tl[..n], &mut tr[..n]], n, delay),
+            None => {
+                tl[..n].copy_from_slice(&sl[..n]);
+                tr[..n].copy_from_slice(&sr[..n]);
+            }
+        }
+        if inp.hear_myself {
+            for ((l, r), g) in tl[..n].iter_mut().zip(&mut tr[..n]).zip(src.hear_myself) {
+                *l *= g * inp.gain;
+                *r *= g * inp.gain;
+            }
+        } else if inp.gain != 1.0 {
+            for (l, r) in tl[..n].iter_mut().zip(&mut tr[..n]) {
+                *l *= inp.gain;
+                *r *= inp.gain;
+            }
+        }
+        self.lat[inp.src] + delay as u32
+    }
+
+    /// Runs one block. Real-time safe.
+    pub(super) fn run(
+        &mut self,
+        src: &Sources<'_>,
+        lanes: &mut LaneTable,
+        n: usize,
+        ctx: &ProcessContext<'_>,
+        skip_processors: u32,
+    ) {
+        // sources
+        {
+            let [ml, mr] = &mut self.bufs[MIC_BUF];
+            ml[..n].copy_from_slice(&src.mic[..n]);
+            mr[..n].copy_from_slice(&src.mic[..n]);
+            for (b, s) in [(CALL_BUF, src.call), (HEADPHONES_BUF, src.headphones)] {
+                let [l, r] = &mut self.bufs[b];
+                l[..n].copy_from_slice(&s[0][..n]);
+                r[..n].copy_from_slice(&s[1][..n]);
+            }
+            let [sl, sr] = &mut self.bufs[SILENT_BUF];
+            sl[..n].fill(0.0);
+            sr[..n].fill(0.0);
+        }
+
+        for k in 0..self.steps.len() {
+            match self.steps[k] {
+                Step::Lane { slot, input, out } => {
+                    let in_lat = self.feed(input, 0, src, n);
+                    let lane = slot.filter(|s| skip_processors & (1 << s) == 0);
+                    let lane_lat = match lane.and_then(|s| lanes.slots.get_mut(s)) {
+                        Some(lane) if lane.proc.is_some() => {
+                            if !lane.done {
+                                let [bl, br] = &mut lane.buf;
+                                bl[..n].copy_from_slice(&self.tmp[0][..n]);
+                                br[..n].copy_from_slice(&self.tmp[1][..n]);
+                                let mut chans: [&mut [f32]; 2] = [&mut bl[..n], &mut br[..n]];
+                                let mut block = AudioBlock::new(&mut chans, n);
+                                let p = lane.proc.as_mut().expect("checked");
+                                p.process(&mut block, ctx);
+                                lane.latency = p.latency();
+                                lane.done = true;
+                            }
+                            let [ol, or] = &mut self.bufs[out];
+                            ol[..n].copy_from_slice(&lane.buf[0][..n]);
+                            or[..n].copy_from_slice(&lane.buf[1][..n]);
+                            lane.latency
+                        }
+                        _ => {
+                            let [ol, or] = &mut self.bufs[out];
+                            ol[..n].copy_from_slice(&self.tmp[0][..n]);
+                            or[..n].copy_from_slice(&self.tmp[1][..n]);
+                            0
+                        }
+                    };
+                    self.lat[out] = in_lat + lane_lat;
+                }
+                Step::Mix { from, to, out } => {
+                    let target = self.inputs[from..to]
+                        .iter()
+                        .map(|i| self.lat[i.src])
+                        .max()
+                        .unwrap_or(0);
+                    {
+                        let [ol, or] = &mut self.bufs[out];
+                        ol[..n].fill(0.0);
+                        or[..n].fill(0.0);
+                    }
+                    for j in from..to {
+                        let inp = self.inputs[j];
+                        let delay = (target - self.lat[inp.src]) as usize;
+                        self.feed(Some(inp), delay, src, n);
+                        let [ol, or] = &mut self.bufs[out];
+                        for ((o, p), (a, b)) in ol[..n]
+                            .iter_mut()
+                            .zip(&mut or[..n])
+                            .zip(self.tmp[0][..n].iter().zip(&self.tmp[1][..n]))
+                        {
+                            *o += a;
+                            *p += b;
+                        }
+                    }
+                    self.lat[out] = target;
+                }
+            }
+        }
+
+        self.latency = self.feed(self.call_in, 0, src, n);
+        let [cl, cr] = &mut self.call_out;
+        cl[..n].copy_from_slice(&self.tmp[0][..n]);
+        cr[..n].copy_from_slice(&self.tmp[1][..n]);
+        self.feed(self.headphones_in, 0, src, n);
+        let [hl, hr] = &mut self.headphones_out;
+        hl[..n].copy_from_slice(&self.tmp[0][..n]);
+        hr[..n].copy_from_slice(&self.tmp[1][..n]);
+    }
+}

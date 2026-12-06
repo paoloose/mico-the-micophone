@@ -1,6 +1,7 @@
 //! Plugins used by Mico's tests:
 //!
-//! - CLAP `mico.test.gain` (param 0 = gain in dB), `mico.test.delay` (reports 64 samples of
+//! - CLAP `mico.test.gain` (param 0 = gain in dB), `mico.test.stereo-gain` (the same on a
+//!   stereo port, each side on its own), `mico.test.delay` (reports 64 samples of
 //!   latency and delays by that much), `mico.test.crash` (aborts on its 10th block),
 //!   `mico.test.hang` (stops returning from `process` on its 10th block), `mico.test.big`
 //!   (2000 controls, so its scan output is far larger than a pipe buffer, like big real
@@ -44,6 +45,36 @@ impl Plugin for Gain {
     fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
         for (o, i) in o[0].iter_mut().zip(i[0]) {
             *o = i * self.g;
+        }
+    }
+}
+
+pub struct StereoGain {
+    g: f32,
+}
+
+impl Plugin for StereoGain {
+    const INFO: Info = Info {
+        id: c"mico.test.stereo-gain",
+        name: c"Test stereo gain",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = Gain::PARAMS;
+    const CHANNELS: u32 = 2;
+    fn new(_sr: f32, _max: u32) -> Self {
+        StereoGain { g: 1.0 }
+    }
+    fn set_param(&mut self, _id: u32, v: f64) {
+        self.g = 10f32.powf(v as f32 / 20.0);
+    }
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        for (o, i) in o.iter_mut().zip(i) {
+            for (o, i) in o.iter_mut().zip(*i) {
+                *o = i * self.g;
+            }
         }
     }
 }
@@ -179,7 +210,7 @@ impl Plugin for Big {
     }
 }
 
-export_clap!(Gain, Delay, Crash, Hang, Big);
+export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big);
 
 // ------------------------------------------------------------------------- LADSPA
 

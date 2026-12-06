@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use super::graph::{CompiledGraph, LaneTable};
 use crate::clip::ClipData;
-use crate::fx::{ChainId, ParamId, Processor};
+use crate::fx::Processor;
 use crate::stream::StreamSource;
 
 /// Identifies one playback instance (assigned by the daemon, never reused while it runs).
@@ -114,7 +115,8 @@ pub enum GainTarget {
     ClipsToMic = 1,
     /// Level of the clips in your monitor.
     ClipsToMonitor = 2,
-    /// Hearing your own (dry) voice in the monitor. Off by default.
+    /// "Hear myself": the level of the graph cable bound to it (`level = "mic_to_monitor"`).
+    /// Off by default.
     MicToMonitor = 3,
     /// Final level of the virtual mic.
     Master = 4,
@@ -167,25 +169,16 @@ pub enum Command {
     /// Whether the real microphone is currently delivering audio. When it goes away the mic
     /// signal fades out instead of cutting off.
     SetMicPresent(bool),
-    InsertSwap {
-        chain: ChainId,
+    /// Switches to another routing graph: the engine crossfades from the current one
+    /// ([`super::graph`]) and hands the old one back as garbage.
+    SetGraph(Box<CompiledGraph>),
+    /// Puts `processor` (prepared for 2 channels) into lane slot `slot`, replacing (and
+    /// returning as garbage) whatever was there. Not crossfaded: change a slot that no graph
+    /// uses.
+    SetLane {
         slot: u8,
         processor: Option<Box<dyn Processor>>,
     },
-    SetParam {
-        chain: ChainId,
-        slot: u8,
-        param: ParamId,
-        value: f32,
-    },
-    SetBypass {
-        chain: ChainId,
-        slot: u8,
-        bypass: bool,
-    },
-    /// What "hear myself" (MicToMonitor) plays: the mic after the MicPre effects (`true`) or
-    /// before them (`false`, the default: no effect latency in your ears).
-    SetMonitorTapWet(bool),
 }
 
 impl std::fmt::Debug for Command {
@@ -230,42 +223,15 @@ impl std::fmt::Debug for Command {
                 .field("muted", muted)
                 .finish(),
             Command::SetMicPresent(p) => f.debug_tuple("SetMicPresent").field(p).finish(),
-            Command::InsertSwap {
-                chain,
-                slot,
-                processor,
-            } => f
-                .debug_struct("InsertSwap")
-                .field("chain", chain)
+            Command::SetGraph(g) => f.debug_tuple("SetGraph").field(&g.revision()).finish(),
+            Command::SetLane { slot, processor } => f
+                .debug_struct("SetLane")
                 .field("slot", slot)
                 .field(
                     "processor",
                     &processor.as_ref().map(|p| p.descriptor().type_id),
                 )
                 .finish(),
-            Command::SetParam {
-                chain,
-                slot,
-                param,
-                value,
-            } => f
-                .debug_struct("SetParam")
-                .field("chain", chain)
-                .field("slot", slot)
-                .field("param", param)
-                .field("value", value)
-                .finish(),
-            Command::SetBypass {
-                chain,
-                slot,
-                bypass,
-            } => f
-                .debug_struct("SetBypass")
-                .field("chain", chain)
-                .field("slot", slot)
-                .field("bypass", bypass)
-                .finish(),
-            Command::SetMonitorTapWet(w) => f.debug_tuple("SetMonitorTapWet").field(w).finish(),
         }
     }
 }
@@ -298,6 +264,8 @@ pub enum Garbage {
     Clip(Arc<ClipData>),
     Stream(Box<StreamSource>),
     Processor(Box<dyn Processor>),
+    Graph(Box<CompiledGraph>),
+    Lanes(LaneTable),
 }
 
 impl From<Source> for Garbage {
@@ -318,6 +286,8 @@ impl std::fmt::Debug for Garbage {
                 .debug_tuple("Processor")
                 .field(&p.descriptor().type_id)
                 .finish(),
+            Garbage::Graph(g) => f.debug_tuple("Graph").field(&g.revision()).finish(),
+            Garbage::Lanes(_) => f.write_str("Lanes"),
         }
     }
 }
