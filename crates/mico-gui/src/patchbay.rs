@@ -136,7 +136,7 @@ impl Patchbay {
         let g = self.graph()?;
         let link = g.link(id)?;
         Some(format!(
-            "{} → {}",
+            "{} to {}",
             g.node(&link.from.node)?.title(),
             g.node(&link.to.node)?.title()
         ))
@@ -323,7 +323,7 @@ impl MicoApp {
                         ui.selectable_value(
                             &mut self.patchbay.cable,
                             Some(l.id.clone()),
-                            format!("{} → {}", port_title(g, &l.from), port_title(g, &l.to)),
+                            format!("{} to {}", port_title(g, &l.from), port_title(g, &l.to)),
                         );
                     }
                 });

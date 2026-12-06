@@ -28,6 +28,8 @@ pub struct ClipEditor {
     pub color: String,
     pub emoji: String,
     pub emoji_search: String,
+    pub emoji_picker_open: bool,
+    pub emoji_cursor: usize,
 }
 
 impl ClipEditor {
@@ -41,6 +43,8 @@ impl ClipEditor {
             hotkey: c.hotkey.clone().unwrap_or_default(),
             emoji: c.emoji.clone().unwrap_or_default(),
             emoji_search: String::new(),
+            emoji_picker_open: false,
+            emoji_cursor: 0,
             color: c.color.clone().unwrap_or_default(),
         }
     }
@@ -828,7 +832,7 @@ impl MicoApp {
         let mut open = true;
         let mut save = false;
         let title = format!("Edit {} — Mico", ed.name);
-        let closed = crate::shell::native_window(ctx, "pad-editor", &title, [460.0, 455.0], |ui| {
+        let closed = crate::shell::native_window(ctx, "pad-editor", &title, [460.0, 570.0], |ui| {
             ui.label(RichText::new("Edit clip").size(17.0).strong());
             ui.add_space(4.0);
             egui::Grid::new("clip-edit")
@@ -873,7 +877,7 @@ impl MicoApp {
                     });
                     ui.end_row();
                 });
-            crate::emoji::editor(ui, &ed.name, &mut ed.emoji, &mut ed.emoji_search);
+            crate::emoji::editor(ui, ed);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {

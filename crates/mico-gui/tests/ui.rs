@@ -343,6 +343,20 @@ fn editing_a_clip_sends_an_update() {
     h.run_steps(2);
     h.get_by_label("Edit…").click();
     h.run_steps(2);
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.get_by_label("Choose emoji…").click();
+    h.run_steps(2);
+    let search = h.get(
+        By::new()
+            .role(egui::Role::TextInput)
+            .predicate(|node| node.placeholder() == Some("Search emoji by name")),
+    );
+    search.click();
+    search.type_text("woman singer: medium skin tone");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
     h.get_by_label("Save").click();
     h.run_steps(2);
     let update = mock
@@ -354,6 +368,7 @@ fn editing_a_clip_sends_an_update() {
         Request::UpdateClip { clip, patch } => {
             assert_eq!(clip, "B2");
             assert_eq!(patch.name.as_deref(), Some("bruh"));
+            assert_eq!(patch.emoji, Some(Some("👩🏽‍🎤".into())));
             assert_eq!(patch.hotkey, Some(Some("Ctrl+Alt+1".into())));
         }
         _ => unreachable!(),

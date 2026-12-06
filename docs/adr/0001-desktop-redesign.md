@@ -89,8 +89,9 @@ Model and rules: see the `mico-graph` crate docs. Key semantics:
   - one bridge **lane** per maximal serial run of plugin nodes.
   It ships the result to the engine in one command and gets the old one back as garbage.
 - **Switching.** At a block boundary the engine runs the old and new graph side by side for
-  a short crossfade (about 10 ms), then drops the old. Plugin instances that exist in both
-  keep their state (the host keeps instances by node id across lane changes).
+  a short crossfade (about 10 ms) when both routes can be mixed safely. Retained instances
+  keep their state when lanes can be reused safely. Mico replaces the host and discards
+  stale buffers if a formerly private plugin lane would feed the call.
 - **Bridge v2.** The shared memory carries up to 16 stereo lanes, each with its own input and
   output ring. The control protocol adds lanes (an ordered plugin list per lane). The host
   runs every lane on its audio thread with the existing `Chain`. `API_VERSION` and
@@ -110,7 +111,7 @@ and "hear myself" after the effects as in v0.1. It then saves `routing.toml` and
 
 ## Desktop (window)
 
-- **Shell.** The window opens fullscreen, capped to the display. A toolbar holds
+- **Shell.** The decorated window opens at 1200 × 800, capped to the display. A toolbar holds
   **Workspace**, **Routing**, **Add section** and **Arrange**; a footer holds a quiet,
   clickable status (*Ready* / *On air*, with the tooltip "Select Mico Mic in your call
   app"). System decorations; the logo and title are vertically centred.

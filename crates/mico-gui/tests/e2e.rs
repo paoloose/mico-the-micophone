@@ -72,10 +72,10 @@ fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
 }
 
 fn add_button(name: &str) -> By<'static> {
-    let prefix = format!("{name} ");
+    let label = format!("{name} Add");
     By::new()
         .role(egui::accesskit::Role::Button)
-        .predicate(move |n| n.label().is_some_and(|l| l.starts_with(&prefix)))
+        .predicate(move |n| n.label().as_deref() == Some(label.as_str()))
 }
 
 /// Lets the window catch up with what the daemon sent, as a person looks at the screen before
@@ -333,7 +333,7 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
     });
     h.get_by_label("Cable").click();
     h.run_steps(3);
-    h.get_by_label("Call mix · Output → Mico Mic · Input")
+    h.get_by_label("Call mix · Output to Mico Mic · Input")
         .click();
     h.run_steps(3);
     h.get_by_label("Disconnect / remove").click();

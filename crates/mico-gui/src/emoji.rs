@@ -64,68 +64,127 @@ pub(crate) fn glyph(ui: &Ui, rect: Rect, value: &str) -> bool {
     true
 }
 
-pub(crate) fn editor(ui: &mut Ui, name: &str, value: &mut String, query: &mut String) {
-    ui.horizontal(|ui| {
+pub(crate) fn editor(ui: &mut Ui, ed: &mut crate::app::ClipEditor) {
+    ui.horizontal_wrapped(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
-        if !glyph(ui, rect, value) && !value.is_empty() {
-            ui.label(value.as_str());
+        if !glyph(ui, rect, &ed.emoji) && !ed.emoji.is_empty() {
+            ui.label(&ed.emoji);
         }
-        ui.label(egui::RichText::new(name).strong());
+        ui.label(egui::RichText::new(&ed.name).strong());
         ui.add(
-            egui::TextEdit::singleline(value)
-                .desired_width(110.0)
+            egui::TextEdit::singleline(&mut ed.emoji)
+                .desired_width(95.0)
                 .char_limit(40)
                 .hint_text("Paste emoji"),
         );
-        if ui.button("Clear emoji").clicked() {
-            value.clear();
+        if ui.button("Clear").on_hover_text("Clear emoji").clicked() {
+            ed.emoji.clear();
         }
     });
-    ui.menu_button("Choose emoji…", |ui| {
-        ui.add(egui::TextEdit::singleline(query).hint_text("Search emoji by name"));
-        let query = query.trim().to_lowercase();
-        let matches: Vec<_> = ENTRIES
-            .iter()
-            .enumerate()
-            .filter(|(_, (sequence, name))| {
-                let name = name.to_lowercase();
-                query
-                    .split_whitespace()
-                    .all(|word| name.contains(word) || sequence.contains(word))
-            })
-            .collect();
-        if matches.is_empty() {
-            ui.label("No matching emoji");
+
+    let search_id = ui.scope_id().with("emoji-search");
+    if ui
+        .button(if ed.emoji_picker_open {
+            "Hide emoji picker"
+        } else {
+            "Choose emoji…"
+        })
+        .clicked()
+    {
+        ed.emoji_picker_open = !ed.emoji_picker_open;
+        if ed.emoji_picker_open {
+            ui.memory_mut(|mem| mem.request_focus(search_id));
         }
-        egui::ScrollArea::vertical().max_height(220.0).show_rows(
-            ui,
-            32.0,
-            matches.len().div_ceil(7),
-            |ui, rows| {
-                for row in rows {
-                    ui.horizontal(|ui| {
-                        for &(index, &(sequence, name)) in matches.iter().skip(row * 7).take(7) {
-                            let r = ui.add(
-                                egui::Button::new("")
-                                    .min_size(Vec2::splat(30.0))
-                                    .selected(value == sequence),
-                            );
-                            r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::Button, true, name)
-                            });
-                            paint(
-                                ui,
-                                Rect::from_center_size(r.rect.center(), Vec2::splat(24.0)),
-                                index,
-                            );
-                            if r.on_hover_text(name).clicked() {
-                                *value = sequence.into();
-                                ui.close();
-                            }
-                        }
-                    });
+    }
+    if !ed.emoji_picker_open {
+        return;
+    }
+
+    let (delta, enter) = if ui.memory(|mem| mem.has_focus(search_id)) {
+        ui.input_mut(|input| {
+            let none = egui::Modifiers::NONE;
+            let delta = [
+                (egui::Key::ArrowLeft, -1),
+                (egui::Key::ArrowRight, 1),
+                (egui::Key::ArrowUp, -7),
+                (egui::Key::ArrowDown, 7),
+            ]
+            .into_iter()
+            .find_map(|(key, step)| input.consume_key(none, key).then_some(step));
+            (delta, input.consume_key(none, egui::Key::Enter))
+        })
+    } else {
+        (None, false)
+    };
+    let search = ui.add(
+        egui::TextEdit::singleline(&mut ed.emoji_search)
+            .id(search_id)
+            .hint_text("Search emoji by name"),
+    );
+    let query = ed.emoji_search.trim().to_lowercase();
+    let mut matches: Vec<_> = ENTRIES
+        .iter()
+        .enumerate()
+        .filter(|(_, (sequence, name))| {
+            let name = name.to_lowercase();
+            query
+                .split_whitespace()
+                .all(|word| name.contains(word) || sequence.contains(word))
+        })
+        .collect();
+    if let Some(exact) = matches
+        .iter()
+        .position(|(_, (sequence, name))| name.eq_ignore_ascii_case(&query) || *sequence == query)
+    {
+        matches[..=exact].rotate_right(1);
+    }
+    if matches.is_empty() {
+        ui.label("No matching emoji");
+        return;
+    }
+    if search.changed() {
+        ed.emoji_cursor = 0;
+    }
+    ed.emoji_cursor = ed
+        .emoji_cursor
+        .saturating_add_signed(delta.unwrap_or(0))
+        .min(matches.len() - 1);
+    let cursor = ed.emoji_cursor;
+    let (_, &(sequence, name)) = matches[cursor];
+    if enter {
+        ed.emoji = sequence.into();
+        ed.emoji_picker_open = false;
+        return;
+    }
+    ui.label(name);
+    let mut scroller = egui::ScrollArea::vertical().max_height(120.0);
+    if search.changed() || delta.is_some() {
+        scroller =
+            scroller.vertical_scroll_offset(cursor.div_euclid(7).saturating_sub(1) as f32 * 35.0);
+    }
+    scroller.show_rows(ui, 30.0, matches.len().div_ceil(7), |ui, rows| {
+        for row in rows {
+            ui.horizontal(|ui| {
+                for (col, &(index, &(sequence, name))) in
+                    matches.iter().skip(row * 7).take(7).enumerate()
+                {
+                    let r = ui.add(
+                        egui::Button::new("")
+                            .min_size(Vec2::splat(30.0))
+                            .selected(ed.emoji == sequence || row * 7 + col == cursor),
+                    );
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    paint(
+                        ui,
+                        Rect::from_center_size(r.rect.center(), Vec2::splat(24.0)),
+                        index,
+                    );
+                    if r.on_hover_text(name).clicked() {
+                        ed.emoji = sequence.into();
+                        ed.emoji_picker_open = false;
+                    }
                 }
-            },
-        );
+            });
+        }
     });
 }
