@@ -25,7 +25,8 @@ fn main() {
         .collect();
     ctl.send(Command::Play {
         key: VoiceKey(1),
-        clip: Arc::new(ClipData::mono(ClipId(1), tone)),
+        playback: 0,
+        source: Arc::new(ClipData::mono(ClipId(1), tone)).into(),
         gain: 1.0,
         retrigger: Retrigger::Restart,
         route: Route::MIC_ONLY,

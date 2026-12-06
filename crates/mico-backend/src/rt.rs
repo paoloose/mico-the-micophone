@@ -380,7 +380,8 @@ mod tests {
         let mut mon = tctl.new_monitor_feed();
         ectl.send(Command::Play {
             key: VoiceKey(1),
-            clip: std::sync::Arc::new(ClipData::mono(ClipId(1), vec![0.25; 48_000])),
+            playback: 0,
+            source: std::sync::Arc::new(ClipData::mono(ClipId(1), vec![0.25; 48_000])).into(),
             gain: 1.0,
             retrigger: Retrigger::Restart,
             route: Route::BOTH,

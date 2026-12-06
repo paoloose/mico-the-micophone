@@ -234,10 +234,12 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
             route,
         } => h.send(Command::Play {
             key: VoiceKey(*key),
-            clip: clips
+            playback: 0,
+            source: clips
                 .get(clip.as_str())
                 .unwrap_or_else(|| panic!("unknown clip {clip}"))
-                .clone(),
+                .clone()
+                .into(),
             gain: db_to_lin(*gain_db),
             retrigger: match retrigger.as_deref() {
                 None | Some("restart") => Retrigger::Restart,

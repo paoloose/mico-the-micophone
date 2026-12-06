@@ -1,7 +1,10 @@
 //! Real-time mixing engine for Mico the Micophone.
 //!
-//! This crate contains no I/O and no `unsafe`: it turns a mono microphone signal plus a set of
-//! preloaded clips into two stereo outputs (the virtual microphone and the local monitor).
+//! This crate contains no I/O and no `unsafe`: it turns a mono microphone signal plus clips
+//! (preloaded, or streamed from disk by another thread through bounded rings, see [`stream`])
+//! into two stereo outputs (the virtual microphone and the local monitor). Every playing clip
+//! is a playback instance with its own transport ([`engine::PlaybackOp`]) and playhead
+//! ([`engine::EngineController::playheads`]).
 //! Audio backends (PipeWire, PulseAudio) drive [`engine::EngineRt::process`] from their
 //! real-time callback; everything else talks to the engine through
 //! [`engine::EngineController`], which only exchanges messages over lock-free ring buffers.
@@ -16,6 +19,7 @@ pub mod clip;
 pub mod dsp;
 pub mod engine;
 pub mod fx;
+pub mod stream;
 
 /// Internal sample rate of the engine. Backends negotiate this rate and let the sound server
 /// resample when the graph runs at a different rate.

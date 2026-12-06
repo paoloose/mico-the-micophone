@@ -417,7 +417,8 @@ impl Soundboard {
         };
         let cmd = Command::Play {
             key: l.key,
-            clip: data,
+            playback: 0,
+            source: data.into(),
             gain: db_to_lin(entry.gain_db + gain_db.unwrap_or(0.0)),
             retrigger: retrigger(&entry.retrigger),
             route: route_override

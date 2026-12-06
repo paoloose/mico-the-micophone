@@ -7,7 +7,7 @@ use std::sync::Arc;
 use common::*;
 use mico_core::dsp::{LimiterConfig, db_to_lin};
 use mico_core::engine::{
-    Command, EngineConfig, Event, GainTarget, Retrigger, Route, VoiceKey, new_engine,
+    Command, EngineConfig, Event, GainTarget, Retrigger, Route, Source, VoiceKey, new_engine,
 };
 use mico_core::fx::builtin::{Gain, Limiter};
 use mico_core::fx::{ChainId, Processor};
@@ -21,7 +21,8 @@ fn harness() -> Harness {
 fn play(key: u64, clip: Arc<mico_core::clip::ClipData>) -> Command {
     Command::Play {
         key: VoiceKey(key),
-        clip,
+        playback: 0,
+        source: clip.into(),
         gain: 1.0,
         retrigger: Retrigger::Restart,
         route: Route::BOTH,
@@ -80,7 +81,8 @@ fn routes_select_destination() {
     let c = clip(1, vec![0.5; 1000]);
     h.send(Command::Play {
         key: VoiceKey(1),
-        clip: c.clone(),
+        playback: 0,
+        source: c.clone().into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
         route: Route::MONITOR_ONLY,
@@ -92,7 +94,8 @@ fn routes_select_destination() {
     let mut h = harness();
     h.send(Command::Play {
         key: VoiceKey(1),
-        clip: c,
+        playback: 0,
+        source: c.into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
         route: Route::MIC_ONLY,
@@ -134,7 +137,8 @@ fn retrigger_overlap_stacks_voices() {
     for _ in 0..3 {
         h.send(Command::Play {
             key: VoiceKey(1),
-            clip: c.clone(),
+            playback: 0,
+            source: c.clone().into(),
             gain: 1.0,
             retrigger: Retrigger::Overlap,
             route: Route::BOTH,
@@ -151,7 +155,8 @@ fn retrigger_toggle_stops_playing_voice() {
     let c = clip(1, vec![0.1; 48_000]);
     let toggle = |c: &Arc<_>| Command::Play {
         key: VoiceKey(1),
-        clip: Arc::clone(c),
+        playback: 0,
+        source: Source::Clip(Arc::clone(c)),
         gain: 1.0,
         retrigger: Retrigger::Toggle,
         route: Route::BOTH,
@@ -208,7 +213,8 @@ fn polyphony_limit_steals_oldest_voice() {
     h.run_silent(1024, 256);
     assert!(h.events.contains(&Event::VoiceStolen {
         key: VoiceKey(0),
-        voice: 1
+        voice: 1,
+        playback: 0
     }));
     assert_eq!(h.rt.active_voices(), 2);
 }
@@ -224,20 +230,25 @@ fn request_dropped_when_no_slot_is_free() {
     let c = clip(1, vec![0.01; 48_000]);
     h.send(Command::Play {
         key: VoiceKey(1),
-        clip: c.clone(),
+        playback: 0,
+        source: c.clone().into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
         route: Route::BOTH,
     });
     h.send(Command::Play {
         key: VoiceKey(2),
-        clip: c.clone(),
+        playback: 0,
+        source: c.clone().into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
         route: Route::BOTH,
     });
     h.run_silent(256, 256);
-    assert!(h.events.contains(&Event::VoiceDropped { key: VoiceKey(2) }));
+    assert!(h.events.contains(&Event::VoiceDropped {
+        key: VoiceKey(2),
+        playback: 0
+    }));
     assert_eq!(
         Arc::strong_count(&c),
         2,
@@ -407,7 +418,8 @@ fn garbage_queue_overflow_parks_values_instead_of_freeing() {
     for k in 0..4 {
         ctl.send(Command::Play {
             key: VoiceKey(k),
-            clip: c.clone(),
+            playback: 0,
+            source: c.clone().into(),
             gain: 1.0,
             retrigger: Retrigger::Overlap,
             route: Route::BOTH,
@@ -463,7 +475,8 @@ fn non_finite_gains_are_sanitised() {
     });
     h.send(Command::Play {
         key: VoiceKey(1),
-        clip: clip(1, vec![0.5; 100]),
+        playback: 0,
+        source: clip(1, vec![0.5; 100]).into(),
         gain: f32::INFINITY,
         retrigger: Retrigger::Restart,
         route: Route::BOTH,
