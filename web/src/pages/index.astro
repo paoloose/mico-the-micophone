@@ -58,13 +58,14 @@ if (import.meta.env.PROD) {
           <div class="stage">
             <div class="window"><div class="chrome" aria-hidden="true"><span class="lights"><i></i><i></i><i></i></span>Mico the Micophone</div>
               <a id="preview-image-link" href="/images/mico-desktop.png" aria-label="View full-size Mico screenshot">
-                <img id="preview-image" src="/images/mico-desktop.png" alt="The Mico mixer running with two voice effects and four soundboard pads" width="600" height="720" fetchpriority="high" />
+                <img id="preview-image" src="/images/mico-desktop.png" alt="The Mico workspace with microphone, outputs, plugin sections, emoji sound pads and Now Playing" width="1280" height="800" fetchpriority="high" />
               </a>
             </div>
           </div>
           <figcaption class="preview-caption"><div class="view-links" aria-label="Product screenshot">
-            <a href="/images/mico-desktop.png" data-view="mixer" aria-current="true">Mixer</a>
-            <a href="/images/mico-picker.png" data-view="picker">Effects picker</a>
+            <a href="/images/mico-desktop.png" data-view="mixer" aria-current="true">Workspace</a>
+            <a href="/images/mico-picker.png" data-view="picker">Plugins</a>
+            <a href="/images/mico-routing.png" data-view="routing">Routing</a>
           </div><a id="expand-preview" href="/images/mico-desktop.png" aria-label="Enlarge product screenshot"><Glyph name="expand" size={16}/></a></figcaption>
         </figure>
       </section>
@@ -109,7 +110,7 @@ if (import.meta.env.PROD) {
       </div></section>
     </main>
     <footer class="shell"><a class="brand" href="/"><img src="/images/mico-mark.webp" width="27" height="32" alt="" /><span>mico</span></a><div><a href={repo}>GitHub</a><a href={repo + '/blob/main/docs/plugins.md'}>Plugin docs</a><a href={repo + '/blob/main/docs/development.md#contributing-a-mico-pick'}>Contribute a plugin</a><a href="/api/manifest.json">Catalog JSON</a></div></footer>
-    <dialog id="preview-dialog"><button type="button" aria-label="Close screenshot"><Glyph name="close"/></button><img src="/images/mico-desktop.png" width="600" height="720" alt="Full-size Mico window" /></dialog>
+    <dialog id="preview-dialog"><button type="button" aria-label="Close screenshot"><Glyph name="close"/></button><img src="/images/mico-desktop.png" width="1280" height="800" alt="Full-size Mico window" /></dialog>
     <span class="sr-only" id="copy-status" role="status"></span>
   </body>
 </html>

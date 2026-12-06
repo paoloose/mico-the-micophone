@@ -55,7 +55,7 @@ h1 em, .accent { color: var(--orange); }
 .compat strong { font-weight: 700; }
 .product { min-width: 0; }
 .stage { position: relative; isolation: isolate; padding: clamp(19px, 2vw, 32px); background: #ca4112 url('/images/grooves.webp') center/cover; border-radius: 16px; display: grid; place-items: center; overflow: hidden; }
-.window { width: min(78%, 375px); background: #121314; border: 1px solid #dedbd398; border-radius: 9px; overflow: hidden; box-shadow: 0 2px 3px #2c080656, 4px 17px 35px #3507006b, 10px 34px 60px #45070055; }
+.window { width: 100%; background: #121314; border: 1px solid #dedbd398; border-radius: 9px; overflow: hidden; box-shadow: 0 2px 3px #2c080656, 4px 17px 35px #3507006b, 10px 34px 60px #45070055; }
 .chrome { position: relative; display: flex; align-items: center; justify-content: center; height: 23px; font: 550 9px/1 var(--mono); color: #c5c3bd; background: linear-gradient(#383736,#2a2929); border-bottom: 1px solid #151515; }
 .lights { position: absolute; left: 9px; display: flex; gap: 4px; }
 .lights i { width: 7px; height: 7px; border-radius: 50%; background: #ef7166; }
@@ -149,7 +149,7 @@ dialog button { display: grid; place-items: center; margin: 3px 3px 3px auto; bo
   h1 { font-size: clamp(64px, 9.2vw, 82px); }
   .hero-actions, .compat { gap: 12px; }
   .stage { padding: 19px 10px; }
-  .window { width: 86%; }
+  .window { width: 100%; }
   .showcase { gap: 28px; }
   .pad-deck { padding: 14px; }
   .pad-wave { gap: 1.5px; }
@@ -172,7 +172,7 @@ dialog button { display: grid; place-items: center; margin: 3px 3px 3px auto; bo
   .primary { padding: 12px 16px; }
   .compat { margin-top: 20px; font-size: 12px; }
   .compat > span { font-size: 10px; }
-  .window { width: min(77%, 340px); }
+  .window { width: 100%; }
   .stage { border-radius: 12px; }
   .preview-caption { margin-top: 6px; }
   .showcase { grid-template-columns: 1fr; padding-block: 38px; gap: 20px; }

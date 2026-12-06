@@ -9,9 +9,12 @@ views.forEach((link) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     screenshot.src = screenshotLink.href = expand.href = link.href;
-    screenshot.alt = link.dataset.view === 'mixer'
-      ? 'The Mico mixer running with two voice effects and four soundboard pads'
-      : 'The Add effect window showing Mico Picks and installed effects';
+    const captions = {
+      mixer: 'The Mico workspace with microphone, outputs, plugin sections, emoji sound pads and Now Playing',
+      picker: 'Mico’s independent plugin picker showing reviewed and installed plugins',
+      routing: 'Mico’s routing canvas connects microphone and soundboard to plugins, mixes and outputs',
+    };
+    screenshot.alt = captions[link.dataset.view];
     for (const view of views) {
       if (view === link) view.setAttribute('aria-current', 'true');
       else view.removeAttribute('aria-current');
