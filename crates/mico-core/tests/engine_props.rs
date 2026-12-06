@@ -92,7 +92,8 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Command {
             route,
         } => Command::Play {
             key: VoiceKey(key as u64),
-            clip: clips[clip as usize % clips.len()].clone(),
+            playback: 0,
+            source: clips[clip as usize % clips.len()].clone().into(),
             gain: db_to_lin(gain_db),
             retrigger: [Retrigger::Restart, Retrigger::Overlap, Retrigger::Toggle]
                 [retrigger as usize % 3],

@@ -14,8 +14,13 @@ mod voice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-pub use command::{Command, Event, GainTarget, Garbage, Retrigger, Route, VoiceKey};
-pub use voice::{FADE_IN_FRAMES, STEAL_FADE_FRAMES, STOP_FADE_FRAMES};
+pub use command::{
+    Command, Event, GainTarget, Garbage, PlaybackId, PlaybackOp, Retrigger, Route, Source, VoiceKey,
+};
+pub use voice::{
+    FADE_IN_FRAMES, GAIN_RAMP_FRAMES, PAUSE_FADE_FRAMES, SEEK_FADE_FRAMES, STEAL_FADE_FRAMES,
+    STOP_FADE_FRAMES,
+};
 
 use crate::dsp::meter::MeterWriter;
 use crate::dsp::{
@@ -23,7 +28,7 @@ use crate::dsp::{
 };
 use crate::fx::{ChainId, InsertChain, ProcessConfig, ProcessContext, Processor};
 use crate::{ENGINE_RATE, MAX_BLOCK, ms_to_frames};
-use voice::{Voice, VoiceStatus};
+use voice::{PlayheadCell, Voice, VoiceStatus};
 
 /// Ramp used for mute toggles and mic presence changes.
 pub const MUTE_RAMP_FRAMES: u32 = 480; // 10 ms
@@ -81,6 +86,23 @@ struct Shared {
     /// Values that could not be returned for freeing and were leaked instead.
     leaked: AtomicU64,
     dropped_events: AtomicU64,
+    /// One per voice slot: the playhead of the instance playing there.
+    playheads: Box<[Arc<PlayheadCell>]>,
+}
+
+/// Where one playback instance is, as last published by the audio thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Playhead {
+    pub playback: PlaybackId,
+    /// Source frame being played (a requested seek target counts as reached).
+    pub frames: u64,
+    pub paused: bool,
+    /// A stream is waiting for audio from disk.
+    pub buffering: bool,
+    pub stopping: bool,
+    pub looping: bool,
+    /// Times a stream ran dry while playing.
+    pub underruns: u32,
 }
 
 /// Creates a connected pair of engine halves.
@@ -88,7 +110,12 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
     let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(cfg.command_capacity);
     let (ev_tx, ev_rx) = rtrb::RingBuffer::new(cfg.event_capacity);
     let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(cfg.garbage_capacity);
-    let shared = Arc::new(Shared::default());
+    let slots = cfg.max_voices + cfg.reserve_voices;
+    let cells: Vec<Arc<PlayheadCell>> = (0..slots).map(|_| Arc::default()).collect();
+    let shared = Arc::new(Shared {
+        playheads: cells.clone().into_boxed_slice(),
+        ..Shared::default()
+    });
     let buf = || vec![0.0f32; MAX_BLOCK];
     let mut stages: [GainStage; GainTarget::COUNT] = std::array::from_fn(|_| GainStage::new(1.0));
     for t in GainTarget::ALL {
@@ -99,9 +126,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         ev_tx,
         garbage_tx,
         pending_garbage: Vec::with_capacity(cfg.garbage_capacity),
-        voices: (0..cfg.max_voices + cfg.reserve_voices)
-            .map(|_| Voice::default())
-            .collect(),
+        voices: cells.into_iter().map(Voice::new).collect(),
         max_voices: cfg.max_voices,
         next_voice_id: 1,
         stages,
@@ -210,6 +235,33 @@ impl EngineController {
 
     pub fn dropped_events(&self) -> u64 {
         self.shared.dropped_events.load(Ordering::Relaxed)
+    }
+
+    /// Appends the playhead of every tracked instance (playback id other than 0) to `out`.
+    /// Lock-free: reads what the audio thread published after its last block.
+    pub fn playheads(&self, out: &mut Vec<Playhead>) {
+        for c in self.shared.playheads.iter() {
+            let id = c.playback.load(Ordering::Acquire);
+            if id == 0 {
+                continue;
+            }
+            let frames = c.frames.load(Ordering::Relaxed);
+            let flags = c.flags.load(Ordering::Relaxed);
+            let underruns = c.underruns.load(Ordering::Relaxed);
+            // the slot changed hands while reading: skip it this time
+            if c.playback.load(Ordering::Acquire) != id {
+                continue;
+            }
+            out.push(Playhead {
+                playback: id,
+                frames,
+                paused: flags & voice::FLAG_PAUSED != 0,
+                buffering: flags & voice::FLAG_BUFFERING != 0,
+                stopping: flags & voice::FLAG_STOPPING != 0,
+                looping: flags & voice::FLAG_LOOPING != 0,
+                underruns,
+            });
+        }
     }
 }
 
@@ -369,11 +421,22 @@ impl EngineRt {
             match cmd {
                 Command::Play {
                     key,
-                    clip,
+                    playback,
+                    source,
                     gain,
                     retrigger,
                     route,
-                } => self.play(key, clip, gain, retrigger, route),
+                } => self.play(key, playback, source, gain, retrigger, route),
+                Command::Playback { playback, op } => {
+                    if playback != 0
+                        && let Some(v) = self
+                            .voices
+                            .iter_mut()
+                            .find(|v| !v.is_free() && v.playback == playback)
+                    {
+                        v.apply(op);
+                    }
+                }
                 Command::Stop { key } => {
                     for v in self
                         .voices
@@ -451,7 +514,8 @@ impl EngineRt {
     fn play(
         &mut self,
         key: VoiceKey,
-        clip: std::sync::Arc<crate::clip::ClipData>,
+        playback: PlaybackId,
+        source: Source,
         gain: f32,
         retrigger: Retrigger,
         route: Route,
@@ -477,7 +541,7 @@ impl EngineRt {
                     {
                         v.stop(STOP_FADE_FRAMES);
                     }
-                    self.garbage(Garbage::Clip(clip));
+                    self.garbage(source.into());
                     return;
                 }
             }
@@ -485,8 +549,8 @@ impl EngineRt {
 
         // Without a free slot the request is dropped (stealing would not make room in time).
         if !self.voices.iter().any(|v| v.is_free()) {
-            self.emit(Event::VoiceDropped { key });
-            self.garbage(Garbage::Clip(clip));
+            self.emit(Event::VoiceDropped { key, playback });
+            self.garbage(source.into());
             return;
         }
 
@@ -500,20 +564,42 @@ impl EngineRt {
                 .min_by_key(|v| v.id)
         {
             oldest.stop(STEAL_FADE_FRAMES);
-            let (k, id) = (oldest.key, oldest.id);
-            self.emit(Event::VoiceStolen { key: k, voice: id });
+            let (k, id, p) = (oldest.key, oldest.id, oldest.playback);
+            self.emit(Event::VoiceStolen {
+                key: k,
+                voice: id,
+                playback: p,
+            });
         }
 
         let Some(slot) = self.voices.iter_mut().find(|v| v.is_free()) else {
-            self.emit(Event::VoiceDropped { key });
-            self.garbage(Garbage::Clip(clip));
+            self.emit(Event::VoiceDropped { key, playback });
+            self.garbage(source.into());
             return;
         };
         let id = self.next_voice_id;
         self.next_voice_id += 1;
         let gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
-        slot.start(key, id, clip, gain, route);
-        self.emit(Event::VoiceStarted { key, voice: id });
+        slot.start(key, id, playback, source, gain, route);
+        self.emit(Event::VoiceStarted {
+            key,
+            voice: id,
+            playback,
+        });
+    }
+
+    /// Frees a voice that finished and reports it.
+    fn voice_finished(&mut self, i: usize) {
+        let v = &mut self.voices[i];
+        let (key, id, playback) = (v.key, v.id, v.playback);
+        if let Some(g) = v.take_garbage() {
+            self.garbage(g);
+        }
+        self.emit(Event::VoiceEnded {
+            key,
+            voice: id,
+            playback,
+        });
     }
 
     fn process_chunk(
@@ -571,12 +657,7 @@ impl EngineRt {
                 [&mut cnl[..n], &mut cnr[..n]],
             );
             if status == VoiceStatus::Finished {
-                let v = &mut self.voices[i];
-                let (key, id) = (v.key, v.id);
-                if let Some(clip) = v.clip.take() {
-                    self.garbage(Garbage::Clip(clip));
-                }
-                self.emit(Event::VoiceEnded { key, voice: id });
+                self.voice_finished(i);
             }
         }
 

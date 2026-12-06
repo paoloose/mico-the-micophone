@@ -10,6 +10,7 @@ use clap::Parser;
 
 mod args;
 mod download;
+mod playback;
 use args::*;
 use mico_config::Paths;
 use mico_ipc::{
@@ -342,7 +343,7 @@ fn run(cli: Cli) -> Res<()> {
     let req = |c: &mut Client, r: Request| -> Res<Response> { Ok(c.request(r)?) };
     match cli.cmd {
         Cmd::Play { clip, gain, route } => {
-            req(
+            let reply = req(
                 &mut c,
                 Request::Play {
                     clip,
@@ -350,6 +351,14 @@ fn run(cli: Cli) -> Res<()> {
                     route: route.map(Into::into),
                 },
             )?;
+            if json {
+                print_json(&reply);
+            }
+        }
+        Cmd::Playing => playback::playing(&mut c, json)?,
+        Cmd::Transport { playback, action } => playback::transport(&mut c, playback, action, json)?,
+        Cmd::CancelImport { clip } => {
+            req(&mut c, Request::CancelImport { clip })?;
         }
         Cmd::Stop { clip } => {
             req(
@@ -372,7 +381,8 @@ fn run(cli: Cli) -> Res<()> {
                     "--name can only be used with a single file".into(),
                 ));
             }
-            c.set_timeout(Some(Duration::from_secs(120)))?;
+            // Long files are prepared in a worker and may take minutes.
+            c.set_timeout(None)?;
             let mut failed = 0;
             for f in files {
                 let abs = std::fs::canonicalize(&f).unwrap_or(f.clone());

@@ -4,6 +4,59 @@ use std::sync::Arc;
 
 use crate::clip::ClipData;
 use crate::fx::{ChainId, ParamId, Processor};
+use crate::stream::StreamSource;
+
+/// Identifies one playback instance (assigned by the daemon, never reused while it runs).
+/// `0` means "not tracked": such voices publish no playhead.
+pub type PlaybackId = u64;
+
+/// What a voice plays.
+pub enum Source {
+    /// Preloaded audio, shared by every instance of the clip.
+    Clip(Arc<ClipData>),
+    /// Audio streamed from disk for this instance only (long files).
+    Stream(Box<StreamSource>),
+}
+
+impl From<Arc<ClipData>> for Source {
+    fn from(c: Arc<ClipData>) -> Self {
+        Source::Clip(c)
+    }
+}
+
+impl From<StreamSource> for Source {
+    fn from(s: StreamSource) -> Self {
+        Source::Stream(Box::new(s))
+    }
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::Clip(c) => f.debug_tuple("Clip").field(&c.id).finish(),
+            Source::Stream(s) => f.debug_tuple("Stream").field(&s.id).finish(),
+        }
+    }
+}
+
+/// A live change to one playback instance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlaybackOp {
+    /// Fades out and holds the position.
+    Pause,
+    /// Fades back in from where it paused.
+    Resume,
+    /// Fades out, jumps to `frame` (clamped to the source), fades in.
+    Seek { frame: u64 },
+    /// Wrap around at the end without a gap.
+    Loop(bool),
+    /// Linear gain of this instance (on top of normalisation), smoothed.
+    Gain { linear: f32 },
+    /// Where this instance is heard, crossfaded.
+    Route(Route),
+    /// Fades out and ends.
+    Stop,
+}
 
 /// Groups voices for stop / retrigger purposes (typically one per pad or clip).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,7 +138,9 @@ impl GainTarget {
 pub enum Command {
     Play {
         key: VoiceKey,
-        clip: Arc<ClipData>,
+        /// The instance this starts (reported in events and playheads).
+        playback: PlaybackId,
+        source: Source,
         /// Linear gain of this voice (on top of the clip's normalisation gain).
         gain: f32,
         retrigger: Retrigger,
@@ -95,6 +150,11 @@ pub enum Command {
         key: VoiceKey,
     },
     StopAll,
+    /// Changes one playback instance.
+    Playback {
+        playback: PlaybackId,
+        op: PlaybackOp,
+    },
     SetGain {
         target: GainTarget,
         linear: f32,
@@ -133,20 +193,27 @@ impl std::fmt::Debug for Command {
         match self {
             Command::Play {
                 key,
-                clip,
+                playback,
+                source,
                 gain,
                 retrigger,
                 route,
             } => f
                 .debug_struct("Play")
                 .field("key", key)
-                .field("clip", &clip.id)
+                .field("playback", playback)
+                .field("source", source)
                 .field("gain", gain)
                 .field("retrigger", retrigger)
                 .field("route", route)
                 .finish(),
             Command::Stop { key } => f.debug_struct("Stop").field("key", key).finish(),
             Command::StopAll => f.write_str("StopAll"),
+            Command::Playback { playback, op } => f
+                .debug_struct("Playback")
+                .field("playback", playback)
+                .field("op", op)
+                .finish(),
             Command::SetGain {
                 target,
                 linear,
@@ -209,32 +276,44 @@ pub enum Event {
     VoiceStarted {
         key: VoiceKey,
         voice: u64,
+        playback: PlaybackId,
     },
     VoiceEnded {
         key: VoiceKey,
         voice: u64,
+        playback: PlaybackId,
     },
     /// A voice was faded out early to make room for a new one.
     VoiceStolen {
         key: VoiceKey,
         voice: u64,
+        playback: PlaybackId,
     },
     /// A play request was dropped because no voice slot was free.
-    VoiceDropped {
-        key: VoiceKey,
-    },
+    VoiceDropped { key: VoiceKey, playback: PlaybackId },
 }
 
 /// Values the real-time thread hands back so the control thread can free them.
 pub enum Garbage {
     Clip(Arc<ClipData>),
+    Stream(Box<StreamSource>),
     Processor(Box<dyn Processor>),
+}
+
+impl From<Source> for Garbage {
+    fn from(s: Source) -> Self {
+        match s {
+            Source::Clip(c) => Garbage::Clip(c),
+            Source::Stream(s) => Garbage::Stream(s),
+        }
+    }
 }
 
 impl std::fmt::Debug for Garbage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Garbage::Clip(c) => f.debug_tuple("Clip").field(&c.id).finish(),
+            Garbage::Stream(s) => f.debug_tuple("Stream").field(&s.id).finish(),
             Garbage::Processor(p) => f
                 .debug_tuple("Processor")
                 .field(&p.descriptor().type_id)

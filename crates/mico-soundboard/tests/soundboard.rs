@@ -9,7 +9,7 @@ use mico_clip::ImportOptions;
 use mico_config::Paths;
 use mico_core::engine::{EngineConfig, EngineController, EngineIo, EngineRt, Event, new_engine};
 use mico_ipc::{ClipPatch, RouteName};
-use mico_soundboard::{Error, LoadResult, Soundboard};
+use mico_soundboard::{Error, LoadResult, PlayOutcome, Soundboard};
 
 const BLOCK: usize = 256;
 
@@ -42,6 +42,13 @@ fn write_tone(path: &Path, secs: f32) {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with(ImportOptions {
+            normalize: false,
+            ..ImportOptions::default()
+        })
+    }
+
+    fn with(opts: ImportOptions) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
         let paths = Paths::under(
@@ -52,10 +59,6 @@ impl Rig {
             &r.join("r"),
         );
         let (tx, loaded) = mpsc::channel();
-        let opts = ImportOptions {
-            normalize: false,
-            ..ImportOptions::default()
-        };
         let (sb, warning) = Soundboard::open(
             &paths,
             opts,
@@ -98,6 +101,11 @@ impl Rig {
 
     /// Runs the engine for `blocks` blocks, feeding its events to the soundboard.
     fn run(&mut self, blocks: usize) -> Vec<(String, bool)> {
+        self.run_paced(blocks, false)
+    }
+
+    /// [`Rig::run`], in real time when `paced` (streams are read by other threads).
+    fn run_paced(&mut self, blocks: usize, paced: bool) -> Vec<(String, bool)> {
         let mut seen = Vec::new();
         self.mic_peak = 0.0;
         self.monitor_peak = 0.0;
@@ -118,6 +126,9 @@ impl Rig {
                 seen.extend(self.sb.engine_event(e));
             }
             self.ctl.collect_garbage();
+            if paced {
+                std::thread::sleep(Duration::from_micros(BLOCK as u64 * 1_000_000 / 48_000));
+            }
         }
         seen
     }
@@ -130,7 +141,8 @@ fn imported_clip_plays_and_is_tracked_as_playing() {
     assert!(r.paths.library_file.exists(), "library saved");
     assert_eq!(r.sb.counts().loaded, 1);
 
-    r.sb.play(&mut r.ctl, "bee", None, None).unwrap();
+    r.sb.play(&mut r.ctl, "bee", None, None, 1, &|_| false)
+        .unwrap();
     let ev = r.run(4);
     assert_eq!(ev, vec![(id.clone(), true)]);
     assert_eq!(r.sb.playing_ids(), vec![id.clone()]);
@@ -147,8 +159,10 @@ fn imported_clip_plays_and_is_tracked_as_playing() {
 fn route_override_and_stop() {
     let mut r = Rig::new();
     let id = r.import("long", 2.0);
-    r.sb.play(&mut r.ctl, &id, None, Some(RouteName::Monitor))
-        .unwrap();
+    r.sb.play(&mut r.ctl, &id, None, Some(RouteName::Monitor), 1, &|_| {
+        false
+    })
+    .unwrap();
     r.run(8);
     assert_eq!(r.mic_peak, 0.0, "monitor only");
     assert!(r.monitor_peak > 0.1);
@@ -169,7 +183,7 @@ fn a_clip_that_does_not_load_is_not_kept() {
     std::fs::write(&src, b"not audio").unwrap();
     let id = r.sb.import(src.to_str().unwrap(), None).unwrap();
     assert!(matches!(
-        r.sb.play(&mut r.ctl, &id, None, None),
+        r.sb.play(&mut r.ctl, &id, None, None, 1, &|_| false),
         Err(Error::NotPlayable(m)) if m.contains("still loading")
     ));
     r.next_load();
@@ -219,7 +233,8 @@ fn rename_rules_and_removal() {
     assert_eq!(info.gain_db, 24.0, "clamped");
 
     // removing a playing clip stops it
-    r.sb.play(&mut r.ctl, "charlie", None, None).unwrap();
+    r.sb.play(&mut r.ctl, "charlie", None, None, 1, &|_| false)
+        .unwrap();
     r.run(2);
     r.sb.remove(&mut r.ctl, "charlie").unwrap();
     let ev = r.run(8);
@@ -244,4 +259,145 @@ fn rename_rules_and_removal() {
     );
     assert_eq!(sb.counts().total, 1);
     assert_eq!(sb.counts().tracked, 1, "queued for loading");
+}
+
+fn long_rig(stream_secs: f64) -> Rig {
+    Rig::with(ImportOptions {
+        normalize: false,
+        stream_secs,
+        ..ImportOptions::default()
+    })
+}
+
+#[test]
+fn long_clips_are_streamed_and_play_as_separate_instances() {
+    let mut r = long_rig(1.0);
+    let id = r.import("long", 3.0);
+    let info = r.sb.info(&id).unwrap();
+    assert!(
+        info.streamed && info.loaded && info.preparing.is_none(),
+        "{info:?}"
+    );
+    assert!((info.duration_secs - 3.0).abs() < 1e-6);
+    let short = r.import("short", 0.5);
+    assert!(!r.sb.info(&short).unwrap().streamed);
+    r.sb.update(
+        &id,
+        ClipPatch {
+            retrigger: Some(mico_ipc::RetriggerName::Overlap),
+            ..ClipPatch::default()
+        },
+    )
+    .unwrap();
+
+    for playback in [1, 2] {
+        let out =
+            r.sb.play(&mut r.ctl, "long", Some(-6.0), None, playback, &|_| false)
+                .unwrap();
+        let PlayOutcome::Started(s) = out else {
+            panic!("{out:?}")
+        };
+        assert!(s.streamed);
+        assert_eq!(s.gain_db, -6.0);
+    }
+    let ev = r.run_paced(40, true);
+    assert_eq!(ev, vec![(id.clone(), true), (id.clone(), true)]);
+    // two instances of 0.5 * 0.5 (-6 dB) each, in phase
+    assert!((r.mic_peak - 0.5).abs() < 0.02, "{}", r.mic_peak);
+    let mut heads = Vec::new();
+    r.ctl.playheads(&mut heads);
+    assert_eq!(heads.len(), 2);
+    assert!(heads.iter().all(|h| h.underruns == 0), "{heads:?}");
+
+    // removing it stops both and deletes the decoded audio
+    let cache_files = || std::fs::read_dir(&r.paths.cache_dir).unwrap().count();
+    assert_eq!(cache_files(), 2);
+    r.sb.remove(&mut r.ctl, "long").unwrap();
+    r.run(8);
+    let mut heads = Vec::new();
+    r.ctl.playheads(&mut heads);
+    assert!(heads.is_empty());
+    assert_eq!(std::fs::read_dir(&r.paths.cache_dir).unwrap().count(), 1);
+}
+
+#[test]
+fn toggle_clips_stop_when_live_and_report_it() {
+    let mut r = Rig::new();
+    let id = r.import("pad", 1.0);
+    r.sb.update(
+        &id,
+        ClipPatch {
+            retrigger: Some(mico_ipc::RetriggerName::Toggle),
+            ..ClipPatch::default()
+        },
+    )
+    .unwrap();
+    let out =
+        r.sb.play(&mut r.ctl, "pad", None, None, 1, &|c| c == id)
+            .unwrap();
+    assert_eq!(out, PlayOutcome::Toggled(id.clone()));
+    assert!(r.run(4).is_empty(), "nothing started");
+    let out =
+        r.sb.play(&mut r.ctl, "pad", None, None, 2, &|_| false)
+            .unwrap();
+    assert!(matches!(out, PlayOutcome::Started(_)));
+}
+
+#[test]
+fn an_import_can_be_cancelled_while_it_is_prepared() {
+    let mut r = Rig::new();
+    let src = r._dir.path().join("big.wav");
+    write_tone(&src, 120.0);
+    let id = r.sb.import(src.to_str().unwrap(), None).unwrap();
+    let info = r.sb.info(&id).unwrap();
+    assert!(info.preparing.is_some() && !info.loaded, "{info:?}");
+    r.sb.cancel_import(&id).unwrap();
+    r.next_load();
+    match r.sb.finish_import(&mut r.ctl, &id) {
+        Err(Error::ImportFailed(m)) => assert!(m.contains("cancelled"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(r.sb.list().is_empty());
+    assert!(matches!(
+        r.sb.cancel_import("nope"),
+        Err(Error::NotFound(_))
+    ));
+    let done = r.import("done", 0.1);
+    assert!(matches!(
+        r.sb.cancel_import(&done),
+        Err(Error::NotPreparing(_))
+    ));
+    // nothing half-written is left in the cache
+    let names: Vec<String> = std::fs::read_dir(&r.paths.cache_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| n.ends_with(".pcm")), "{names:?}");
+}
+
+#[test]
+fn an_unwritable_cache_fails_long_imports_but_short_clips_still_load() {
+    let mut r = long_rig(1.0);
+    let cache = r.paths.cache_dir.clone();
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut perm = std::fs::metadata(&cache).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o555);
+    std::fs::set_permissions(&cache, perm).unwrap();
+    if std::fs::File::create(cache.join("probe")).is_ok() {
+        eprintln!("running as root: cannot test an unwritable directory");
+        return;
+    }
+    let short = r.import("short", 0.5);
+    assert!(r.sb.info(&short).unwrap().loaded);
+
+    let src = r._dir.path().join("long.wav");
+    write_tone(&src, 3.0);
+    let id = r.sb.import(src.to_str().unwrap(), None).unwrap();
+    r.next_load();
+    match r.sb.finish_import(&mut r.ctl, &id) {
+        Err(Error::ImportFailed(m)) => {
+            assert!(m.contains("cannot write the decoded audio"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
 }

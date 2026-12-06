@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use common::*;
+use mico_core::clip::ClipId;
 use mico_core::engine::{
-    Command, EngineConfig, EngineIo, GainTarget, Retrigger, Route, VoiceKey, new_engine,
+    Command, EngineConfig, EngineIo, GainTarget, PlaybackOp, Retrigger, Route, VoiceKey, new_engine,
 };
 use mico_core::fx::builtin::{Gain, Limiter};
 use mico_core::fx::{ChainId, Processor};
+use mico_core::stream::{CHUNK_FRAMES, Chunk, stream_channel};
 
 #[global_allocator]
 static ALLOC: AllocDisabler = AllocDisabler;
@@ -48,12 +50,16 @@ fn real_time_path_does_not_allocate() {
         assert_no_alloc(|| rt.process(io));
     };
 
+    let mut fillers = Vec::new();
+    let mut playback = 0u64;
     for round in 0..20u64 {
         // control side (allowed to allocate)
         for (i, c) in clips.iter().enumerate() {
+            playback += 1;
             let _ = ctl.send(Command::Play {
                 key: VoiceKey(round * 10 + i as u64),
-                clip: c.clone(),
+                playback,
+                source: c.clone().into(),
                 gain: 1.5,
                 retrigger: [Retrigger::Restart, Retrigger::Overlap, Retrigger::Toggle]
                     [round as usize % 3],
@@ -87,6 +93,55 @@ fn real_time_path_does_not_allocate() {
             slot: 1,
             bypass: round % 4 == 0,
         });
+        // a streamed instance, fed a little each round (sometimes not enough: underruns)
+        let (src, fill) = stream_channel(ClipId(9), 20_000, 1.0, 4096);
+        playback += 1;
+        let _ = ctl.send(Command::Play {
+            key: VoiceKey(1000 + round),
+            playback,
+            source: src.into(),
+            gain: 1.0,
+            retrigger: Retrigger::Overlap,
+            route: Route::BOTH,
+        });
+        fillers.push((fill, 0u64));
+        for (fill, pos) in fillers.iter_mut() {
+            let (generation, frame) = fill.request();
+            if frame != *pos && round % 2 == 0 {
+                *pos = frame;
+            }
+            for _ in 0..(round as usize % 4) {
+                let mut c = Chunk::new(generation, *pos);
+                c.len = CHUNK_FRAMES as u32;
+                c.left.fill(0.1);
+                c.end = *pos > 19_000;
+                if !fill.push(c) {
+                    break;
+                }
+                *pos += CHUNK_FRAMES as u64;
+            }
+        }
+        fillers.retain(|(f, _)| !f.is_closed());
+        for (p, op) in [
+            PlaybackOp::Pause,
+            PlaybackOp::Resume,
+            PlaybackOp::Seek { frame: 300 },
+            PlaybackOp::Loop(true),
+            PlaybackOp::Gain { linear: 0.5 },
+            PlaybackOp::Route(Route::MIC_ONLY),
+            PlaybackOp::Loop(false),
+            PlaybackOp::Stop,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if (p as u64 + round).is_multiple_of(3) {
+                let _ = ctl.send(Command::Playback {
+                    playback: playback - p as u64 % 4,
+                    op,
+                });
+            }
+        }
         if round % 5 == 4 {
             let _ = ctl.send(Command::StopAll);
         }
@@ -99,6 +154,8 @@ fn real_time_path_does_not_allocate() {
         ctl.poll_events(|_| {});
         ctl.collect_garbage();
         let _ = ctl.meters();
+        let mut heads = Vec::new();
+        ctl.playheads(&mut heads);
     }
     assert_eq!(ctl.leaked(), 0);
 }

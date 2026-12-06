@@ -26,6 +26,31 @@ What the tests cover, cheapest first:
 `MICO_BIN_DIR` runs the end-to-end tests against other binaries (for example an installed
 package) instead of building them.
 
+### Streamed soundboard verification
+
+`cargo test -p mico-clip --test import -- --ignored` imports a full hour of audio,
+then verifies that two instances stream from different positions. It needs roughly
+750 MB of temporary storage. The ordinary suite also tests the same read pattern
+with a sparse PCM cache. `streamed_playback_instances_keep_independent_transport`
+uses a private PipeWire stack and tests reconnect, seek, pause, resume, loop, gain,
+route and stop. Set `MICO_CLI_BIN` to the absolute path of a debug `mico` binary
+to verify the CLI listing and transport commands on that same private stack.
+
+CLI playback controls use the instance IDs from `mico playing`. A plain `mico stop`
+retains the existing stop-all behavior.
+
+```sh
+mico playing
+mico transport 1 pause
+mico transport 1 seek 315.5
+mico transport 1 loop on
+mico transport 1 gain -8
+mico transport 1 route monitor
+mico transport 1 resume
+mico transport 1 stop
+mico cancel-import "Long clip"
+```
+
 ### End to end first
 
 A feature is done when it works end to end: the real binaries (debug build), the real

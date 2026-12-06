@@ -14,10 +14,10 @@ mico-clip.workspace = true
 mico-config.workspace = true
 mico-ipc.workspace = true
 tracing.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 hound.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true
