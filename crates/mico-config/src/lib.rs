@@ -16,7 +16,7 @@ pub use paths::Paths;
 /// Current version of `config.toml`.
 pub const CONFIG_VERSION: u32 = 2;
 /// Current version of `library.toml`.
-pub const LIBRARY_VERSION: u32 = 1;
+pub const LIBRARY_VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -208,6 +208,8 @@ fn yes() -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct Library {
     pub library_version: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub banks: Vec<String>,
     #[serde(rename = "clip")]
     pub clips: Vec<ClipEntry>,
 }
@@ -216,6 +218,7 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             library_version: LIBRARY_VERSION,
+            banks: Vec::new(),
             clips: Vec::new(),
         }
     }
@@ -224,6 +227,11 @@ impl Default for Library {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bank: String,
+
     /// Stable id (ULID).
     pub id: String,
     pub name: String,
@@ -254,6 +262,8 @@ fn default_route() -> String {
 impl ClipEntry {
     pub fn new(name: impl Into<String>, file: impl Into<String>) -> Self {
         Self {
+            emoji: None,
+            bank: String::new(),
             id: ulid::Ulid::generate().to_string(),
             name: name.into(),
             file: file.into(),
@@ -316,7 +326,7 @@ const CONFIG_STEPS: &[Step] = &[
     // 1 → 2: added [effects] (defaults to none)
     |_t| {},
 ];
-const LIBRARY_STEPS: &[Step] = &[|_t| {}];
+const LIBRARY_STEPS: &[Step] = &[|_t| {}, |_t| {}];
 
 fn migrate(
     path: &Path,

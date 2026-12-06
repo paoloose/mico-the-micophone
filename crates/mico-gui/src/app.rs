@@ -26,6 +26,8 @@ pub struct ClipEditor {
     pub retrigger: RetriggerName,
     pub hotkey: String,
     pub color: String,
+    pub emoji: String,
+    pub emoji_search: String,
 }
 
 impl ClipEditor {
@@ -37,6 +39,8 @@ impl ClipEditor {
             route: c.route,
             retrigger: c.retrigger,
             hotkey: c.hotkey.clone().unwrap_or_default(),
+            emoji: c.emoji.clone().unwrap_or_default(),
+            emoji_search: String::new(),
             color: c.color.clone().unwrap_or_default(),
         }
     }
@@ -892,6 +896,7 @@ impl MicoApp {
                     retrigger: Some(ed.retrigger),
                     hotkey: Some(opt(&ed.hotkey)),
                     color: Some(opt(&ed.color)),
+                    emoji: Some(opt(&ed.emoji)),
                 },
             });
         } else if !open {

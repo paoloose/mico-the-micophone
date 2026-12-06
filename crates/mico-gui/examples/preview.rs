@@ -29,6 +29,8 @@ fn dev(name: &str, desc: &str, class: &str, api: &str) -> Device {
 
 fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> ClipInfo {
     ClipInfo {
+        bank: String::new(),
+        emoji: None,
         id: id.into(),
         name: name.into(),
         file: format!("{id}.wav"),

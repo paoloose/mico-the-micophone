@@ -94,6 +94,8 @@ fn status(consumers: u32, warnings: Vec<String>) -> Status {
 
 fn clip(id: &str, name: &str) -> ClipInfo {
     ClipInfo {
+        bank: String::new(),
+        emoji: None,
         id: id.into(),
         name: name.into(),
         file: format!("{id}.wav"),

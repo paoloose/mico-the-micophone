@@ -420,6 +420,7 @@ fn run(cli: Cli) -> Res<()> {
                 retrigger: retrigger.map(Into::into),
                 hotkey: opt(hotkey),
                 color: opt(color),
+                emoji: None,
             };
             if let Response::Clip(info) = req(&mut c, Request::UpdateClip { clip, patch })? {
                 if json {

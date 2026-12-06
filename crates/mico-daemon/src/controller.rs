@@ -614,6 +614,12 @@ impl Controller {
                     self.send_to(client, ServerEnvelope::ok(rid, Response::Ok));
                     self.send_to(client, ServerEnvelope::event(Event::Status(st)));
                     self.send_to(client, ServerEnvelope::event(Event::Clips { clips }));
+                    self.send_to(
+                        client,
+                        ServerEnvelope::event(Event::Banks {
+                            names: self.soundboard.banks().to_vec(),
+                        }),
+                    );
                     self.send_to(client, ServerEnvelope::event(Event::Devices { devices }));
                     if let Some(fx) = &self.fx {
                         let effects = fx.info();
@@ -626,6 +632,28 @@ impl Controller {
             Request::ListClips => ok(Response::Clips {
                 clips: self.soundboard.list(),
             }),
+            Request::EditBoard { edit } => match self.soundboard.edit_board(edit) {
+                Ok(()) => {
+                    self.broadcast(
+                        Topic::State,
+                        Event::Banks {
+                            names: self.soundboard.banks().to_vec(),
+                        },
+                    );
+                    self.broadcast_clips();
+                    ok(Response::Ok)
+                }
+                Err(e) => Some(clip_error(rid, e)),
+            },
+            Request::ImportToBank { path, bank } => {
+                match self.soundboard.import_to_bank(&path, None, &bank) {
+                    Ok(id) => {
+                        self.pending_imports.insert(id, (client, rid));
+                        None
+                    }
+                    Err(e) => Some(clip_error(rid, e)),
+                }
+            }
             Request::ImportClip { path, name } => match self.soundboard.import(&path, name) {
                 Ok(id) => {
                     self.pending_imports.insert(id, (client, rid));

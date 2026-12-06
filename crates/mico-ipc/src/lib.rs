@@ -139,10 +139,33 @@ pub enum Topic {
     Voices,
 }
 
+/// Empty bank identifiers refer to the permanent Library bank.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BoardEdit {
+    Create {
+        name: String,
+    },
+    Delete {
+        bank: String,
+    },
+    MoveBank {
+        bank: String,
+        before: Option<String>,
+    },
+    MovePad {
+        clip: String,
+        bank: String,
+        before: Option<String>,
+    },
+}
+
 /// Fields of a clip that can be changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipPatch {
+    #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub emoji: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,6 +211,14 @@ pub enum Request {
         topics: Vec<Topic>,
     },
     ListClips,
+    EditBoard {
+        edit: BoardEdit,
+    },
+    ImportToBank {
+        path: String,
+        bank: String,
+    },
+
     /// Copies the file into the library.
     ImportClip {
         path: String,
@@ -347,6 +378,11 @@ impl Device {
 /// A clip in the library.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClipInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bank: String,
+
     pub id: String,
     pub name: String,
     pub file: String,
@@ -489,6 +525,9 @@ pub struct PluginProblem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    Banks {
+        names: Vec<String>,
+    },
     Meters(Meters),
     Status(Status),
     Clips {

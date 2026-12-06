@@ -5,6 +5,8 @@
 //! protocol replies and broadcasts the clip list when it changes. The engine is passed into
 //! the calls that use it (the controller replaces the engine when the backend restarts).
 
+mod banks;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
@@ -274,6 +276,8 @@ impl Soundboard {
         let e = self.library.clips.iter().find(|c| c.id == id)?;
         let l = self.clips.get(id);
         Some(ClipInfo {
+            bank: e.bank.clone(),
+            emoji: e.emoji.clone(),
             id: e.id.clone(),
             name: e.name.clone(),
             file: e.file.clone(),
@@ -345,6 +349,16 @@ impl Soundboard {
     /// Copies `path` into the clips folder, adds it to the library and starts loading it.
     /// Returns the new clip's id; [`Soundboard::finish_import`] completes it once loaded.
     pub fn import(&mut self, path: &str, name: Option<String>) -> Result<String, Error> {
+        self.import_to_bank(path, name, "")
+    }
+
+    pub fn import_to_bank(
+        &mut self,
+        path: &str,
+        name: Option<String>,
+        bank: &str,
+    ) -> Result<String, Error> {
+        self.require_bank(bank)?;
         let src = Path::new(path);
         if !src.is_file() {
             return Err(Error::ImportFailed(format!("{path} is not a file")));
@@ -361,6 +375,7 @@ impl Soundboard {
             .unwrap_or("audio")
             .to_lowercase();
         let mut entry = ClipEntry::new(name, String::new());
+        entry.bank = bank.into();
         entry.file = format!("{}.{}", entry.id, ext);
         let dest = self.paths.clip_file(&entry.file);
         if let Err(e) =
@@ -433,6 +448,13 @@ impl Soundboard {
     /// Changes a clip's settings.
     pub fn update(&mut self, key: &str, p: ClipPatch) -> Result<ClipInfo, Error> {
         let id = self.id_of(key)?;
+        if p.emoji
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
+        {
+            return Err(Error::BadRequest("invalid emoji".into()));
+        }
         if let Some(n) = &p.name {
             let n = n.trim();
             if n.is_empty() {
@@ -469,6 +491,9 @@ impl Soundboard {
         }
         if let Some(h) = p.hotkey {
             e.hotkey = h;
+        }
+        if let Some(emoji) = p.emoji {
+            e.emoji = emoji;
         }
         if let Some(c) = p.color {
             e.color = c;
