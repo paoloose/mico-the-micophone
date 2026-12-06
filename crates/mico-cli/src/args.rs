@@ -33,6 +33,16 @@ pub enum Cmd {
         #[arg(long, value_enum)]
         route: Option<RouteArg>,
     },
+    /// List individual sounds currently playing or paused.
+    Playing,
+    /// Control one playback instance (see `mico playing` for IDs).
+    Transport {
+        playback: u64,
+        #[command(subcommand)]
+        action: TransportCmd,
+    },
+    /// Cancel a clip that is still being prepared.
+    CancelImport { clip: String },
     /// Stop a clip, or every clip when none is given.
     Stop { clip: Option<String> },
     /// List clips in the library.
@@ -148,6 +158,39 @@ pub enum Cmd {
         #[arg(value_enum)]
         action: DaemonAction,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TransportCmd {
+    /// Fade out and hold the playhead.
+    Pause,
+    /// Resume a paused playback.
+    Resume,
+    /// Jump to a position in seconds.
+    Seek { secs: f64 },
+    /// Enable or disable looping.
+    Loop {
+        #[arg(value_enum)]
+        state: LoopArg,
+    },
+    /// Adjust this playback's volume in dB.
+    Gain {
+        #[arg(allow_hyphen_values = true)]
+        db: f32,
+    },
+    /// Change where this playback is heard.
+    Route {
+        #[arg(value_enum)]
+        route: RouteArg,
+    },
+    /// Stop this playback.
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum LoopArg {
+    On,
+    Off,
 }
 
 #[derive(Subcommand, Debug)]

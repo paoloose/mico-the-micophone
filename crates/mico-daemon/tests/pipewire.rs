@@ -207,7 +207,7 @@ fn clips_play_into_the_virtual_mic() {
             route: None
         })
         .unwrap(),
-        Response::Ok
+        Response::Played { playback: Some(_) }
     ));
     std::thread::sleep(Duration::from_millis(1600));
     let audio = rec.finish().unwrap();
@@ -932,4 +932,194 @@ fn lsp_clap_bundle_is_scanned_and_compresses_the_live_mic() {
         })
     );
     assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+}
+
+#[test]
+fn streamed_playback_instances_keep_independent_transport() {
+    use mico_ipc::{Event, PlaybackState, Topic, Transport};
+
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    let bg = write_clip(stack.dir(), "bed", CLIP_HZ, CLIP_DB - 6.0, 62.0);
+    import(&mut c, &bg, "bed");
+    c.request(Request::UpdateClip {
+        clip: "bed".into(),
+        patch: mico_ipc::ClipPatch {
+            retrigger: Some(mico_ipc::RetriggerName::Overlap),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+
+    let start = |c: &mut Client, route| match c
+        .request(Request::Play {
+            clip: "bed".into(),
+            gain_db: None,
+            route: Some(route),
+        })
+        .unwrap()
+    {
+        Response::Played { playback: Some(id) } => id,
+        reply => panic!("unexpected reply {reply:?}"),
+    };
+    let change = |c: &mut Client, id, action| match c
+        .request(Request::Transport {
+            playback: id,
+            action,
+        })
+        .unwrap()
+    {
+        Response::Playbacks { playbacks } => playbacks,
+        reply => panic!("unexpected reply {reply:?}"),
+    };
+    let mic = start(&mut c, RouteName::Mic);
+    let local = start(&mut c, RouteName::Monitor);
+    assert_ne!(mic, local);
+    change(&mut c, local, Transport::Pause);
+    change(&mut c, local, Transport::Seek { secs: 37.5 });
+    change(&mut c, mic, Transport::Seek { secs: 61.75 });
+    change(&mut c, mic, Transport::Loop { on: true });
+    change(&mut c, mic, Transport::Gain { db: -4.0 });
+    change(
+        &mut c,
+        mic,
+        Transport::Route {
+            route: RouteName::Both,
+        },
+    );
+
+    // A reconnect gets the full snapshot, including the paused instance's seek.
+    let mut second = connect(&d.socket);
+    second
+        .request(Request::Subscribe {
+            topics: vec![Topic::Voices],
+        })
+        .unwrap();
+    let Some(Event::Playbacks { playbacks }) =
+        second.next_event(Some(Duration::from_secs(3))).unwrap()
+    else {
+        panic!("missing playback snapshot")
+    };
+    assert_eq!(playbacks.len(), 2);
+    let a = playbacks.iter().find(|p| p.id == mic).unwrap();
+    assert_eq!(a.gain_db, -4.0);
+    assert_eq!(a.route, RouteName::Both);
+    assert!(a.looping);
+    let b = playbacks.iter().find(|p| p.id == local).unwrap();
+    assert_eq!(b.state, PlaybackState::Paused);
+    assert_eq!(b.position_secs, 37.5);
+    let end = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(
+            std::time::Instant::now() < end,
+            "no playhead advanced after the loop"
+        );
+        if let Some(Event::Positions { positions }) =
+            second.next_event(Some(Duration::from_millis(500))).unwrap()
+            && positions
+                .iter()
+                .any(|p| p.id == mic && (0.1..6.0).contains(&p.secs))
+        {
+            assert!(
+                positions.iter().all(|p| p.id != local),
+                "paused instance advanced"
+            );
+            break;
+        }
+    }
+
+    change(&mut c, local, Transport::Resume);
+    change(&mut c, mic, Transport::Stop);
+    assert!(wait_until(
+        Duration::from_secs(3),
+        || matches!(c.request(Request::ListPlaybacks).unwrap(), Response::Playbacks {playbacks}
+            if playbacks.len() == 1 && playbacks[0].id == local
+                && playbacks[0].position_secs > 37.5)
+    ));
+
+    if let Some(cli) = std::env::var_os("MICO_CLI_BIN") {
+        let listing = stack
+            .cmd(&cli)
+            .args(["--no-start", "--json", "playing"])
+            .output()
+            .unwrap();
+        assert!(listing.status.success(), "{listing:?}");
+        let inspected: Vec<mico_ipc::PlaybackInfo> =
+            serde_json::from_slice(&listing.stdout).unwrap();
+        assert_eq!(inspected[0].id, local);
+        let stopped = stack
+            .cmd(cli)
+            .args(["--no-start", "transport", &local.to_string(), "stop"])
+            .output()
+            .unwrap();
+        assert!(stopped.status.success(), "{stopped:?}");
+    } else {
+        change(&mut c, local, Transport::Stop);
+    }
+    assert!(wait_until(
+        Duration::from_secs(3),
+        || matches!(c.request(Request::ListPlaybacks).unwrap(), Response::Playbacks {playbacks}
+            if playbacks.is_empty())
+    ));
+}
+
+#[test]
+fn protocol_1_1_keeps_the_original_play_reply() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    use mico_ipc::{ENVELOPE_VERSION, Proto, RequestEnvelope, ServerEnvelope, decode, encode};
+
+    let Some(stack) = stack() else { return };
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    let mut c = connect(&d.socket);
+    import(
+        &mut c,
+        &write_clip(stack.dir(), "ping", CLIP_HZ, CLIP_DB, 0.1),
+        "ping",
+    );
+
+    let mut old = BufReader::new(UnixStream::connect(&d.socket).unwrap());
+    old.get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut send = |id, req| {
+        writeln!(
+            old.get_mut(),
+            "{}",
+            encode(&RequestEnvelope {
+                v: ENVELOPE_VERSION,
+                id,
+                req
+            })
+            .trim_end()
+        )
+        .unwrap();
+        let mut line = String::new();
+        old.read_line(&mut line).unwrap();
+        decode::<ServerEnvelope>(&line).unwrap().ok
+    };
+    assert!(matches!(
+        send(
+            1,
+            Request::Hello {
+                proto: Proto { major: 1, minor: 1 },
+                client: "legacy".into()
+            }
+        ),
+        Some(Response::Welcome { .. })
+    ));
+    assert_eq!(
+        send(
+            2,
+            Request::Play {
+                clip: "ping".into(),
+                gain_db: None,
+                route: None
+            }
+        ),
+        Some(Response::Ok)
+    );
 }

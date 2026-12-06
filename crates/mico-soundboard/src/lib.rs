@@ -15,6 +15,7 @@ mod banks;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -161,11 +162,13 @@ struct LoadedClip {
     /// Set while loading; cancels it.
     cancel: Option<Arc<AtomicBool>>,
     preparing: Option<Preparing>,
+    pending_import: bool,
 }
 
 struct LoadJob {
     clip: String,
     path: PathBuf,
+    source: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -178,28 +181,18 @@ fn load_clip(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32, &'static str),
 ) -> LoadResult {
-    let r = mico_clip::import(
-        path,
-        ClipId(0),
-        cache,
-        opts,
-        &mut mico_clip::Control {
-            cancel: Some(cancel),
-            progress,
-        },
-    );
-    match r {
+    let mut ctl = mico_clip::Control {
+        cancel: Some(cancel),
+        progress,
+    };
+    match mico_clip::import(path, ClipId(0), cache, opts, &mut ctl) {
         Ok(i) => Ok(Loaded {
             prepared: i.prepared,
             info: i.info,
             cache: Some(i.cache),
         }),
         Err(e @ ClipError::Cache { .. }) => {
-            let short = ImportOptions {
-                max_seconds: opts.stream_secs,
-                ..*opts
-            };
-            match mico_clip::load(path, ClipId(0), None, &short) {
+            match mico_clip::preload_short(path, ClipId(0), opts, &mut ctl) {
                 Ok((data, info)) => {
                     tracing::warn!(error = %e, "clip cache unusable; loaded into memory");
                     Ok(Loaded {
@@ -208,10 +201,82 @@ fn load_clip(
                         cache: None,
                     })
                 }
+                Err(ClipError::Cancelled) => Err(ClipError::Cancelled.to_string()),
                 Err(_) => Err(e.to_string()),
             }
         }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+fn load_job(
+    job: &LoadJob,
+    cache: &Path,
+    opts: &ImportOptions,
+    progress: &mut dyn FnMut(f32, &'static str),
+) -> LoadResult {
+    let Some(source) = job.source.as_ref() else {
+        return load_clip(&job.path, cache, opts, &job.cancel, progress);
+    };
+    let copying = |e| format!("cannot copy {}: {e}", source.display());
+    let parent = job.path.parent().expect("clip file in clips directory");
+    let suffix = job
+        .path
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    std::fs::create_dir_all(parent).map_err(copying)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(".mico-import-")
+        .suffix(&suffix)
+        .tempfile_in(parent)
+        .map_err(copying)?;
+    copy_input(source, staged.as_file_mut(), &job.cancel, progress).map_err(copying)?;
+    let loaded = load_clip(staged.path(), cache, opts, &job.cancel, &mut |f, stage| {
+        progress(0.05 + f * 0.95, stage);
+    })?;
+    staged.as_file().sync_all().map_err(copying)?;
+    if job.cancel.load(Ordering::Acquire) {
+        return Err(ClipError::Cancelled.to_string());
+    }
+    staged
+        .persist_noclobber(&job.path)
+        .map_err(|e| copying(e.error))?;
+    if job.cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&job.path);
+        return Err(ClipError::Cancelled.to_string());
+    }
+    Ok(loaded)
+}
+
+fn copy_input(
+    source: &Path,
+    destination: &mut std::fs::File,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32, &'static str),
+) -> io::Result<()> {
+    let mut input = std::fs::File::open(source)?;
+    let total = input.metadata()?.len().max(1);
+    let mut buf = vec![0u8; 64 * 1024];
+    let (mut copied, mut reported) = (0u64, 0.0f32);
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "import cancelled",
+            ));
+        }
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        destination.write_all(&buf[..n])?;
+        copied += n as u64;
+        let fraction = (copied as f32 / total as f32).min(1.0);
+        if fraction - reported >= 0.2 {
+            reported = fraction;
+            progress(fraction * 0.05, "copying");
+        }
     }
 }
 
@@ -263,7 +328,7 @@ fn spawn_loaders(
                             );
                         }
                     };
-                    let result = load_clip(&job.path, &cache, &opts, &job.cancel, &mut report);
+                    let result = load_job(&job, &cache, &opts, &mut report);
                     let go_on = done.lock().map(|d| d(job.clip, result)).unwrap_or(false);
                     if !go_on {
                         stop.store(true, Ordering::Relaxed);
@@ -286,7 +351,12 @@ fn clean_cache(dir: PathBuf) {
             };
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".part") || name.ends_with("-v1.pcm") || name.ends_with(".tmp") {
+                let stale_partial = (name.ends_with(".part") || name.ends_with(".tmp"))
+                    && e.metadata().and_then(|m| m.modified()).is_ok_and(|m| {
+                        m.elapsed()
+                            .is_ok_and(|age| age > Duration::from_secs(24 * 60 * 60))
+                    });
+                if stale_partial || name.ends_with("-v1.pcm") {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -373,7 +443,7 @@ impl Soundboard {
         clean_cache(paths.cache_dir.clone());
         let ids: Vec<String> = sb.library.clips.iter().map(|e| e.id.clone()).collect();
         for id in ids {
-            sb.queue_load(&id);
+            sb.queue_load(&id, None);
         }
         (sb, warning)
     }
@@ -396,12 +466,13 @@ impl Soundboard {
                 error: None,
                 cancel: None,
                 preparing: None,
+                pending_import: false,
             },
         );
         key
     }
 
-    fn queue_load(&mut self, clip: &str) {
+    fn queue_load(&mut self, clip: &str, source: Option<PathBuf>) {
         let Some(entry) = self.library.clips.iter().find(|e| e.id == clip) else {
             return;
         };
@@ -410,10 +481,12 @@ impl Soundboard {
         let cancel = Arc::new(AtomicBool::new(false));
         if let Some(l) = self.clips.get_mut(clip) {
             l.cancel = Some(cancel.clone());
+            l.pending_import = source.is_some();
         }
         let _ = self.loader.send(LoadJob {
             clip: clip.to_string(),
             path,
+            source,
             cancel,
         });
     }
@@ -432,7 +505,7 @@ impl Soundboard {
         let id = self.id_of(key)?;
         match self.clips.get(&id).and_then(|l| l.cancel.as_ref()) {
             Some(c) => {
-                c.store(true, Ordering::Relaxed);
+                c.store(true, Ordering::Release);
                 Ok(())
             }
             None => Err(Error::NotPreparing(format!(
@@ -443,9 +516,20 @@ impl Soundboard {
 
     /// Stores the result of a background load.
     pub fn clip_loaded(&mut self, clip: &str, result: LoadResult) {
-        let key = self.key_for(clip);
-        let entry = self.clips.get_mut(clip).expect("inserted by key_for");
-        entry.cancel = None;
+        let Some(entry) = self.clips.get_mut(clip) else {
+            // The user removed the clip while its worker was finishing.
+            return;
+        };
+        let key = entry.key;
+        let cancelled = entry
+            .cancel
+            .take()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        let result = if cancelled {
+            Err(ClipError::Cancelled.to_string())
+        } else {
+            result
+        };
         entry.preparing = None;
         match result {
             Ok(l) => {
@@ -481,7 +565,16 @@ impl Soundboard {
         clip: &str,
     ) -> Result<ClipInfo, Error> {
         match self.info(clip) {
-            Some(info) if info.loaded => Ok(info),
+            Some(info) if info.loaded => {
+                let entry = self.clips.get_mut(clip).expect("loaded clip");
+                if std::mem::take(&mut entry.pending_import)
+                    && let Err(e) = self.write_library(&self.library)
+                {
+                    self.remove_entry(engine, clip);
+                    return Err(Error::ImportFailed(e.to_string()));
+                }
+                Ok(info)
+            }
             Some(info) => {
                 let msg = info.error.clone().unwrap_or_default();
                 self.remove_entry(engine, clip);
@@ -551,9 +644,20 @@ impl Soundboard {
         if !self.writable {
             return;
         }
-        if let Err(e) = mico_config::save_library(&self.paths.library_file, &self.library) {
+        if let Err(e) = self.write_library(&self.library) {
             tracing::error!(error = %e, "cannot save the clip library");
         }
+    }
+
+    fn write_library(&self, library: &Library) -> Result<(), mico_config::ConfigError> {
+        if self.clips.values().all(|l| !l.pending_import) {
+            return mico_config::save_library(&self.paths.library_file, library);
+        }
+        let mut on_disk = library.clone();
+        on_disk
+            .clips
+            .retain(|c| self.clips.get(&c.id).is_none_or(|l| !l.pending_import));
+        mico_config::save_library(&self.paths.library_file, &on_disk)
     }
 
     fn id_of(&self, key: &str) -> Result<String, Error> {
@@ -564,6 +668,9 @@ impl Soundboard {
     }
 
     fn remove_entry(&mut self, engine: &mut EngineController, id: &str) {
+        if let Some(cancel) = self.clips.get(id).and_then(|l| l.cancel.as_ref()) {
+            cancel.store(true, Ordering::Release);
+        }
         if let Some(pos) = self.library.clips.iter().position(|c| c.id == id) {
             let e = self.library.clips.remove(pos);
             let path = self.paths.clip_file(&e.file);
@@ -574,9 +681,6 @@ impl Soundboard {
         if let Some(l) = self.clips.remove(id) {
             let _ = engine.send(Command::Stop { key: l.key });
             self.keys.remove(&l.key);
-            if let Some(c) = &l.cancel {
-                c.store(true, Ordering::Relaxed);
-            }
             // the decoded audio, unless another clip has the same content (playing streams
             // keep their open file)
             if let Some(cache) = l.cache
@@ -604,6 +708,9 @@ impl Soundboard {
         bank: &str,
     ) -> Result<String, Error> {
         self.require_bank(bank)?;
+        if !self.writable {
+            return Err(Error::BadRequest("clip library is read-only".into()));
+        }
         let src = Path::new(path);
         if !src.is_file() {
             return Err(Error::ImportFailed(format!("{path} is not a file")));
@@ -622,16 +729,9 @@ impl Soundboard {
         let mut entry = ClipEntry::new(name, String::new());
         entry.bank = bank.into();
         entry.file = format!("{}.{}", entry.id, ext);
-        let dest = self.paths.clip_file(&entry.file);
-        if let Err(e) =
-            std::fs::create_dir_all(&self.paths.clips_dir).and_then(|_| std::fs::copy(src, &dest))
-        {
-            return Err(Error::ImportFailed(format!("cannot copy {path}: {e}")));
-        }
         let id = entry.id.clone();
         self.library.clips.push(entry);
-        self.save();
-        self.queue_load(&id);
+        self.queue_load(&id, Some(src.to_owned()));
         Ok(id)
     }
 
@@ -705,6 +805,11 @@ impl Soundboard {
         }))
     }
 
+    /// The id of the clip `key` (id, name or unique prefix) refers to.
+    pub fn resolve(&self, key: &str) -> Result<String, Error> {
+        self.id_of(key)
+    }
+
     /// The clip a voice group belongs to.
     pub fn clip_of(&self, key: VoiceKey) -> Option<&str> {
         self.keys.get(&key).map(String::as_str)
@@ -719,13 +824,15 @@ impl Soundboard {
     pub fn stop(&self, engine: &mut EngineController, key: &str) -> Result<(), Error> {
         let id = self.id_of(key)?;
         if let Some(l) = self.clips.get(&id) {
-            let _ = engine.send(Command::Stop { key: l.key });
+            engine
+                .send(Command::Stop { key: l.key })
+                .map_err(|_| Error::Busy)?;
         }
         Ok(())
     }
 
-    pub fn stop_all(&self, engine: &mut EngineController) {
-        let _ = engine.send(Command::StopAll);
+    pub fn stop_all(&self, engine: &mut EngineController) -> Result<(), Error> {
+        engine.send(Command::StopAll).map_err(|_| Error::Busy)
     }
 
     /// Removes a clip from the library (and its copied file).
@@ -808,9 +915,10 @@ impl Soundboard {
                     *n = n.saturating_sub(1);
                     if *n == 0 {
                         self.playing.remove(&id);
+                        return Some((id, false));
                     }
                 }
-                Some((id, false))
+                None
             }
             EngineEvent::VoiceStolen { .. } | EngineEvent::VoiceDropped { .. } => None,
         }

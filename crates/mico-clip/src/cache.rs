@@ -18,11 +18,11 @@
 //! 64  samples   f32 LE, interleaved
 //! ```
 //!
-//! A file is written as `<name>.part` and renamed when complete, so a crash, a cancel or a
+//! A file is written to a unique temporary path and renamed when complete, so a crash, cancel or
 //! full disk never leaves a truncated cache behind.
 
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -81,7 +81,10 @@ pub fn read_header(path: &Path) -> Option<Cached> {
     if !(1..=2).contains(&channels)
         || rate != ENGINE_RATE
         || frames == 0
-        || len != HEADER_LEN + frames * channels as u64 * 4
+        || frames
+            .checked_mul(channels as u64 * 4)
+            .and_then(|data| data.checked_add(HEADER_LEN))
+            != Some(len)
     {
         return None;
     }
@@ -102,6 +105,66 @@ pub fn load_memory(c: &Cached, id: ClipId) -> Result<ClipData, ClipError> {
     };
     let mut f = File::open(&c.path).map_err(io)?;
     f.seek(SeekFrom::Start(HEADER_LEN)).map_err(io)?;
+    read_memory(c, id, f).map_err(io)
+}
+
+/// Decodes a short clip even when the cache directory is unavailable. The same incremental
+/// converter writes to a bounded in-memory buffer, so a long source aborts at the limit.
+pub fn prepare_memory(
+    path: &Path,
+    id: ClipId,
+    max_secs: f64,
+    ctl: &mut Control,
+) -> Result<(ClipData, Cached), ClipError> {
+    let max_frames = (f64::from(ENGINE_RATE) * max_secs) as usize;
+    let limit = (HEADER_LEN as usize).saturating_add(max_frames.saturating_mul(8));
+    let mut memory = BoundedMemory {
+        cursor: Cursor::new(Vec::new()),
+        limit,
+    };
+    let c = decode_into(path, &mut memory, ctl)?;
+    if c.duration_secs() > max_secs {
+        return Err(ClipError::TooLong {
+            path: path.to_owned(),
+            seconds: c.duration_secs(),
+            limit: max_secs,
+        });
+    }
+    memory.cursor.set_position(HEADER_LEN);
+    let clip = read_memory(&c, id, memory.cursor).map_err(|source| ClipError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok((clip, c))
+}
+
+struct BoundedMemory {
+    cursor: Cursor<Vec<u8>>,
+    limit: usize,
+}
+
+impl Write for BoundedMemory {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.cursor.position().saturating_add(bytes.len() as u64) > self.limit as u64 {
+            return Err(io::Error::other(
+                "clip exceeds the in-memory fallback capacity",
+            ));
+        }
+        self.cursor.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for BoundedMemory {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(position)
+    }
+}
+
+fn read_memory(c: &Cached, id: ClipId, mut f: impl Read) -> io::Result<ClipData> {
     let frames = c.frames as usize;
     let ch = c.channels as usize;
     let mut planes = vec![Vec::with_capacity(frames); ch];
@@ -110,7 +173,7 @@ pub fn load_memory(c: &Cached, id: ClipId) -> Result<ClipData, ClipError> {
     let mut idx = 0usize;
     while left > 0 {
         let n = buf.len().min(left);
-        f.read_exact(&mut buf[..n]).map_err(io)?;
+        f.read_exact(&mut buf[..n])?;
         for b in buf[..n].chunks_exact(4) {
             planes[idx % ch].push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
             idx += 1;
@@ -155,35 +218,23 @@ pub fn prepare(path: &Path, cache_dir: &Path, ctl: &mut Control) -> Result<Cache
         source,
     };
     std::fs::create_dir_all(cache_dir).map_err(cache_err)?;
-    let part = dest.with_extension("part");
-    let file = File::create(&part).map_err(|source| ClipError::Cache {
-        path: part.clone(),
-        source,
+    let pending = tempfile::Builder::new()
+        .prefix(".mico-cache-")
+        .suffix(".part")
+        .tempfile_in(cache_dir)
+        .map_err(cache_err)?;
+    let mut c = decode_into(path, pending.as_file(), ctl).map_err(|e| match e {
+        ClipError::Cache { path, source } if path.as_os_str().is_empty() => cache_err(source),
+        e => e,
     })?;
-    let r = decode_into(path, &file, ctl)
-        .map_err(|e| match e {
-            ClipError::Cache { path, source } if path.as_os_str().is_empty() => ClipError::Cache {
-                path: dest.clone(),
-                source,
-            },
-            e => e,
-        })
-        .and_then(|c| {
-            // a full disk may only show when the data reaches it
-            file.sync_all().map_err(cache_err)?;
-            std::fs::rename(&part, &dest).map_err(cache_err)?;
-            Ok(c)
-        });
-    match r {
-        Ok(mut c) => {
-            c.path = dest;
-            Ok(c)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
-        }
+    if ctl.cancelled() {
+        return Err(ClipError::Cancelled);
     }
+    // A full disk may only show when the data reaches it.
+    pending.as_file().sync_all().map_err(cache_err)?;
+    pending.persist(&dest).map_err(|err| cache_err(err.error))?;
+    c.path = dest;
+    Ok(c)
 }
 
 fn hash_with_progress(path: &Path, ctl: &mut Control) -> Result<String, ClipError> {
@@ -429,7 +480,12 @@ impl<W: Write + Seek> Pipeline<W> {
             frames_in: 0,
             frames_out: 0,
             writer,
-            meter: ebur128::EbuR128::new(channels as u32, ENGINE_RATE, ebur128::Mode::I).ok(),
+            meter: ebur128::EbuR128::new(
+                channels as u32,
+                ENGINE_RATE,
+                ebur128::Mode::I | ebur128::Mode::HISTOGRAM,
+            )
+            .ok(),
             peak: 0.0,
             scratch: Vec::new(),
         })

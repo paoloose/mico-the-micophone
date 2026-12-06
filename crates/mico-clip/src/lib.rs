@@ -388,6 +388,26 @@ pub fn import(
     })
 }
 
+/// Fall back to memory if the cache could not be written, only for clips below the streaming threshold.
+pub fn preload_short(
+    path: &Path,
+    id: ClipId,
+    opts: &ImportOptions,
+    ctl: &mut Control,
+) -> Result<(ClipData, ClipInfo), ClipError> {
+    let (clip, facts) = cache::prepare_memory(path, id, opts.stream_secs, ctl)?;
+    let gain_db = norm_gain_db(facts.loudness_lufs, facts.peak, opts);
+    let info = ClipInfo {
+        frames: facts.frames as usize,
+        channels: facts.channels,
+        duration_secs: facts.duration_secs(),
+        loudness_lufs: facts.loudness_lufs,
+        norm_gain_db: gain_db,
+        peak: facts.peak,
+    };
+    Ok((clip.with_norm_gain(10f64.powf(gain_db / 20.0) as f32), info))
+}
+
 /// Loads a clip ready for the engine.
 pub fn load(
     path: &Path,

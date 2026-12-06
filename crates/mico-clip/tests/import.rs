@@ -474,3 +474,33 @@ fn an_hour_long_source_imports_with_bounded_memory_and_streams_twice() {
     assert!((level(300.0) - 0.25).abs() < 0.02, "{}", level(300.0));
     assert!(level(700.0) < 0.01, "{}", level(700.0));
 }
+
+#[test]
+fn two_workers_preparing_the_same_content_publish_a_valid_cache() {
+    use std::sync::Barrier;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same.wav");
+    write_wav(&path, 44_100, 2, 44_100, sine(44_100, 1000.0, 0.2));
+    let output = dir.path().join("cache");
+    let barrier = Barrier::new(2);
+    let (a, b) = std::thread::scope(|scope| {
+        let prepare = || {
+            barrier.wait();
+            cache::prepare(
+                &path,
+                &output,
+                &mut Control {
+                    cancel: None,
+                    progress: &mut quiet(),
+                },
+            )
+            .unwrap()
+        };
+        let a = scope.spawn(prepare);
+        let b = scope.spawn(prepare);
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!(a, b);
+    assert_eq!(cache::read_header(&a.path), Some(a));
+    assert_eq!(std::fs::read_dir(output).unwrap().count(), 1);
+}

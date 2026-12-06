@@ -130,7 +130,7 @@ fn browser_captures_mico_mic_like_a_video_call() {
                         route: None
                     })
                     .unwrap(),
-                    Response::Ok
+                    Response::Played { playback: Some(_) }
                 ));
                 writeln!(stdin, "go").unwrap();
             }

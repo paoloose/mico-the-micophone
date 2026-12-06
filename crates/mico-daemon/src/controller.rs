@@ -1,5 +1,8 @@
 //! The controller: single owner of all daemon state.
 
+#[path = "playback.rs"]
+mod playback;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -48,12 +51,18 @@ pub enum Msg {
         clip: String,
         result: mico_soundboard::LoadResult,
     },
+    /// A slow clip load (a long file) is progressing.
+    ClipProgress {
+        clip: String,
+        progress: mico_ipc::Preparing,
+    },
     PluginsScanned(Result<Catalog, String>),
     Tick,
     Shutdown,
 }
 
 struct Client {
+    protocol_minor: u32,
     tx: mpsc::Sender<ServerEnvelope>,
     topics: HashSet<Topic>,
 }
@@ -95,6 +104,8 @@ pub struct Controller {
     mic_holders: HashSet<ClientId>,
     /// Debounced configuration save (effect controls change many times a second).
     config_save_at: Option<Instant>,
+    /// Playback instances (Now Playing).
+    playbacks: playback::Playbacks,
 }
 
 /// Where Mico's own plugins are found in a development build: `target/<profile>/` holds
@@ -244,10 +255,14 @@ impl Controller {
             }
         };
         let loaded_tx = tx.clone();
-        let (soundboard, library_warning) = Soundboard::open(
+        let progress_tx = tx.clone();
+        let (soundboard, library_warning) = Soundboard::open_with(
             &opts.paths,
             import_options(&config),
             Box::new(move |clip, result| loaded_tx.send(Msg::ClipLoaded { clip, result }).is_ok()),
+            Some(Box::new(move |clip, progress| {
+                let _ = progress_tx.send(Msg::ClipProgress { clip, progress });
+            })),
         );
         warnings.extend(library_warning);
 
@@ -286,6 +301,7 @@ impl Controller {
             next_plugin_check: Instant::now(),
             mic_holders: HashSet::new(),
             config_save_at: None,
+            playbacks: playback::Playbacks::default(),
         };
         c.start_scan();
         c.apply_levels(0);
@@ -397,6 +413,7 @@ impl Controller {
                 self.clients.insert(
                     client,
                     Client {
+                        protocol_minor: 0,
                         tx,
                         topics: HashSet::new(),
                     },
@@ -415,6 +432,7 @@ impl Controller {
             }
             Msg::Backend(e) => self.backend_event(e),
             Msg::ClipLoaded { clip, result } => self.clip_loaded(clip, result),
+            Msg::ClipProgress { clip, progress } => self.clip_progress(clip, progress),
             Msg::PluginsScanned(r) => self.plugins_scanned(r),
             Msg::Tick => self.tick(),
             Msg::Shutdown => self.running = false,
@@ -450,6 +468,7 @@ impl Controller {
         for e in events {
             self.engine_event(e);
         }
+        self.playback_tick();
         if self
             .clients
             .values()
@@ -494,6 +513,7 @@ impl Controller {
         self.engine = engine;
         self.bridge_in = false;
         self.soundboard.engine_restarted();
+        self.playbacks_restarted();
         self.apply_levels(0);
         match self.start_backend(rt) {
             Ok(()) => tracing::info!("audio backend restarted"),
@@ -507,6 +527,7 @@ impl Controller {
     }
 
     fn engine_event(&mut self, e: EngineEvent) {
+        self.playback_engine_event(&e);
         match self.soundboard.engine_event(&e) {
             Some((clip, true)) => self.broadcast(Topic::Voices, Event::ClipStarted { clip }),
             Some((clip, false)) => self.broadcast(Topic::Voices, Event::ClipEnded { clip }),
@@ -595,6 +616,9 @@ impl Controller {
                         ),
                     ));
                 }
+                if let Some(connection) = self.clients.get_mut(&client) {
+                    connection.protocol_minor = proto.minor;
+                }
                 ok(Response::Welcome {
                     proto: PROTO,
                     daemon: env!("CARGO_PKG_VERSION").into(),
@@ -606,6 +630,10 @@ impl Controller {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.topics.extend(topics.iter().copied());
                 }
+                // playback instances: a reconnecting window snaps to this snapshot
+                let voices = topics
+                    .contains(&Topic::Voices)
+                    .then(|| ServerEnvelope::event(self.playbacks_event()));
                 // initial snapshot
                 if topics.contains(&Topic::State) {
                     let st = self.status();
@@ -625,6 +653,14 @@ impl Controller {
                         let effects = fx.info();
                         self.send_to(client, ServerEnvelope::event(Event::Effects { effects }));
                     }
+                    if let Some(v) = voices {
+                        self.send_to(client, v);
+                    }
+                    return None;
+                }
+                if let Some(v) = voices {
+                    self.send_to(client, ServerEnvelope::ok(rid, Response::Ok));
+                    self.send_to(client, v);
                     return None;
                 }
                 ok(Response::Ok)
@@ -649,6 +685,7 @@ impl Controller {
                 match self.soundboard.import_to_bank(&path, None, &bank) {
                     Ok(id) => {
                         self.pending_imports.insert(id, (client, rid));
+                        self.broadcast_clips();
                         None
                     }
                     Err(e) => Some(clip_error(rid, e)),
@@ -657,6 +694,7 @@ impl Controller {
             Request::ImportClip { path, name } => match self.soundboard.import(&path, name) {
                 Ok(id) => {
                     self.pending_imports.insert(id, (client, rid));
+                    self.broadcast_clips();
                     None
                 }
                 Err(e) => Some(clip_error(rid, e)),
@@ -679,21 +717,38 @@ impl Controller {
                 clip,
                 gain_db,
                 route,
-            } => match self
-                .soundboard
-                .play(&mut self.engine, &clip, gain_db, route, 0, &|_| false)
-            {
-                Ok(_) => ok(Response::Ok),
-                Err(e) => Some(clip_error(rid, e)),
-            },
-            Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
-                Ok(()) => ok(Response::Ok),
-                Err(e) => Some(clip_error(rid, e)),
-            },
-            Request::StopAll => {
-                self.soundboard.stop_all(&mut self.engine);
-                ok(Response::Ok)
+            } => {
+                let reply = self.request_play(rid, &clip, gain_db, route);
+                if self
+                    .clients
+                    .get(&client)
+                    .is_some_and(|c| c.protocol_minor < 2)
+                    && matches!(reply.ok, Some(Response::Played { .. }))
+                {
+                    ok(Response::Ok)
+                } else {
+                    Some(reply)
+                }
             }
+            Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
+                Ok(()) => {
+                    self.playbacks_stopped(Some(&clip));
+                    ok(Response::Ok)
+                }
+                Err(e) => Some(clip_error(rid, e)),
+            },
+            Request::StopAll => match self.soundboard.stop_all(&mut self.engine) {
+                Ok(()) => {
+                    self.playbacks_stopped(None);
+                    ok(Response::Ok)
+                }
+                Err(e) => Some(clip_error(rid, e)),
+            },
+            Request::ListPlaybacks => Some(self.request_list_playbacks(rid)),
+            Request::Transport { playback, action } => {
+                Some(self.request_transport(rid, playback, action))
+            }
+            Request::CancelImport { clip } => Some(self.request_cancel_import(rid, &clip)),
             Request::SetLevel { target, db } => {
                 let db = if db.is_nan() {
                     0.0
@@ -839,17 +894,14 @@ impl Controller {
                 }
                 ok(Response::Ok)
             }
-            // Playback instances and routing (protocol 1.2) are being implemented.
-            Request::ListPlaybacks
-            | Request::Transport { .. }
-            | Request::CancelImport { .. }
-            | Request::GetGraph
-            | Request::CheckGraph { .. }
-            | Request::ApplyGraph { .. } => Some(ServerEnvelope::err(
-                rid,
-                ErrorCode::Unavailable,
-                "not supported by this daemon yet",
-            )),
+            // Routing (protocol 1.2) is being implemented.
+            Request::GetGraph | Request::CheckGraph { .. } | Request::ApplyGraph { .. } => {
+                Some(ServerEnvelope::err(
+                    rid,
+                    ErrorCode::Unavailable,
+                    "not supported by this daemon yet",
+                ))
+            }
         }
     }
 

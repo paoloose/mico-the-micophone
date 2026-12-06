@@ -88,7 +88,7 @@ impl Soundboard {
                 next.clips.insert(dest, pad);
             }
         }
-        mico_config::save_library(&self.paths.library_file, &next)
+        self.write_library(&next)
             .map_err(|e| Error::Internal(e.to_string()))?;
         self.library = next;
         Ok(())
