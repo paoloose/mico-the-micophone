@@ -7,3 +7,4 @@
 /e2e/browser/test-results
 /e2e/browser/playwright-report
 *.AppImage
+/.claude/worktrees/
