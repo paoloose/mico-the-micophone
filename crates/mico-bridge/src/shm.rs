@@ -1,32 +1,39 @@
 //! The shared-memory region between the daemon's audio callback and the effects host.
 //!
-//! Layout v1 (all fields native-endian, the region is created by the daemon with
+//! Layout v2 (all fields native-endian, the region is created by the daemon with
 //! `memfd_create` and inherited by the host as fd 4):
 //!
 //! ```text
-//! offset 0     Header (magic, version, rate, channels, ring size, telemetry length,
-//!              then one cache line each for: input write pos, input read pos,
-//!              output write pos, output read pos, heartbeat, host status)
+//! offset 0     Header: magic, version, rate, lanes, ring size, telemetry length, then one
+//!              cache line each for the heartbeat and the host status
+//! next         MAX_LANES lane headers: one cache line each for input write pos, input read
+//!              pos, output write pos, output read pos, and the lane status (output base,
+//!              plugin latency)
 //! next         telemetry: TELEMETRY_LEN × u32 (f32 bit patterns), written by the host
-//! next (64-aligned)  input ring:  RING_FRAMES × channels × f32  (daemon → host)
-//! next (64-aligned)  output ring: RING_FRAMES × channels × f32  (host → daemon)
+//! next (64-aligned)  per lane k: input ring then output ring, each
+//!              RING_FRAMES × 2 channels × f32, interleaved (L R L R …)
 //! ```
 //!
-//! Positions are monotonically increasing sample counters (they never wrap in practice:
-//! 2^64 samples at 48 kHz is millions of years); the ring index is `pos & (RING_FRAMES - 1)`.
-//! Each ring has exactly one producer and one consumer. A side publishes the samples it
-//! wrote (or freed) by storing its own position with `Release` after copying; the other side
-//! loads it with `Acquire` before touching the data.
+//! Every lane is a stereo stream through one ordered list of plugins (see `ToHost::Lane`).
+//! Positions are monotonically increasing frame counters (they never wrap in practice: 2^64
+//! frames at 48 kHz is millions of years); the ring index is `pos & (RING_FRAMES - 1)`. Each
+//! ring has exactly one producer and one consumer. A side publishes the frames it wrote (or
+//! freed) by storing its own position with `Release` after copying; the other side loads it
+//! with `Acquire` before touching the data.
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MICB");
-pub const LAYOUT_VERSION: u32 = 1;
-/// Samples per ring (per channel). Power of two; ~0.68 s at 48 kHz.
-pub const RING_FRAMES: usize = 1 << 15;
-/// Effects one host can run.
+pub const LAYOUT_VERSION: u32 = 2;
+/// Stereo lanes one region carries.
+pub const MAX_LANES: usize = 16;
+/// Channels per lane.
+pub const CHANNELS: usize = 2;
+/// Frames per ring. Power of two; ~0.34 s at 48 kHz.
+pub const RING_FRAMES: usize = 1 << 14;
+/// Effects one host can run (over all lanes).
 pub const MAX_EFFECTS: usize = 16;
 /// Output meters reported per effect.
 pub const MAX_METERS: usize = 8;
@@ -48,13 +55,9 @@ struct Header {
     magic: u32,
     version: u32,
     sample_rate: u32,
-    channels: u32,
+    lanes: u32,
     ring_frames: u32,
     telemetry_len: u32,
-    in_write: Line<AtomicU64>,
-    in_read: Line<AtomicU64>,
-    out_write: Line<AtomicU64>,
-    out_read: Line<AtomicU64>,
     /// Blocks processed by the host; the daemon uses it to tell a hung host from an idle one.
     heartbeat: Line<AtomicU64>,
     status: Line<HostStatus>,
@@ -68,23 +71,38 @@ struct HostStatus {
     /// Telemetry slot + 1 of the effect being processed right now (0: none). Survives a crash,
     /// so the daemon can tell which plugin brought the host down.
     current: AtomicU32,
-    /// Latency of the whole chain in samples.
-    chain_latency: AtomicU32,
+}
+
+#[repr(C)]
+#[derive(Debug, Default)]
+struct LaneHeader {
+    in_write: Line<AtomicU64>,
+    in_read: Line<AtomicU64>,
+    out_write: Line<AtomicU64>,
+    out_read: Line<AtomicU64>,
+    status: Line<LaneStatus>,
+}
+
+#[repr(C)]
+#[derive(Debug, Default)]
+struct LaneStatus {
     /// Output-ring position where the current host process started producing. Output below it
     /// was never written by this host (it skipped stale input on start).
     out_base: AtomicU64,
+    /// Latency of the lane's plugins in frames (the ones that are on).
+    chain_latency: AtomicU32,
 }
 
 const fn align64(n: usize) -> usize {
     (n + 63) & !63
 }
 
-const TELEMETRY_OFF: usize = align64(std::mem::size_of::<Header>());
-const IN_OFF: usize = align64(TELEMETRY_OFF + TELEMETRY_LEN * 4);
-const RING_BYTES: usize = RING_FRAMES * 4;
-const OUT_OFF: usize = align64(IN_OFF + RING_BYTES);
-/// Size of the whole region (mono rings, layout v1).
-pub const REGION_LEN: usize = align64(OUT_OFF + RING_BYTES);
+const LANES_OFF: usize = align64(std::mem::size_of::<Header>());
+const TELEMETRY_OFF: usize = align64(LANES_OFF + MAX_LANES * std::mem::size_of::<LaneHeader>());
+const RINGS_OFF: usize = align64(TELEMETRY_OFF + TELEMETRY_LEN * 4);
+const RING_BYTES: usize = RING_FRAMES * CHANNELS * 4;
+/// Size of the whole region (layout v2).
+pub const REGION_LEN: usize = RINGS_OFF + MAX_LANES * 2 * RING_BYTES;
 
 /// A mapped bridge region. Both processes map the same memory.
 #[derive(Debug)]
@@ -140,7 +158,7 @@ impl Region {
             (*h).magic = MAGIC;
             (*h).version = LAYOUT_VERSION;
             (*h).sample_rate = sample_rate;
-            (*h).channels = 1;
+            (*h).lanes = MAX_LANES as u32;
             (*h).ring_frames = RING_FRAMES as u32;
             (*h).telemetry_len = TELEMETRY_LEN as u32;
         }
@@ -154,7 +172,29 @@ impl Region {
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        if (st.st_size as usize) < REGION_LEN {
+        // a v1 region is much smaller; read its header before refusing it by version
+        let len = st.st_size as usize;
+        if len < std::mem::size_of::<Header>() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bridge region too small",
+            ));
+        }
+        let mut head = [0u32; 2];
+        // SAFETY: reading 8 bytes at offset 0 of a file at least that long.
+        if unsafe { libc::pread(fd.as_raw_fd(), head.as_mut_ptr().cast(), 8, 0) } != 8 {
+            return Err(io::Error::last_os_error());
+        }
+        if head[0] != MAGIC || head[1] != LAYOUT_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unsupported bridge layout (magic {:#x}, version {}; I speak {LAYOUT_VERSION})",
+                    head[0], head[1]
+                ),
+            ));
+        }
+        if len < REGION_LEN {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "bridge region too small",
@@ -163,14 +203,10 @@ impl Region {
         let ptr = map(&fd)?;
         let r = Region { ptr, fd };
         let h = r.header();
-        if h.magic != MAGIC || h.version != LAYOUT_VERSION || h.ring_frames as usize != RING_FRAMES
-        {
+        if h.ring_frames as usize != RING_FRAMES || h.lanes as usize != MAX_LANES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "unsupported bridge layout (magic {:#x}, version {})",
-                    h.magic, h.version
-                ),
+                "unsupported bridge geometry",
             ));
         }
         Ok(r)
@@ -189,25 +225,23 @@ impl Region {
         self.header().sample_rate
     }
 
-    /// Daemon → host audio.
-    pub fn input(&self) -> Ring<'_> {
-        let h = self.header();
-        Ring {
-            write: &h.in_write.0,
-            read: &h.in_read.0,
-            // SAFETY: IN_OFF + RING_BYTES <= REGION_LEN.
-            data: unsafe { self.ptr.add(IN_OFF).cast() },
-        }
-    }
-
-    /// Host → daemon audio.
-    pub fn output(&self) -> Ring<'_> {
-        let h = self.header();
-        Ring {
-            write: &h.out_write.0,
-            read: &h.out_read.0,
-            // SAFETY: OUT_OFF + RING_BYTES <= REGION_LEN.
-            data: unsafe { self.ptr.add(OUT_OFF).cast() },
+    /// Lane `k` (panics unless `k < MAX_LANES`).
+    pub fn lane(&self, k: usize) -> Lane<'_> {
+        assert!(k < MAX_LANES, "lane {k}");
+        // SAFETY: inside the lane header array.
+        let h = unsafe {
+            &*self
+                .ptr
+                .add(LANES_OFF + k * std::mem::size_of::<LaneHeader>())
+                .cast::<LaneHeader>()
+        };
+        // SAFETY: lane k's rings lie inside the region.
+        let base = unsafe { self.ptr.add(RINGS_OFF + k * 2 * RING_BYTES) };
+        Lane {
+            h,
+            input: base.cast(),
+            // SAFETY: as above.
+            output: unsafe { base.add(RING_BYTES) }.cast(),
         }
     }
 
@@ -268,32 +302,17 @@ impl Region {
         }
     }
 
-    pub fn set_chain_latency(&self, samples: u32) {
-        self.header()
-            .status
-            .0
-            .chain_latency
-            .store(samples, Ordering::Release);
-    }
-
-    /// Host side, at start: skips stale input and lines the output ring up with the input ring
-    /// (output sample `p` is always the processed input sample `p`).
+    /// Host side, at start: in every lane, skips stale input and lines the output ring up
+    /// with the input ring (output frame `p` is always the processed input frame `p`).
     pub fn host_start(&self) {
-        let h = self.header();
-        let w = h.in_write.0.load(Ordering::Acquire);
-        h.in_read.0.store(w, Ordering::Release);
-        let ow = h.out_write.0.load(Ordering::Relaxed);
-        let base = w.max(ow);
-        h.out_write.0.store(base, Ordering::Release);
-        h.status.0.out_base.store(base, Ordering::Release);
+        for k in 0..MAX_LANES {
+            self.lane(k).host_start();
+        }
     }
 
-    pub fn out_base(&self) -> u64 {
-        self.header().status.0.out_base.load(Ordering::Acquire)
-    }
-
-    pub fn chain_latency(&self) -> u32 {
-        self.header().status.0.chain_latency.load(Ordering::Acquire)
+    /// Whether audio waits in any lane's input ring (the host has work).
+    pub fn input_waiting(&self) -> bool {
+        (0..MAX_LANES).any(|k| self.lane(k).input().available() > 0)
     }
 }
 
@@ -306,10 +325,66 @@ impl Drop for Region {
     }
 }
 
+/// One stereo lane: an input ring (daemon → host) and an output ring (host → daemon).
+#[derive(Debug, Clone, Copy)]
+pub struct Lane<'a> {
+    h: &'a LaneHeader,
+    input: *mut f32,
+    output: *mut f32,
+}
+
+impl<'a> Lane<'a> {
+    /// Daemon → host audio.
+    pub fn input(&self) -> Ring<'a> {
+        Ring {
+            write: &self.h.in_write.0,
+            read: &self.h.in_read.0,
+            data: self.input,
+        }
+    }
+
+    /// Host → daemon audio.
+    pub fn output(&self) -> Ring<'a> {
+        Ring {
+            write: &self.h.out_write.0,
+            read: &self.h.out_read.0,
+            data: self.output,
+        }
+    }
+
+    /// Host side: skips stale input and lines the output up with it.
+    pub fn host_start(&self) {
+        let h = self.h;
+        let w = h.in_write.0.load(Ordering::Acquire);
+        h.in_read.0.store(w, Ordering::Release);
+        let ow = h.out_write.0.load(Ordering::Relaxed);
+        let base = w.max(ow);
+        h.out_write.0.store(base, Ordering::Release);
+        h.status.0.out_base.store(base, Ordering::Release);
+    }
+
+    pub fn out_base(&self) -> u64 {
+        self.h.status.0.out_base.load(Ordering::Acquire)
+    }
+
+    pub fn set_chain_latency(&self, frames: u32) {
+        self.h
+            .status
+            .0
+            .chain_latency
+            .store(frames, Ordering::Release);
+    }
+
+    /// Latency of the lane's plugins, in frames (the bridge's own delay excluded).
+    pub fn chain_latency(&self) -> u32 {
+        self.h.status.0.chain_latency.load(Ordering::Acquire)
+    }
+}
+
 const MASK: u64 = RING_FRAMES as u64 - 1;
 
-/// A single-producer single-consumer view of one ring. Each process uses only the producer
-/// methods or only the consumer methods of a given ring.
+/// A single-producer single-consumer view of one stereo ring. Each process uses only the
+/// producer methods or only the consumer methods of a given ring.
 #[derive(Debug, Clone, Copy)]
 pub struct Ring<'a> {
     write: &'a AtomicU64,
@@ -320,17 +395,17 @@ pub struct Ring<'a> {
 impl Ring<'_> {
     pub const CAPACITY: usize = RING_FRAMES;
 
-    /// Producer position (samples ever written).
+    /// Producer position (frames ever written).
     pub fn write_pos(&self) -> u64 {
         self.write.load(Ordering::Acquire)
     }
 
-    /// Consumer position (samples ever consumed).
+    /// Consumer position (frames ever consumed).
     pub fn read_pos(&self) -> u64 {
         self.read.load(Ordering::Acquire)
     }
 
-    /// Samples readable now (consumer side).
+    /// Frames readable now (consumer side).
     pub fn available(&self) -> usize {
         self.write_pos().saturating_sub(self.read_pos()) as usize
     }
@@ -340,80 +415,78 @@ impl Ring<'_> {
         RING_FRAMES - self.available().min(RING_FRAMES)
     }
 
-    /// Copies `src` into the ring starting at absolute position `pos`.
+    /// Copies `l`/`r` into the ring starting at absolute position `pos`.
     ///
     /// # Safety
-    /// The caller must own `[pos, pos + src.len())`: be the producer, and that span must be
+    /// The caller must own `[pos, pos + l.len())`: be the producer, and that span must be
     /// free (not yet published, and not still unread).
-    unsafe fn copy_in(&self, pos: u64, src: &[f32]) {
-        let start = (pos & MASK) as usize;
-        let first = src.len().min(RING_FRAMES - start);
-        // SAFETY: both spans are inside the ring buffer (start + first <= RING_FRAMES and the
-        // remainder starts at 0), and the caller owns them.
-        unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), self.data.add(start), first);
-            std::ptr::copy_nonoverlapping(src.as_ptr().add(first), self.data, src.len() - first);
+    unsafe fn copy_in(&self, pos: u64, l: &[f32], r: &[f32]) {
+        for (i, (a, b)) in l.iter().zip(r).enumerate() {
+            let k = ((pos + i as u64) & MASK) as usize * CHANNELS;
+            // SAFETY: k + 1 < RING_FRAMES * CHANNELS, and the caller owns the frame.
+            unsafe {
+                *self.data.add(k) = *a;
+                *self.data.add(k + 1) = *b;
+            }
         }
     }
 
     /// # Safety
-    /// `[pos, pos + dst.len())` must be published and not yet released by the consumer.
-    unsafe fn copy_out(&self, pos: u64, dst: &mut [f32]) {
-        let start = (pos & MASK) as usize;
-        let first = dst.len().min(RING_FRAMES - start);
-        // SAFETY: as in copy_in.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.data.add(start), dst.as_mut_ptr(), first);
-            std::ptr::copy_nonoverlapping(
-                self.data,
-                dst.as_mut_ptr().add(first),
-                dst.len() - first,
-            );
+    /// `[pos, pos + l.len())` must be published and not yet released by the consumer.
+    unsafe fn copy_out(&self, pos: u64, l: &mut [f32], r: &mut [f32]) {
+        for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+            let k = ((pos + i as u64) & MASK) as usize * CHANNELS;
+            // SAFETY: as in copy_in.
+            unsafe {
+                *a = *self.data.add(k);
+                *b = *self.data.add(k + 1);
+            }
         }
     }
 
-    /// Producer: writes as many samples of `src` as fit and publishes them. Returns how many.
-    pub fn push(&self, src: &[f32]) -> usize {
+    /// Producer: writes as many frames of `l`/`r` as fit and publishes them. Returns how many.
+    pub fn push(&self, l: &[f32], r: &[f32]) -> usize {
         let w = self.write.load(Ordering::Relaxed);
-        let r = self.read.load(Ordering::Acquire);
-        let free = RING_FRAMES - (w.saturating_sub(r) as usize).min(RING_FRAMES);
-        let n = src.len().min(free);
-        // SAFETY: [w, w+n) is free: the consumer released everything below r, and
-        // w + n <= r + RING_FRAMES.
-        unsafe { self.copy_in(w, &src[..n]) };
+        let rd = self.read.load(Ordering::Acquire);
+        let free = RING_FRAMES - (w.saturating_sub(rd) as usize).min(RING_FRAMES);
+        let n = l.len().min(r.len()).min(free);
+        // SAFETY: [w, w+n) is free: the consumer released everything below rd, and
+        // w + n <= rd + RING_FRAMES.
+        unsafe { self.copy_in(w, &l[..n], &r[..n]) };
         self.write.store(w + n as u64, Ordering::Release);
         n
     }
 
-    /// Consumer: reads up to `dst.len()` samples and releases them. Returns how many.
-    pub fn pop(&self, dst: &mut [f32]) -> usize {
-        let r = self.read.load(Ordering::Relaxed);
+    /// Consumer: reads up to `l.len()` frames and releases them. Returns how many.
+    pub fn pop(&self, l: &mut [f32], r: &mut [f32]) -> usize {
+        let rd = self.read.load(Ordering::Relaxed);
         let w = self.write.load(Ordering::Acquire);
-        let n = dst.len().min(w.saturating_sub(r) as usize);
-        // SAFETY: [r, r+n) is published and unreleased.
-        unsafe { self.copy_out(r, &mut dst[..n]) };
-        self.read.store(r + n as u64, Ordering::Release);
+        let n = l.len().min(r.len()).min(w.saturating_sub(rd) as usize);
+        // SAFETY: [rd, rd+n) is published and unreleased.
+        unsafe { self.copy_out(rd, &mut l[..n], &mut r[..n]) };
+        self.read.store(rd + n as u64, Ordering::Release);
         n
     }
 
-    /// Consumer: copies `dst.len()` samples starting at absolute position `pos` without
+    /// Consumer: copies `l.len()` frames starting at absolute position `pos` without
     /// releasing them. Returns false (and copies nothing) unless that span is fully readable.
-    pub fn peek_at(&self, pos: u64, dst: &mut [f32]) -> bool {
-        let r = self.read.load(Ordering::Relaxed);
+    pub fn peek_at(&self, pos: u64, l: &mut [f32], r: &mut [f32]) -> bool {
+        let n = l.len().min(r.len());
+        let rd = self.read.load(Ordering::Relaxed);
         let w = self.write.load(Ordering::Acquire);
-        if pos < r || pos + dst.len() as u64 > w {
+        if pos < rd || pos + n as u64 > w {
             return false;
         }
-        // SAFETY: inside [r, w): published and unreleased.
-        unsafe { self.copy_out(pos, dst) };
+        // SAFETY: inside [rd, w): published and unreleased.
+        unsafe { self.copy_out(pos, &mut l[..n], &mut r[..n]) };
         true
     }
 
     /// Consumer: releases everything below `pos` (clamped to what was written).
     pub fn release_to(&self, pos: u64) {
-        let r = self.read.load(Ordering::Relaxed);
+        let rd = self.read.load(Ordering::Relaxed);
         let w = self.write.load(Ordering::Acquire);
-        let p = pos.clamp(r, w);
+        let p = pos.clamp(rd, w);
         self.read.store(p, Ordering::Release);
     }
 
@@ -428,82 +501,117 @@ impl Ring<'_> {
 mod tests {
     use super::*;
 
+    fn dup(r: &Region) -> OwnedFd {
+        // SAFETY: duplicating a valid fd.
+        unsafe { OwnedFd::from_raw_fd(libc::dup(r.fd().as_raw_fd())) }
+    }
+
     #[test]
     fn layout_is_cache_line_aligned() {
         assert_eq!(std::mem::align_of::<Header>(), 64);
-        assert_eq!(IN_OFF % 64, 0);
-        assert_eq!(OUT_OFF % 64, 0);
-        const { assert!(REGION_LEN >= OUT_OFF + RING_BYTES) };
+        assert_eq!(std::mem::size_of::<LaneHeader>() % 64, 0);
+        assert_eq!(LANES_OFF % 64, 0);
+        assert_eq!(TELEMETRY_OFF % 64, 0);
+        assert_eq!(RINGS_OFF % 64, 0);
+        const { assert!(REGION_LEN == RINGS_OFF + MAX_LANES * 2 * RING_BYTES) };
     }
 
     #[test]
     fn second_mapping_sees_the_same_memory() {
         let a = Region::create(48_000).unwrap();
-        // SAFETY: duplicating a valid fd.
-        let dup = unsafe { OwnedFd::from_raw_fd(libc::dup(a.fd().as_raw_fd())) };
-        let b = Region::open(dup).unwrap();
+        let b = Region::open(dup(&a)).unwrap();
         assert_eq!(b.sample_rate(), 48_000);
-        assert_eq!(a.input().push(&[1.0, 2.0, 3.0]), 3);
-        let mut out = [0.0; 3];
-        assert_eq!(b.input().pop(&mut out), 3);
-        assert_eq!(out, [1.0, 2.0, 3.0]);
+        assert_eq!(
+            a.lane(3).input().push(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]),
+            3
+        );
+        let (mut l, mut r) = ([0.0; 3], [0.0; 3]);
+        assert_eq!(b.lane(3).input().pop(&mut l, &mut r), 3);
+        assert_eq!((l, r), ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]));
+        assert_eq!(b.lane(2).input().available(), 0, "lanes are separate");
         b.set_telemetry(2, 1, -12.5);
         assert_eq!(a.telemetry(2, 1), -12.5);
         b.set_current(Some(3));
         assert_eq!(a.current(), Some(3));
+        b.lane(5).set_chain_latency(64);
+        assert_eq!(a.lane(5).chain_latency(), 64);
     }
 
     #[test]
-    fn rejects_foreign_memory() {
+    fn rejects_foreign_memory_and_v1_regions() {
         // SAFETY: plain memfd for the test.
         let fd =
             unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"x".as_ptr(), libc::MFD_CLOEXEC)) };
         unsafe { libc::ftruncate(fd.as_raw_fd(), REGION_LEN as libc::off_t) };
         assert!(Region::open(fd).is_err());
+
+        // a v1 header (magic, version 1) is refused by version
+        let a = Region::create(48_000).unwrap();
+        let v1: [u32; 2] = [MAGIC, 1];
+        // SAFETY: writing 8 bytes at the start of our own region.
+        unsafe { libc::pwrite(a.fd().as_raw_fd(), v1.as_ptr().cast(), 8, 0) };
+        let e = Region::open(dup(&a)).unwrap_err();
+        assert!(e.to_string().contains("version 1"), "{e}");
     }
 
     #[test]
     fn full_ring_refuses_more() {
         let a = Region::create(48_000).unwrap();
+        let ring = a.lane(0).input();
         let big = vec![0.5; RING_FRAMES + 10];
-        assert_eq!(a.input().push(&big), RING_FRAMES);
-        assert_eq!(a.input().push(&[1.0]), 0);
-        let mut out = vec![0.0; 10];
-        assert_eq!(a.input().pop(&mut out), 10);
-        assert_eq!(a.input().push(&big), 10);
+        assert_eq!(ring.push(&big, &big), RING_FRAMES);
+        assert_eq!(ring.push(&[1.0], &[1.0]), 0);
+        let (mut l, mut r) = (vec![0.0; 10], vec![0.0; 10]);
+        assert_eq!(ring.pop(&mut l, &mut r), 10);
+        assert_eq!(ring.push(&big, &big), 10);
     }
 
     #[test]
     fn peek_and_release() {
         let a = Region::create(48_000).unwrap();
-        let r = a.output();
-        r.push(&[0.0, 1.0, 2.0, 3.0, 4.0]);
-        let mut two = [0.0; 2];
-        assert!(r.peek_at(2, &mut two));
-        assert_eq!(two, [2.0, 3.0]);
-        assert!(!r.peek_at(4, &mut two), "beyond written data");
+        let r = a.lane(15).output();
+        r.push(&[0.0, 1.0, 2.0, 3.0, 4.0], &[0.0, -1.0, -2.0, -3.0, -4.0]);
+        let (mut l2, mut r2) = ([0.0; 2], [0.0; 2]);
+        assert!(r.peek_at(2, &mut l2, &mut r2));
+        assert_eq!((l2, r2), ([2.0, 3.0], [-2.0, -3.0]));
+        assert!(!r.peek_at(4, &mut l2, &mut r2), "beyond written data");
         r.release_to(3);
-        assert!(!r.peek_at(2, &mut two), "released data");
+        assert!(!r.peek_at(2, &mut l2, &mut r2), "released data");
         assert_eq!(r.available(), 2);
         r.clear();
         assert_eq!(r.available(), 0);
     }
 
+    #[test]
+    fn host_start_lines_up_every_lane() {
+        let a = Region::create(48_000).unwrap();
+        a.lane(1).input().push(&[1.0; 100], &[1.0; 100]);
+        a.host_start();
+        let lane = a.lane(1);
+        assert_eq!(lane.input().available(), 0, "stale input skipped");
+        assert_eq!(lane.output().write_pos(), 100);
+        assert_eq!(lane.out_base(), 100);
+        assert!(!a.input_waiting());
+    }
+
     proptest::proptest! {
-        /// Any sequence of push/pop sizes delivers every sample once, in order, across wraps.
+        /// Any sequence of push/pop sizes delivers every frame once, in order, across wraps,
+        /// with left and right kept apart.
         #[test]
         fn ring_preserves_order(ops in proptest::collection::vec((0usize..9000, 0usize..9000), 1..60)) {
             let a = Region::create(48_000).unwrap();
-            let ring = a.input();
+            let ring = a.lane(7).input();
             let (mut next_in, mut next_out) = (0u32, 0u32);
-            let mut buf = vec![0.0f32; 9000];
+            let (mut l, mut r) = (vec![0.0f32; 9000], vec![0.0f32; 9000]);
             for (push, pop) in ops {
-                let src: Vec<f32> = (0..push).map(|i| (next_in + i as u32) as f32).collect();
-                let n = ring.push(&src);
+                let sl: Vec<f32> = (0..push).map(|i| (next_in + i as u32) as f32).collect();
+                let sr: Vec<f32> = sl.iter().map(|x| -x).collect();
+                let n = ring.push(&sl, &sr);
                 next_in += n as u32;
-                let m = ring.pop(&mut buf[..pop]);
-                for v in &buf[..m] {
-                    proptest::prop_assert_eq!(*v, next_out as f32);
+                let m = ring.pop(&mut l[..pop], &mut r[..pop]);
+                for (a, b) in l[..m].iter().zip(&r[..m]) {
+                    proptest::prop_assert_eq!(*a, next_out as f32);
+                    proptest::prop_assert_eq!(*b, -(next_out as f32));
                     next_out += 1;
                 }
             }
@@ -513,7 +621,7 @@ mod tests {
     #[test]
     fn two_threads_stream_in_order() {
         let a = std::sync::Arc::new(Region::create(48_000).unwrap());
-        let total = 2_000_000u32;
+        let total = 1_000_000u32;
         let p = a.clone();
         let producer = std::thread::spawn(move || {
             let mut next = 0u32;
@@ -523,7 +631,7 @@ mod tests {
                 for (i, c) in chunk[..n].iter_mut().enumerate() {
                     *c = ((next + i as u32) % 1_000_000) as f32;
                 }
-                let w = p.input().push(&chunk[..n]);
+                let w = p.lane(4).input().push(&chunk[..n], &chunk[..n]);
                 next += w as u32;
                 if w == 0 {
                     std::thread::yield_now();
@@ -531,11 +639,12 @@ mod tests {
             }
         });
         let mut got = 0u32;
-        let mut buf = [0.0f32; 517];
+        let (mut l, mut r) = ([0.0f32; 517], [0.0f32; 517]);
         while got < total {
-            let n = a.input().pop(&mut buf);
-            for v in &buf[..n] {
+            let n = a.lane(4).input().pop(&mut l, &mut r);
+            for (v, w) in l[..n].iter().zip(&r[..n]) {
                 assert_eq!(*v, (got % 1_000_000) as f32);
+                assert_eq!(v, w);
                 got += 1;
             }
             if n == 0 {

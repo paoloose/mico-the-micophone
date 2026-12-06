@@ -1,8 +1,9 @@
-//! The effect chain as the audio thread sees it. Edits arrive through a lock-free queue and are
-//! applied at block boundaries; every insertion, removal and on/off switch is crossfaded.
+//! The effect lanes as the audio thread sees them. Edits arrive through a lock-free queue and
+//! are applied at block boundaries; every insertion, removal and on/off switch is crossfaded.
+//! An effect that moves to another lane keeps its state.
 
 use mico_bridge::Region;
-use mico_bridge::shm::{MAX_EFFECTS, MAX_METERS};
+use mico_bridge::shm::{MAX_EFFECTS, MAX_LANES, MAX_METERS};
 
 use crate::effect::{Effect, MAX_BLOCK, SAMPLE_RATE};
 
@@ -47,16 +48,18 @@ impl Slot {
 
 /// Edits sent from the main thread.
 pub enum Edit {
+    /// A freshly loaded effect; it waits (silent) until a lane lists it.
     Insert {
-        index: usize,
         slot: Box<Slot>,
+    },
+    /// The ordered effects of a lane, by telemetry slot (`tels[..len]`).
+    Lane {
+        lane: usize,
+        tels: [usize; MAX_EFFECTS],
+        len: usize,
     },
     Remove {
         tel: usize,
-    },
-    Move {
-        tel: usize,
-        to: usize,
     },
     Enable {
         tel: usize,
@@ -69,12 +72,13 @@ pub enum Edit {
     },
 }
 
+/// One lane's ordered effects.
 pub struct Chain {
     /// Boxed so slots move between threads without the audio thread ever freeing memory.
     #[allow(clippy::vec_box)]
     slots: Vec<Box<Slot>>,
-    a: Vec<f32>,
-    b: Vec<f32>,
+    a: [Vec<f32>; 2],
+    b: [Vec<f32>; 2],
     rms_coef: f32,
     peak_fall: f32,
 }
@@ -95,10 +99,11 @@ impl Default for Chain {
 
 impl Chain {
     pub fn new() -> Self {
+        let buf = || [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]];
         Self {
             slots: Vec::with_capacity(MAX_EFFECTS),
-            a: vec![0.0; MAX_BLOCK],
-            b: vec![0.0; MAX_BLOCK],
+            a: buf(),
+            b: buf(),
             // ~50 ms RMS window, peak falls 20 dB/s
             rms_coef: (-1.0 / (0.050 * SAMPLE_RATE as f32)).exp(),
             peak_fall: 10f32.powf(-20.0 / 20.0 / SAMPLE_RATE as f32),
@@ -113,55 +118,39 @@ impl Chain {
         self.slots.is_empty()
     }
 
-    /// Applies an edit. Removed slots are returned once they faded out, through
-    /// [`Chain::process`]'s `retire`.
-    pub fn apply(&mut self, e: Edit, retire: &mut dyn FnMut(Box<Slot>)) {
-        match e {
-            Edit::Insert { index, slot } => {
-                if self.slots.len() < self.slots.capacity() {
-                    let i = index.min(self.slots.len());
-                    self.slots.insert(i, slot);
-                } else {
-                    retire(slot);
-                }
-            }
-            Edit::Remove { tel } => {
-                if let Some(s) = self.slots.iter_mut().find(|s| s.tel == tel) {
-                    s.removing = true;
-                }
-            }
-            Edit::Move { tel, to } => {
-                if let Some(i) = self.slots.iter().position(|s| s.tel == tel) {
-                    let s = self.slots.remove(i);
-                    let to = to.min(self.slots.len());
-                    self.slots.insert(to, s);
-                }
-            }
-            Edit::Enable { tel, on } => {
-                if let Some(s) = self.slots.iter_mut().find(|s| s.tel == tel) {
-                    s.enabled = on;
-                }
-            }
-            Edit::Set { tel, param, value } => {
-                if let Some(s) = self.slots.iter_mut().find(|s| s.tel == tel) {
-                    s.effect.set_param(param, value);
-                }
-            }
-        }
+    /// Telemetry slots in processing order.
+    pub fn tels(&self) -> impl Iterator<Item = usize> + '_ {
+        self.slots.iter().map(|s| s.tel)
     }
 
-    /// Runs the chain over `io` in place, writing telemetry to `region`. Slots that finished
-    /// fading out are stopped and handed to `retire`.
-    pub fn process(&mut self, io: &mut [f32], region: &Region, retire: &mut dyn FnMut(Box<Slot>)) {
-        let n = io.len().min(MAX_BLOCK);
+    fn find_mut(&mut self, tel: usize) -> Option<&mut Box<Slot>> {
+        self.slots.iter_mut().find(|s| s.tel == tel)
+    }
+
+    fn take(&mut self, tel: usize) -> Option<Box<Slot>> {
+        let i = self.slots.iter().position(|s| s.tel == tel)?;
+        Some(self.slots.remove(i))
+    }
+
+    /// Runs the chain over stereo `io` in place, writing telemetry to `region`. Slots that
+    /// finished fading out are stopped and handed to `retire`.
+    pub fn process(
+        &mut self,
+        io: [&mut [f32]; 2],
+        region: &Region,
+        retire: &mut dyn FnMut(Box<Slot>),
+    ) {
+        let [l, r] = io;
+        let n = l.len().min(r.len()).min(MAX_BLOCK);
         let step = 1.0 / FADE_SAMPLES;
         for s in self.slots.iter_mut() {
-            // input level of this effect
+            // input level of this effect (louder side)
             let mut pk = 0.0f32;
             let mut rms = s.rms;
-            for &x in &io[..n] {
-                pk = pk.max(x.abs());
-                rms = self.rms_coef * rms + (1.0 - self.rms_coef) * x * x;
+            for (&x, &y) in l[..n].iter().zip(&r[..n]) {
+                let p = x.abs().max(y.abs());
+                pk = pk.max(p);
+                rms = self.rms_coef * rms + (1.0 - self.rms_coef) * p * p;
             }
             s.rms = rms;
             s.peak = (s.peak * self.peak_fall.powi(n as i32)).max(pk);
@@ -174,23 +163,33 @@ impl Chain {
             }
             region.set_current(Some(s.tel));
             let nm = s.effect.info().meters.len().min(MAX_METERS);
-            self.a[..n].copy_from_slice(&io[..n]);
-            s.effect
-                .process(&self.a[..n], &mut self.b[..n], &mut s.meters[..nm]);
+            self.a[0][..n].copy_from_slice(&l[..n]);
+            self.a[1][..n].copy_from_slice(&r[..n]);
+            {
+                let [ia, ib] = &self.a;
+                let [oa, ob] = &mut self.b;
+                s.effect.process_stereo(
+                    [&ia[..n], &ib[..n]],
+                    [&mut oa[..n], &mut ob[..n]],
+                    &mut s.meters[..nm],
+                );
+            }
             for (k, m) in s.meters[..nm].iter().enumerate() {
                 region.set_telemetry(s.tel, 2 + k, *m);
             }
             if s.mix == 1.0 && target == 1.0 {
-                io[..n].copy_from_slice(&self.b[..n]);
+                l[..n].copy_from_slice(&self.b[0][..n]);
+                r[..n].copy_from_slice(&self.b[1][..n]);
             } else {
                 let mut g = s.mix;
-                for (o, w) in io[..n].iter_mut().zip(&self.b[..n]) {
+                for i in 0..n {
                     g = if target > g {
                         (g + step).min(1.0)
                     } else {
                         (g - step).max(0.0)
                     };
-                    *o = *o * (1.0 - g) + *w * g;
+                    l[i] = l[i] * (1.0 - g) + self.b[0][i] * g;
+                    r[i] = r[i] * (1.0 - g) + self.b[1][i] * g;
                 }
                 s.mix = g;
             }
@@ -210,14 +209,134 @@ impl Chain {
             retire(s);
         }
     }
+}
 
-    /// Sum of the latencies of the effects that are on.
-    pub fn latency(&self) -> u32 {
-        self.slots
-            .iter()
-            .filter(|s| s.enabled && !s.removing)
-            .map(|s| s.effect.latency())
-            .sum()
+/// Every lane, plus the loaded effects that are in none (they keep their state). The audio
+/// thread's view; edits arrive at block boundaries.
+pub struct Lanes {
+    lanes: Vec<Chain>,
+    /// Loaded effects in no lane.
+    #[allow(clippy::vec_box)]
+    pool: Vec<Box<Slot>>,
+}
+
+impl Default for Lanes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Lanes {
+    pub fn new() -> Self {
+        Self {
+            lanes: (0..MAX_LANES).map(|_| Chain::new()).collect(),
+            pool: Vec::with_capacity(MAX_EFFECTS),
+        }
+    }
+
+    pub fn lane(&self, k: usize) -> &Chain {
+        &self.lanes[k]
+    }
+
+    /// Applies an edit. Removed slots are handed to `retire` once they faded out (through
+    /// [`Lanes::process`]), or at once when they were in no lane.
+    pub fn apply(&mut self, e: Edit, retire: &mut dyn FnMut(Box<Slot>)) {
+        match e {
+            Edit::Insert { slot } => {
+                if self.pool.len() < self.pool.capacity() {
+                    self.pool.push(slot);
+                } else {
+                    retire(slot);
+                }
+            }
+            Edit::Lane { lane, tels, len } => {
+                let Some(target) = self.lanes.get_mut(lane) else {
+                    return;
+                };
+                let tels = &tels[..len.min(MAX_EFFECTS)];
+                // slots leaving this lane wait in the pool (unless on their way out)
+                let mut i = 0;
+                while i < target.slots.len() {
+                    let s = &target.slots[i];
+                    if s.removing || tels.contains(&s.tel) {
+                        i += 1;
+                    } else {
+                        let s = target.slots.remove(i);
+                        self.pool.push(s);
+                    }
+                }
+                // the listed order, taking slots from this lane, the pool or other lanes
+                for (pos, &tel) in tels.iter().enumerate() {
+                    let found =
+                        if let Some(i) = self.lanes[lane].slots.iter().position(|s| s.tel == tel) {
+                            Some(self.lanes[lane].slots.remove(i))
+                        } else if let Some(i) = self.pool.iter().position(|s| s.tel == tel) {
+                            Some(self.pool.swap_remove(i))
+                        } else {
+                            self.lanes
+                                .iter_mut()
+                                .enumerate()
+                                .filter(|(k, _)| *k != lane)
+                                .find_map(|(_, c)| c.take(tel))
+                        };
+                    if let Some(s) = found {
+                        let chain = &mut self.lanes[lane];
+                        let at = pos.min(chain.slots.len());
+                        chain.slots.insert(at, s);
+                    }
+                }
+            }
+            Edit::Remove { tel } => {
+                if let Some(i) = self.pool.iter().position(|s| s.tel == tel) {
+                    let mut s = self.pool.swap_remove(i);
+                    s.effect.stop();
+                    retire(s);
+                } else if let Some(s) = self.lanes.iter_mut().find_map(|c| c.find_mut(tel)) {
+                    s.removing = true;
+                }
+            }
+            Edit::Enable { tel, on } => {
+                if let Some(s) = self.find_mut(tel) {
+                    s.enabled = on;
+                }
+            }
+            Edit::Set { tel, param, value } => {
+                if let Some(s) = self.find_mut(tel) {
+                    s.effect.set_param(param, value);
+                }
+            }
+        }
+    }
+
+    fn find_mut(&mut self, tel: usize) -> Option<&mut Box<Slot>> {
+        if let Some(i) = self.pool.iter().position(|s| s.tel == tel) {
+            return Some(&mut self.pool[i]);
+        }
+        self.lanes.iter_mut().find_map(|c| c.find_mut(tel))
+    }
+
+    /// Runs lane `k` over `io` in place.
+    pub fn process(
+        &mut self,
+        k: usize,
+        io: [&mut [f32]; 2],
+        region: &Region,
+        retire: &mut dyn FnMut(Box<Slot>),
+    ) {
+        if let Some(c) = self.lanes.get_mut(k) {
+            c.process(io, region, retire);
+        }
+    }
+
+    /// Stops every effect and hands them back (shutdown).
+    pub fn drain(&mut self, retire: &mut dyn FnMut(Box<Slot>)) {
+        for c in &mut self.lanes {
+            c.drain(retire);
+        }
+        for mut s in self.pool.drain(..) {
+            s.effect.stop();
+            retire(s);
+        }
     }
 }
 
@@ -226,6 +345,7 @@ mod tests {
     use super::*;
     use mico_ipc::{PluginFormat, PluginInfo};
 
+    /// Multiplies left by `g` and right by `-g`, so the sides stay distinguishable.
     struct Gain {
         info: PluginInfo,
         g: f32,
@@ -244,8 +364,12 @@ mod tests {
         fn set_param(&mut self, _i: usize, v: f32) {
             self.g = v;
         }
-        fn process(&mut self, i: &[f32], o: &mut [f32], _m: &mut [f32]) {
-            for (o, i) in o.iter_mut().zip(i) {
+        fn process_stereo(&mut self, i: [&[f32]; 2], o: [&mut [f32]; 2], _m: &mut [f32]) {
+            let [ol, or] = o;
+            for (o, i) in ol.iter_mut().zip(i[0]) {
+                *o = i * self.g;
+            }
+            for (o, i) in or.iter_mut().zip(i[1]) {
                 *o = i * self.g;
             }
         }
@@ -259,8 +383,8 @@ mod tests {
                 name: "gain".into(),
                 vendor: String::new(),
                 path: String::new(),
-                audio_inputs: 1,
-                audio_outputs: 1,
+                audio_inputs: 2,
+                audio_outputs: 2,
                 params: vec![],
                 meters: vec![],
                 unsupported: None,
@@ -269,28 +393,45 @@ mod tests {
         })
     }
 
-    fn run(c: &mut Chain, r: &Region, blocks: usize) -> Vec<f32> {
-        let mut out = Vec::new();
-        for _ in 0..blocks {
-            let mut io = vec![1.0f32; 256];
-            c.process(&mut io, r, &mut |_| {});
-            out.extend(io);
+    fn lane_edit(lane: usize, list: &[usize]) -> Edit {
+        let mut tels = [0; MAX_EFFECTS];
+        tels[..list.len()].copy_from_slice(list);
+        Edit::Lane {
+            lane,
+            tels,
+            len: list.len(),
         }
-        out
+    }
+
+    fn running(tel: usize, g: f32) -> Box<Slot> {
+        let mut s = Slot::new(tel, gain(g), true);
+        s.mix = 1.0;
+        s
+    }
+
+    fn run(c: &mut Lanes, k: usize, r: &Region, blocks: usize) -> (Vec<f32>, Vec<f32>) {
+        let (mut ls, mut rs) = (Vec::new(), Vec::new());
+        for _ in 0..blocks {
+            let (mut l, mut rr) = (vec![1.0f32; 256], vec![0.5f32; 256]);
+            c.process(k, [&mut l, &mut rr], r, &mut |_| {});
+            ls.extend(l);
+            rs.extend(rr);
+        }
+        (ls, rs)
     }
 
     #[test]
     fn inserted_effect_fades_in_without_steps() {
         let r = Region::create(48_000).unwrap();
-        let mut c = Chain::new();
+        let mut c = Lanes::new();
         c.apply(
             Edit::Insert {
-                index: 0,
                 slot: Slot::new(0, gain(0.0), true),
             },
             &mut |_| {},
         );
-        let out = run(&mut c, &r, 8);
+        c.apply(lane_edit(0, &[0]), &mut |_| {});
+        let (out, _) = run(&mut c, 0, &r, 8);
         assert!((out[0] - 1.0).abs() < 0.01);
         assert_eq!(*out.last().unwrap(), 0.0);
         let max_step = out
@@ -301,32 +442,101 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_in_no_lane_is_silent_and_lanes_keep_sides_apart() {
+        let r = Region::create(48_000).unwrap();
+        let mut c = Lanes::new();
+        c.apply(
+            Edit::Insert {
+                slot: running(4, 0.5),
+            },
+            &mut |_| {},
+        );
+        let (l, rr) = run(&mut c, 0, &r, 2);
+        assert!(l.iter().all(|&x| x == 1.0) && rr.iter().all(|&x| x == 0.5));
+        c.apply(lane_edit(0, &[4]), &mut |_| {});
+        let (l, rr) = run(&mut c, 0, &r, 2);
+        assert!(l.iter().all(|&x| x == 0.5), "left processed");
+        assert!(
+            rr.iter().all(|&x| x == 0.25),
+            "right processed on its own side"
+        );
+    }
+
+    #[test]
+    fn moving_an_effect_between_lanes_keeps_it_running() {
+        let r = Region::create(48_000).unwrap();
+        let mut c = Lanes::new();
+        for tel in [0, 1] {
+            c.apply(
+                Edit::Insert {
+                    slot: running(tel, 0.5),
+                },
+                &mut |_| {},
+            );
+        }
+        c.apply(lane_edit(0, &[0, 1]), &mut |_| {});
+        let (l, _) = run(&mut c, 0, &r, 1);
+        assert!((l[0] - 0.25).abs() < 1e-6);
+        // split: 1 moves to lane 3 without fading in again
+        c.apply(lane_edit(0, &[0]), &mut |_| {});
+        c.apply(lane_edit(3, &[1]), &mut |_| {});
+        assert_eq!(c.lane(0).tels().collect::<Vec<_>>(), [0]);
+        assert_eq!(c.lane(3).tels().collect::<Vec<_>>(), [1]);
+        let (l3, _) = run(&mut c, 3, &r, 1);
+        assert!(
+            l3.iter().all(|&x| (x - 0.5).abs() < 1e-6),
+            "no fade-in: state kept"
+        );
+        // listing it in another lane takes it from lane 3
+        c.apply(lane_edit(5, &[1, 0]), &mut |_| {});
+        assert!(c.lane(0).is_empty() && c.lane(3).is_empty());
+        assert_eq!(c.lane(5).tels().collect::<Vec<_>>(), [1, 0]);
+    }
+
+    #[test]
     fn removal_fades_out_and_retires() {
         let r = Region::create(48_000).unwrap();
-        let mut c = Chain::new();
-        let mut s = Slot::new(3, gain(0.5), true);
-        s.mix = 1.0;
-        c.apply(Edit::Insert { index: 0, slot: s }, &mut |_| {});
+        let mut c = Lanes::new();
+        c.apply(
+            Edit::Insert {
+                slot: running(3, 0.5),
+            },
+            &mut |_| {},
+        );
+        c.apply(
+            Edit::Insert {
+                slot: running(5, 0.5),
+            },
+            &mut |_| {},
+        );
+        c.apply(lane_edit(1, &[3]), &mut |_| {});
         c.apply(Edit::Remove { tel: 3 }, &mut |_| {});
         let mut retired = vec![];
         for _ in 0..4 {
-            let mut io = vec![1.0f32; 256];
-            c.process(&mut io, &r, &mut |s| retired.push(s.tel));
+            let (mut l, mut rr) = (vec![1.0f32; 256], vec![1.0f32; 256]);
+            c.process(1, [&mut l, &mut rr], &r, &mut |s| retired.push(s.tel));
         }
         assert_eq!(retired, vec![3]);
-        assert!(c.is_empty());
+        assert!(c.lane(1).is_empty());
+        // an effect in no lane leaves at once
+        c.apply(Edit::Remove { tel: 5 }, &mut |s| retired.push(s.tel));
+        assert_eq!(retired, vec![3, 5]);
     }
 
     #[test]
     fn effects_run_in_order_and_report_input_level() {
         let r = Region::create(48_000).unwrap();
-        let mut c = Chain::new();
+        let mut c = Lanes::new();
         for (tel, g) in [(0, 0.5), (1, 0.5)] {
-            let mut s = Slot::new(tel, gain(g), true);
-            s.mix = 1.0;
-            c.apply(Edit::Insert { index: 9, slot: s }, &mut |_| {});
+            c.apply(
+                Edit::Insert {
+                    slot: running(tel, g),
+                },
+                &mut |_| {},
+            );
         }
-        let out = run(&mut c, &r, 40);
+        c.apply(lane_edit(2, &[0, 1]), &mut |_| {});
+        let (out, _) = run(&mut c, 2, &r, 40);
         assert!((out.last().unwrap() - 0.25).abs() < 1e-6);
         // second effect sees half the level of the first: about -6 dB
         let d = r.telemetry(0, 0) - r.telemetry(1, 0);

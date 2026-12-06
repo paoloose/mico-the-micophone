@@ -205,9 +205,7 @@ mod tests {
             }],
             ..Default::default()
         });
-        let error = fx
-            .add_with_preset(&pick.reference, Some("automatic"))
-            .unwrap_err();
+        let error = fx.new_spec(&pick.reference, Some("automatic")).unwrap_err();
         assert!(error.contains("incompatible"), "{error}");
         assert!(fx.specs().is_empty());
     }

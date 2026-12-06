@@ -405,12 +405,13 @@ impl Effect for LadspaEffect {
         }
     }
 
-    fn process(&mut self, input: &[f32], output: &mut [f32], meters: &mut [f32]) {
-        let n = input.len().min(MAX_BLOCK);
-        self.bufs.load(&input[..n]);
+    fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], meters: &mut [f32]) {
+        let n = input[0].len().min(input[1].len()).min(MAX_BLOCK);
+        self.bufs.load([&input[0][..n], &input[1][..n]]);
         // SAFETY: ports connected to buffers of MAX_BLOCK samples; n <= MAX_BLOCK.
         unsafe { ((*self.desc).run.unwrap())(self.handle, n as c_ulong) };
-        self.bufs.store(&mut output[..n]);
+        let [ol, or] = output;
+        self.bufs.store([&mut ol[..n], &mut or[..n]]);
         for (m, &p) in meters.iter_mut().zip(&self.meter_ports) {
             *m = self.controls[p];
         }
