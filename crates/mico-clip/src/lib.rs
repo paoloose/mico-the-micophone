@@ -1,10 +1,17 @@
 //! Clip import: decode an audio file, convert it to the engine format (48 kHz, mono or stereo
-//! planar f32) and measure its loudness so clips play at a consistent level.
+//! f32) and measure its loudness so clips play at a consistent level.
 //!
-//! Decoding and resampling are slow, so results are cached on disk keyed by the file content.
+//! [`import`] does this incrementally into a seekable cache file keyed by the file content
+//! ([`cache`]), with bounded memory whatever the length. Clips up to
+//! [`ImportOptions::stream_secs`] (default [`STREAM_SECS`]) are then read into memory for
+//! instant triggering; longer ones are played from the cache by a reader thread per instance
+//! ([`stream`]).
+
+pub mod cache;
+pub mod stream;
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use mico_core::ENGINE_RATE;
@@ -16,9 +23,10 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-/// Bump when the cache format or the conversion changes.
-const CACHE_VERSION: &str = "v1";
-const CACHE_MAGIC: &[u8; 8] = b"MICOPCM1";
+pub use cache::{Cached, Control};
+
+/// Clips longer than this (seconds) are streamed from disk instead of held in memory.
+pub const STREAM_SECS: f64 = 60.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClipError {
@@ -39,6 +47,13 @@ pub enum ClipError {
     },
     #[error("resampling failed: {0}")]
     Resample(String),
+    #[error("cannot write the decoded audio to {path}: {source}")]
+    Cache {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("import cancelled")]
+    Cancelled,
 }
 
 /// Import settings.
@@ -49,8 +64,11 @@ pub struct ImportOptions {
     pub target_lufs: f64,
     /// Largest boost/cut normalisation may apply, in dB.
     pub max_gain_db: f64,
-    /// Longest clip accepted, in seconds.
+    /// Longest clip [`convert`] and [`load`] accept, in seconds: they hold the whole clip
+    /// in memory. [`import`] has no limit (long clips are streamed).
     pub max_seconds: f64,
+    /// Clips longer than this (seconds) are streamed by [`import`].
+    pub stream_secs: f64,
 }
 
 impl Default for ImportOptions {
@@ -60,6 +78,7 @@ impl Default for ImportOptions {
             target_lufs: -18.0,
             max_gain_db: 12.0,
             max_seconds: 300.0,
+            stream_secs: STREAM_SECS,
         }
     }
 }
@@ -257,72 +276,39 @@ pub struct Converted {
     pub loudness_lufs: Option<f64>,
 }
 
-fn cache_path(dir: &Path, hash: &str) -> PathBuf {
-    dir.join(format!("{hash}-{ENGINE_RATE}-{CACHE_VERSION}.pcm"))
-}
-
-fn write_cache(path: &Path, c: &Converted) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let mut f = std::io::BufWriter::new(File::create(&tmp)?);
-    f.write_all(CACHE_MAGIC)?;
-    f.write_all(&(c.channels.len() as u32).to_le_bytes())?;
-    f.write_all(&(c.channels[0].len() as u64).to_le_bytes())?;
-    f.write_all(&c.loudness_lufs.unwrap_or(f64::NAN).to_le_bytes())?;
-    for ch in &c.channels {
-        for s in ch {
-            f.write_all(&s.to_le_bytes())?;
-        }
-    }
-    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    std::fs::rename(tmp, path)
-}
-
-fn read_cache(path: &Path) -> Option<Converted> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() < 28 || &bytes[..8] != CACHE_MAGIC {
-        return None;
-    }
-    let ch = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
-    let frames = u64::from_le_bytes(bytes[12..20].try_into().ok()?) as usize;
-    let lufs = f64::from_le_bytes(bytes[20..28].try_into().ok()?);
-    let data = &bytes[28..];
-    if !(1..=2).contains(&ch) || data.len() != ch * frames * 4 {
-        return None;
-    }
-    let channels = data
-        .chunks_exact(frames * 4)
-        .map(|c| {
-            c.chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect()
-        })
-        .collect();
-    Some(Converted {
-        channels,
-        loudness_lufs: lufs.is_finite().then_some(lufs),
-    })
-}
-
 /// Decodes, converts and measures `path`, using `cache_dir` when given.
 pub fn convert(
     path: &Path,
     cache_dir: Option<&Path>,
     opts: &ImportOptions,
 ) -> Result<Converted, ClipError> {
-    let cached = match cache_dir {
-        Some(dir) => {
-            let hash = content_hash(path)?;
-            let p = cache_path(dir, &hash);
-            if let Some(c) = read_cache(&p) {
-                return Ok(c);
-            }
-            Some(p)
+    if let Some(dir) = cache_dir {
+        let c = cache::prepare(
+            path,
+            dir,
+            &mut Control {
+                cancel: None,
+                progress: &mut |_, _| {},
+            },
+        )?;
+        let seconds = c.duration_secs();
+        if seconds > opts.max_seconds {
+            return Err(ClipError::TooLong {
+                path: path.to_owned(),
+                seconds,
+                limit: opts.max_seconds,
+            });
         }
-        None => None,
-    };
+        let data = cache::load_memory(&c, ClipId(0))?;
+        let mut channels = vec![data.left.into_vec()];
+        if !data.right.is_empty() {
+            channels.push(data.right.into_vec());
+        }
+        return Ok(Converted {
+            channels,
+            loudness_lufs: c.loudness_lufs,
+        });
+    }
     let decoded = decode(path)?;
     let seconds = decoded.channels[0].len() as f64 / decoded.rate as f64;
     if seconds > opts.max_seconds {
@@ -334,16 +320,58 @@ pub fn convert(
     }
     let channels = to_engine_format(decoded)?;
     let loudness_lufs = measure_lufs(&channels, ENGINE_RATE);
-    let c = Converted {
+    Ok(Converted {
         channels,
         loudness_lufs,
+    })
+}
+
+/// A clip ready for the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prepared {
+    /// Preloaded (short clips).
+    Memory(ClipData),
+    /// Played from the cache file (long clips): see [`stream::open`].
+    Streamed(Streamed),
+}
+
+/// A long clip in the cache.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Streamed {
+    pub cache: Cached,
+    /// Loudness-normalisation gain (linear).
+    pub norm_gain: f32,
+}
+
+/// Imports `path` through the cache: decodes it incrementally (or reuses the cache), then
+/// preloads it when it is short or prepares it for streaming when it is long.
+pub fn import(
+    path: &Path,
+    id: ClipId,
+    cache_dir: &Path,
+    opts: &ImportOptions,
+    ctl: &mut Control,
+) -> Result<(Prepared, ClipInfo), ClipError> {
+    let c = cache::prepare(path, cache_dir, ctl)?;
+    let gain_db = norm_gain_db(c.loudness_lufs, c.peak, opts);
+    let norm_gain = 10f64.powf(gain_db / 20.0) as f32;
+    let info = ClipInfo {
+        frames: c.frames as usize,
+        channels: c.channels,
+        duration_secs: c.duration_secs(),
+        loudness_lufs: c.loudness_lufs,
+        norm_gain_db: gain_db,
+        peak: c.peak,
     };
-    if let Some(p) = cached
-        && let Err(e) = write_cache(&p, &c)
-    {
-        tracing::warn!(error = %e, path = %p.display(), "cannot write clip cache");
-    }
-    Ok(c)
+    let prepared = if c.duration_secs() > opts.stream_secs {
+        Prepared::Streamed(Streamed {
+            cache: c,
+            norm_gain,
+        })
+    } else {
+        Prepared::Memory(cache::load_memory(&c, id)?.with_norm_gain(norm_gain))
+    };
+    Ok((prepared, info))
 }
 
 /// Loads a clip ready for the engine.
