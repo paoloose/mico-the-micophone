@@ -12,5 +12,4 @@ The gate is `sh scripts/check.sh`. Beyond what it enforces:
 - **Do not install system packages without saying so.** apt may upgrade the running sound
   server along with `-dev` packages; report what changed.
 - **Commits**: one per meaningful step, no `Co-Authored-By` trailers.
-- **Verify by running**, not by reading: build the way the user will (`cargo build --release`
-  in a plain shell), and screenshot UI changes (`docs/development.md#debugging`).
+- **Verify by running**, not by reading, always verify the executable in debug mode, and screenshot UI changes (`docs/development.md#debugging`).
