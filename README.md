@@ -34,26 +34,39 @@ microphone.
 ### The window (`mico-gui`)
 
 Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone lists. The
-light in the top-right corner shows *READY* (nobody is using it yet) or *ON AIR* (a call or
-recording is using Mico Mic right now).
+status at the bottom left shows *Ready* (nobody is using it yet) or *On air* with the number of
+apps using Mico Mic right now; click it for **Session details** (devices, connection, latency,
+warnings and diagnostics).
 
-- **Microphone**: mute your real mic, choose which one to use, set its volume, and add
-  **effects** (see below).
+The window is a workspace of sections:
+
+- **Microphone**: mute your real mic, choose which one to use, set its volume, and see your
+  **effects** in order (see below).
+- **Output**: what the call receives (meter), how loud clips are in the call and in your
+  headphones, which headphones, hearing yourself, and the output levels. Untick
+  *Hear clips in my headphones* if you don't want to hear them yourself.
 - **Soundboard**: click a pad to play it. Right-click a pad to rename it, change its volume,
   set where it plays (call, headphones or both), or remove it. Add clips with **Add clips…** or
   by dragging WAV / MP3 / OGG / FLAC files onto the window.
-- **Clip volume**: how loud clips are in the call and in your headphones. Untick
-  *Hear clips in my headphones* if you don't want to hear them yourself.
-- **To the call** (bottom): a meter of exactly what the call receives.
+- **Now Playing**: the clips playing right now.
+- One section per effect, with its controls.
 
-**Turning it off.** Use **Turn off** in the top-right corner, or close the window. Either way
+**Arrange** (top right) lets you drag sections by their header, resize them from an edge or
+corner, or move the highlighted one with the arrow keys (Shift+arrows resizes). A section can't
+go where another one is. **Reset layout** puts everything back. Each section's **•••** menu
+hides it (bring it back from **Add section**); for effects it also has **Bypass plugin**,
+**Remove plugin** and **Open in window**. The layout is saved in `desktop.toml` next to
+`config.toml`; in a narrow window the sections stack instead. **Routing** (top left) is where
+wiring the call and headphones will live.
+
+**Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
 If a call is using Mico Mic when you close the window, Mico asks first and lets you
 *keep it running* in the background instead. From a terminal: `mico daemon stop`.
 
 ### Effects
 
-**Add effect…** in the Microphone card puts an effect on your voice before it reaches the
+**Add effect…** in the Microphone section (or **Add section → Plugin…**) puts an effect on your voice before it reaches the
 call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
 level bar so your voice is green and the background noise stays yellow (silenced). Press
 **Test mic** to tune it before a call.
@@ -121,7 +134,7 @@ mico debug record --secs 5   # record exactly what the call hears, with levels a
 mico doctor --report         # everything above in one file, to attach to a bug report
 ```
 
-The window has the same in **Advanced → Diagnostics** (checklist, log level, open log,
+The window has the same in **Session details** (click the status at the bottom; checklist, log level, open log,
 copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the start.
 
 - **"No real-time priority" for effects**: Mico asks rtkit (like PipeWire does); if that fails,

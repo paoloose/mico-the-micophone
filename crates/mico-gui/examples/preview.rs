@@ -4,7 +4,7 @@
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
 //! picker open), `arrange` (Arrange mode), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `routing` (Routing view), `detached` (Routing in its own window),
-//! `editor` (pad editor). The fixtures: two microphones' worth of devices, five clips (one
+//! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
 //! playing), two Input Sensitivity instances with different thresholds (the second
 //! bypassed). The layout is kept in memory only. Nothing here touches the sound server.
 
@@ -17,7 +17,7 @@ use mico_ipc::{
 };
 
 struct Fake {
-    mode: String,
+    mode: Vec<String>,
     started: Instant,
     sent_initial: bool,
     on: bool,
@@ -56,6 +56,10 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
 }
 
 impl Fake {
+    fn has(&self, mode: &str) -> bool {
+        self.mode.iter().any(|m| m == mode)
+    }
+
     fn status(&self) -> Status {
         Status {
             daemon_version: "0.1.0".into(),
@@ -65,7 +69,7 @@ impl Fake {
             virtual_mic_node: "mico_mic".into(),
             mic: Some(dev("snowball", "Blue Snowball Mono", "source", "alsa")),
             monitor: Some(dev("hdmi", "HDMI / DisplayPort", "sink", "alsa")),
-            mic_muted: self.mode == "muted",
+            mic_muted: self.has("muted"),
             clips_muted: false,
             monitor_muted: false,
             levels: Target::ALL
@@ -80,7 +84,7 @@ impl Fake {
                     },
                 })
                 .collect(),
-            consumers: if self.mode == "live" { 2 } else { 0 },
+            consumers: if self.has("live") { 2 } else { 0 },
             latency_ms: 6.8,
             playing: vec![],
             warnings: vec![],
@@ -235,12 +239,12 @@ impl DaemonLink for Fake {
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
             }));
-            if self.mode != "nofx" {
+            if !self.has("nofx") {
                 out.push(Incoming::Event(Event::Effects { effects: effects() }));
             }
         }
         let t = self.started.elapsed().as_secs_f32();
-        let mic = if self.mode == "muted" {
+        let mic = if self.has("muted") {
             f32::NEG_INFINITY
         } else {
             -24.0 + 8.0 * (t * 3.1).sin()
@@ -305,7 +309,8 @@ impl eframe::App for Preview {
 }
 
 fn main() -> eframe::Result {
-    let mode = std::env::args().nth(1).unwrap_or_default();
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    let modes: Vec<String> = arg.split(',').map(str::to_string).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Mico the Micophone (preview)")
@@ -323,30 +328,32 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             mico_gui::theme::apply(&cc.egui_ctx);
             let mut app = MicoApp::new(Box::new(Fake {
-                on: mode != "off",
-                mode: mode.clone(),
+                on: !modes.iter().any(|m| m == "off"),
+                mode: modes.clone(),
                 started: Instant::now(),
                 sent_initial: false,
                 replies: vec![],
             }));
-            match mode.as_str() {
-                "picker" => {
-                    app.fx.picker_open = true;
-                    app.fx.plugins = Some(plugin_list());
+            for mode in &modes {
+                match mode.as_str() {
+                    "picker" => {
+                        app.fx.picker_open = true;
+                        app.fx.plugins = Some(plugin_list());
+                    }
+                    "arrange" => app.ws.arrange = true,
+                    "session" => app.session_open = true,
+                    "inspector" => {
+                        app.fx.inspectors.insert("B".into());
+                    }
+                    "routing" => app.view = mico_gui::shell::View::Routing,
+                    "detached" => {
+                        app.view = mico_gui::shell::View::Routing;
+                        app.routing_detached = true;
+                    }
+                    _ => {}
                 }
-                "arrange" => app.ws.arrange = true,
-                "session" => app.session_open = true,
-                "inspector" => {
-                    app.fx.inspectors.insert("B".into());
-                }
-                "routing" => app.view = mico_gui::shell::View::Routing,
-                "detached" => {
-                    app.view = mico_gui::shell::View::Routing;
-                    app.routing_detached = true;
-                }
-                _ => {}
             }
-            let edit = (mode == "editor").then(|| "2".to_string());
+            let edit = modes.iter().any(|m| m == "editor").then(|| "2".to_string());
             Ok(Box::new(Preview { app, edit }))
         }),
     )

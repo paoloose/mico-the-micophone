@@ -18,8 +18,11 @@ Mico ships one plugin of its own, **Input Sensitivity** (a Discord-style voice g
 
 ## Using effects
 
-In the window: **Add effect…** in the Microphone card. Each effect can be turned on or off,
-removed, and tuned with the controls the plugin offers. Turn on **Test mic** to see your level
+In the window: **Add effect…** in the Microphone section, or **Add section → Plugin…**. The
+picker says where the effect goes (after the last one, before Mico Mic). Each effect gets its
+own section with the controls the plugin offers; its **•••** menu bypasses it (**Bypass
+plugin**), removes it (**Remove plugin**), hides the section (it keeps working) or opens the
+controls in their own window. Turn on **Test mic** to see your level
 and tune the effects before a call (the mic stays open while it is on; nobody hears you unless
 an app is using Mico Mic). While effects are on, *Hear myself* plays your processed voice.
 
