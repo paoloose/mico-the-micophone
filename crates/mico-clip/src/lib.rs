@@ -343,6 +343,15 @@ pub struct Streamed {
     pub norm_gain: f32,
 }
 
+/// The result of [`import`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    pub prepared: Prepared,
+    pub info: ClipInfo,
+    /// The cache file holding the decoded audio.
+    pub cache: PathBuf,
+}
+
 /// Imports `path` through the cache: decodes it incrementally (or reuses the cache), then
 /// preloads it when it is short or prepares it for streaming when it is long.
 pub fn import(
@@ -351,7 +360,7 @@ pub fn import(
     cache_dir: &Path,
     opts: &ImportOptions,
     ctl: &mut Control,
-) -> Result<(Prepared, ClipInfo), ClipError> {
+) -> Result<Imported, ClipError> {
     let c = cache::prepare(path, cache_dir, ctl)?;
     let gain_db = norm_gain_db(c.loudness_lufs, c.peak, opts);
     let norm_gain = 10f64.powf(gain_db / 20.0) as f32;
@@ -363,6 +372,7 @@ pub fn import(
         norm_gain_db: gain_db,
         peak: c.peak,
     };
+    let file = c.path.clone();
     let prepared = if c.duration_secs() > opts.stream_secs {
         Prepared::Streamed(Streamed {
             cache: c,
@@ -371,7 +381,11 @@ pub fn import(
     } else {
         Prepared::Memory(cache::load_memory(&c, id)?.with_norm_gain(norm_gain))
     };
-    Ok((prepared, info))
+    Ok(Imported {
+        prepared,
+        info,
+        cache: file,
+    })
 }
 
 /// Loads a clip ready for the engine.

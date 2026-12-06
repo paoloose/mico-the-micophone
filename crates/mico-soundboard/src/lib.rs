@@ -4,29 +4,57 @@
 //! [`Soundboard`] is owned by the daemon's controller, which turns its [`Error`]s into
 //! protocol replies and broadcasts the clip list when it changes. The engine is passed into
 //! the calls that use it (the controller replaces the engine when the backend restarts).
+//!
+//! Clips load on background threads through the decoded-audio cache
+//! ([`mico_clip::import`]). Clips up to [`ImportOptions::stream_secs`] (60 s by default) are
+//! held in memory and start instantly; longer clips are *streamed*: every instance gets its
+//! own reader thread and ring ([`mico_clip::stream`]). A long import reports its progress
+//! (see [`OnProgress`]) and can be cancelled ([`Soundboard::cancel_import`]).
 
 mod banks;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
-use mico_clip::ImportOptions;
+use mico_clip::{ClipError, ImportOptions, Prepared, Streamed};
 use mico_config::{ClipEntry, Library, Paths};
 use mico_core::clip::{ClipData, ClipId};
 use mico_core::dsp::db_to_lin;
 use mico_core::engine::{
-    Command, EngineController, Event as EngineEvent, Retrigger, Route, VoiceKey,
+    Command, EngineController, Event as EngineEvent, PlaybackId, Retrigger, Route, Source, VoiceKey,
 };
-use mico_ipc::{ClipInfo, ClipPatch, RetriggerName, RouteName};
+use mico_core::stream::DEFAULT_RING_FRAMES;
+use mico_ipc::{ClipInfo, ClipPatch, Preparing, RetriggerName, RouteName};
+
+/// A clip loaded in the background, ready for [`Soundboard::clip_loaded`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub prepared: Prepared,
+    pub info: mico_clip::ClipInfo,
+    /// The cache file (None when the cache could not be written and a short clip was
+    /// decoded into memory instead).
+    pub cache: Option<PathBuf>,
+}
 
 /// The outcome of loading one clip in the background.
-pub type LoadResult = Result<(ClipData, mico_clip::ClipInfo), String>;
+pub type LoadResult = Result<Loaded, String>;
 
-/// Called on the loader thread when a clip has loaded (or failed to); the receiver hands the
+/// Called on a loader thread when a clip has loaded (or failed to); the receiver hands the
 /// result back to [`Soundboard::clip_loaded`] on the controller thread.
 pub type OnLoaded = Box<dyn Fn(String, LoadResult) -> bool + Send>;
+
+/// Called on a loader thread while a slow load (a long file) is in progress, about every
+/// percent; the receiver hands it to [`Soundboard::clip_progress`].
+pub type OnProgress = Box<dyn Fn(String, Preparing) + Send>;
+
+/// Loader threads: one long import does not hold up the others.
+const LOADERS: usize = 2;
+/// Loads quicker than this report no progress (cached and short clips).
+const QUIET_LOAD: Duration = Duration::from_millis(250);
 
 /// Why a soundboard request failed.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +63,8 @@ pub enum Error {
     NotFound(String),
     /// The clip exists but cannot play (still loading or failed to load).
     NotPlayable(String),
+    /// No import of that clip is in progress.
+    NotPreparing(String),
     BadRequest(String),
     ImportFailed(String),
     /// The engine's command queue is full.
@@ -47,6 +77,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotFound(m)
             | Error::NotPlayable(m)
+            | Error::NotPreparing(m)
             | Error::BadRequest(m)
             | Error::ImportFailed(m)
             | Error::Internal(m) => f.write_str(m),
@@ -123,34 +154,164 @@ pub fn retrigger_str(r: RetriggerName) -> &'static str {
 struct LoadedClip {
     key: VoiceKey,
     data: Option<Arc<ClipData>>,
+    stream: Option<Streamed>,
+    cache: Option<PathBuf>,
     duration: f64,
     error: Option<String>,
+    /// Set while loading; cancels it.
+    cancel: Option<Arc<AtomicBool>>,
+    preparing: Option<Preparing>,
 }
 
 struct LoadJob {
     clip: String,
-    path: std::path::PathBuf,
+    path: PathBuf,
+    cancel: Arc<AtomicBool>,
 }
 
-fn spawn_loader(
-    cache: std::path::PathBuf,
+/// Imports through the cache; when the cache cannot be written, a short clip is still decoded
+/// into memory.
+fn load_clip(
+    path: &Path,
+    cache: &Path,
+    opts: &ImportOptions,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(f32, &'static str),
+) -> LoadResult {
+    let r = mico_clip::import(
+        path,
+        ClipId(0),
+        cache,
+        opts,
+        &mut mico_clip::Control {
+            cancel: Some(cancel),
+            progress,
+        },
+    );
+    match r {
+        Ok(i) => Ok(Loaded {
+            prepared: i.prepared,
+            info: i.info,
+            cache: Some(i.cache),
+        }),
+        Err(e @ ClipError::Cache { .. }) => {
+            let short = ImportOptions {
+                max_seconds: opts.stream_secs,
+                ..*opts
+            };
+            match mico_clip::load(path, ClipId(0), None, &short) {
+                Ok((data, info)) => {
+                    tracing::warn!(error = %e, "clip cache unusable; loaded into memory");
+                    Ok(Loaded {
+                        prepared: Prepared::Memory(data),
+                        info,
+                        cache: None,
+                    })
+                }
+                Err(_) => Err(e.to_string()),
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn spawn_loaders(
+    cache: PathBuf,
     opts: ImportOptions,
     done: OnLoaded,
+    progress: Option<OnProgress>,
 ) -> mpsc::Sender<LoadJob> {
     let (job_tx, job_rx) = mpsc::channel::<LoadJob>();
-    std::thread::Builder::new()
-        .name("mico-loader".into())
+    let job_rx = Arc::new(Mutex::new(job_rx));
+    let done = Arc::new(Mutex::new(done));
+    let progress = Arc::new(Mutex::new(progress));
+    let stop = Arc::new(AtomicBool::new(false));
+    for n in 0..LOADERS {
+        let (job_rx, done, progress, stop, cache) = (
+            job_rx.clone(),
+            done.clone(),
+            progress.clone(),
+            stop.clone(),
+            cache.clone(),
+        );
+        std::thread::Builder::new()
+            .name(format!("mico-loader-{n}"))
+            .spawn(move || {
+                loop {
+                    let job = match job_rx.lock() {
+                        Ok(rx) => rx.recv(),
+                        Err(_) => break,
+                    };
+                    let Ok(job) = job else { break };
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let started = Instant::now();
+                    let mut report = |fraction: f32, stage: &'static str| {
+                        if started.elapsed() < QUIET_LOAD {
+                            return;
+                        }
+                        if let Ok(p) = progress.lock()
+                            && let Some(p) = p.as_ref()
+                        {
+                            p(
+                                job.clip.clone(),
+                                Preparing {
+                                    fraction,
+                                    stage: stage.into(),
+                                },
+                            );
+                        }
+                    };
+                    let result = load_clip(&job.path, &cache, &opts, &job.cancel, &mut report);
+                    let go_on = done.lock().map(|d| d(job.clip, result)).unwrap_or(false);
+                    if !go_on {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            })
+            .expect("spawn loader");
+    }
+    job_tx
+}
+
+/// Removes leftovers from the decoded-audio cache: unfinished files and older formats.
+fn clean_cache(dir: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("mico-cache-clean".into())
         .spawn(move || {
-            while let Ok(job) = job_rx.recv() {
-                let result = mico_clip::load(&job.path, ClipId(0), Some(&cache), &opts)
-                    .map_err(|e| e.to_string());
-                if !done(job.clip, result) {
-                    break;
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".part") || name.ends_with("-v1.pcm") || name.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(e.path());
                 }
             }
-        })
-        .expect("spawn loader");
-    job_tx
+        });
+}
+
+/// A playback the soundboard started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Started {
+    /// Clip id.
+    pub clip: String,
+    pub key: VoiceKey,
+    pub duration_secs: f64,
+    /// The instance's gain: the clip's plus the play request's.
+    pub gain_db: f32,
+    pub route: RouteName,
+    pub streamed: bool,
+}
+
+/// What a play request did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlayOutcome {
+    Started(Started),
+    /// A toggle clip was playing: it was stopped instead (clip id).
+    Toggled(String),
 }
 
 /// The clip library and the clips loaded from it.
@@ -164,6 +325,7 @@ pub struct Soundboard {
     /// Voices playing per clip id.
     playing: HashMap<String, u32>,
     loader: mpsc::Sender<LoadJob>,
+    opts: ImportOptions,
 }
 
 impl fmt::Debug for Soundboard {
@@ -180,6 +342,16 @@ impl Soundboard {
     /// `on_loaded` returns false to stop the loader. The second value is a warning if the
     /// library could not be read (then it is empty and never saved).
     pub fn open(paths: &Paths, opts: ImportOptions, on_loaded: OnLoaded) -> (Self, Option<String>) {
+        Self::open_with(paths, opts, on_loaded, None)
+    }
+
+    /// [`Soundboard::open`] that also reports the progress of slow loads.
+    pub fn open_with(
+        paths: &Paths,
+        opts: ImportOptions,
+        on_loaded: OnLoaded,
+        on_progress: Option<OnProgress>,
+    ) -> (Self, Option<String>) {
         let (library, writable, warning) = match mico_config::load_library(&paths.library_file) {
             Ok(l) => (l.value, true, None),
             Err(e) => {
@@ -195,8 +367,10 @@ impl Soundboard {
             keys: HashMap::new(),
             next_key: 1,
             playing: HashMap::new(),
-            loader: spawn_loader(paths.cache_dir.clone(), opts, on_loaded),
+            loader: spawn_loaders(paths.cache_dir.clone(), opts, on_loaded, on_progress),
+            opts,
         };
+        clean_cache(paths.cache_dir.clone());
         let ids: Vec<String> = sb.library.clips.iter().map(|e| e.id.clone()).collect();
         for id in ids {
             sb.queue_load(&id);
@@ -216,8 +390,12 @@ impl Soundboard {
             LoadedClip {
                 key,
                 data: None,
+                stream: None,
+                cache: None,
                 duration: 0.0,
                 error: None,
+                cancel: None,
+                preparing: None,
             },
         );
         key
@@ -229,27 +407,68 @@ impl Soundboard {
         };
         let path = self.paths.clip_file(&entry.file);
         self.key_for(clip);
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(l) = self.clips.get_mut(clip) {
+            l.cancel = Some(cancel.clone());
+        }
         let _ = self.loader.send(LoadJob {
             clip: clip.to_string(),
             path,
+            cancel,
         });
+    }
+
+    /// Records the progress of a slow load (shown as `preparing` in the clip list).
+    pub fn clip_progress(&mut self, clip: &str, p: Preparing) {
+        if let Some(l) = self.clips.get_mut(clip)
+            && l.cancel.is_some()
+        {
+            l.preparing = Some(p);
+        }
+    }
+
+    /// Cancels an import still being prepared; it then fails with "import cancelled".
+    pub fn cancel_import(&mut self, key: &str) -> Result<(), Error> {
+        let id = self.id_of(key)?;
+        match self.clips.get(&id).and_then(|l| l.cancel.as_ref()) {
+            Some(c) => {
+                c.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            None => Err(Error::NotPreparing(format!(
+                "clip '{key}' is not being imported"
+            ))),
+        }
     }
 
     /// Stores the result of a background load.
     pub fn clip_loaded(&mut self, clip: &str, result: LoadResult) {
         let key = self.key_for(clip);
         let entry = self.clips.get_mut(clip).expect("inserted by key_for");
+        entry.cancel = None;
+        entry.preparing = None;
         match result {
-            Ok((mut data, info)) => {
-                data.id = ClipId(key.0);
-                entry.duration = info.duration_secs;
-                entry.data = Some(Arc::new(data));
+            Ok(l) => {
+                entry.duration = l.info.duration_secs;
+                entry.cache = l.cache;
                 entry.error = None;
+                match l.prepared {
+                    Prepared::Memory(mut data) => {
+                        data.id = ClipId(key.0);
+                        entry.data = Some(Arc::new(data));
+                        entry.stream = None;
+                    }
+                    Prepared::Streamed(s) => {
+                        entry.data = None;
+                        entry.stream = Some(s);
+                    }
+                }
             }
             Err(e) => {
                 tracing::warn!(clip, error = %e, "clip failed to load");
                 entry.error = Some(e);
                 entry.data = None;
+                entry.stream = None;
             }
         }
     }
@@ -287,11 +506,18 @@ impl Soundboard {
             hotkey: e.hotkey.clone(),
             color: e.color.clone(),
             duration_secs: l.map_or(0.0, |l| l.duration),
-            loaded: l.is_some_and(|l| l.data.is_some()),
+            loaded: l.is_some_and(|l| l.data.is_some() || l.stream.is_some()),
             error: l.and_then(|l| l.error.clone()),
             playing: self.playing.contains_key(id),
-            preparing: None,
-            streamed: false,
+            preparing: l.and_then(|l| {
+                l.cancel.as_ref().map(|_| {
+                    l.preparing.clone().unwrap_or(Preparing {
+                        fraction: 0.0,
+                        stage: "queued".into(),
+                    })
+                })
+            }),
+            streamed: l.is_some_and(|l| l.stream.is_some()),
         })
     }
 
@@ -312,7 +538,11 @@ impl Soundboard {
         Counts {
             total: self.library.clips.len(),
             tracked: self.clips.len(),
-            loaded: self.clips.values().filter(|c| c.data.is_some()).count(),
+            loaded: self
+                .clips
+                .values()
+                .filter(|c| c.data.is_some() || c.stream.is_some())
+                .count(),
             failed: self.clips.values().filter(|c| c.error.is_some()).count(),
         }
     }
@@ -344,6 +574,19 @@ impl Soundboard {
         if let Some(l) = self.clips.remove(id) {
             let _ = engine.send(Command::Stop { key: l.key });
             self.keys.remove(&l.key);
+            if let Some(c) = &l.cancel {
+                c.store(true, Ordering::Relaxed);
+            }
+            // the decoded audio, unless another clip has the same content (playing streams
+            // keep their open file)
+            if let Some(cache) = l.cache
+                && !self
+                    .clips
+                    .values()
+                    .any(|o| o.cache.as_ref() == Some(&cache))
+            {
+                let _ = std::fs::remove_file(cache);
+            }
         }
         self.save();
     }
@@ -393,14 +636,18 @@ impl Soundboard {
     }
 
     /// Plays a clip (`key`: id, name or unique prefix) with an extra gain and an optional
-    /// route instead of the clip's own.
+    /// route instead of the clip's own, as playback instance `playback`. `live` tells whether
+    /// a clip (by id) has instances that are not stopping: a toggle clip that has is stopped
+    /// instead.
     pub fn play(
         &self,
         engine: &mut EngineController,
         key: &str,
         gain_db: Option<f32>,
         route_override: Option<RouteName>,
-    ) -> Result<(), Error> {
+        playback: PlaybackId,
+        live: &dyn Fn(&str) -> bool,
+    ) -> Result<PlayOutcome, Error> {
         let entry = self.library.find(key).ok_or_else(|| not_found(key))?;
         let Some(l) = self.clips.get(&entry.id) else {
             return Err(Error::NotFound(format!(
@@ -408,24 +655,64 @@ impl Soundboard {
                 entry.name
             )));
         };
-        let Some(data) = l.data.clone() else {
-            let why = l.error.clone().unwrap_or_else(|| "still loading".into());
-            return Err(Error::NotPlayable(format!(
-                "clip '{}' is not playable: {why}",
-                entry.name
-            )));
+        let retrigger = retrigger(&entry.retrigger);
+        if retrigger == Retrigger::Toggle && live(&entry.id) {
+            engine
+                .send(Command::Stop { key: l.key })
+                .map_err(|_| Error::Busy)?;
+            return Ok(PlayOutcome::Toggled(entry.id.clone()));
+        }
+        let source: Source = match (&l.data, &l.stream) {
+            (Some(data), _) => data.clone().into(),
+            (None, Some(s)) => {
+                mico_clip::stream::open(&s.cache, ClipId(l.key.0), s.norm_gain, DEFAULT_RING_FRAMES)
+                    .map_err(|e| {
+                        Error::NotPlayable(format!("clip '{}' cannot be read: {e}", entry.name))
+                    })?
+                    .into()
+            }
+            (None, None) => {
+                let why = if l.cancel.is_some() {
+                    "still loading".to_string()
+                } else {
+                    l.error.clone().unwrap_or_else(|| "still loading".into())
+                };
+                return Err(Error::NotPlayable(format!(
+                    "clip '{}' is not playable: {why}",
+                    entry.name
+                )));
+            }
         };
+        let gain_db = entry.gain_db + gain_db.unwrap_or(0.0);
+        let route_name = route_override.unwrap_or_else(|| route_name(&entry.route));
         let cmd = Command::Play {
             key: l.key,
-            playback: 0,
-            source: data.into(),
-            gain: db_to_lin(entry.gain_db + gain_db.unwrap_or(0.0)),
-            retrigger: retrigger(&entry.retrigger),
-            route: route_override
-                .map(|r| route(route_str(r)))
-                .unwrap_or_else(|| route(&entry.route)),
+            playback,
+            source,
+            gain: db_to_lin(gain_db),
+            retrigger,
+            route: route(route_str(route_name)),
         };
-        engine.send(cmd).map_err(|_| Error::Busy)
+        // a refused command is dropped here, off the audio thread (and ends its stream)
+        engine.send(cmd).map_err(|_| Error::Busy)?;
+        Ok(PlayOutcome::Started(Started {
+            clip: entry.id.clone(),
+            key: l.key,
+            duration_secs: l.duration,
+            gain_db,
+            route: route_name,
+            streamed: l.stream.is_some(),
+        }))
+    }
+
+    /// The clip a voice group belongs to.
+    pub fn clip_of(&self, key: VoiceKey) -> Option<&str> {
+        self.keys.get(&key).map(String::as_str)
+    }
+
+    /// The import settings in use.
+    pub fn options(&self) -> &ImportOptions {
+        &self.opts
     }
 
     /// Stops every voice of a clip.

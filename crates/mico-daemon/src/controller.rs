@@ -681,9 +681,9 @@ impl Controller {
                 route,
             } => match self
                 .soundboard
-                .play(&mut self.engine, &clip, gain_db, route)
+                .play(&mut self.engine, &clip, gain_db, route, 0, &|_| false)
             {
-                Ok(()) => ok(Response::Ok),
+                Ok(_) => ok(Response::Ok),
                 Err(e) => Some(clip_error(rid, e)),
             },
             Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
@@ -1342,7 +1342,7 @@ fn clip_error(rid: u64, e: mico_soundboard::Error) -> ServerEnvelope {
     use mico_soundboard::Error as E;
     let code = match &e {
         E::NotFound(_) | E::NotPlayable(_) => ErrorCode::ClipNotFound,
-        E::BadRequest(_) => ErrorCode::BadRequest,
+        E::BadRequest(_) | E::NotPreparing(_) => ErrorCode::BadRequest,
         E::ImportFailed(_) => ErrorCode::ImportFailed,
         E::Busy => ErrorCode::Busy,
         E::Internal(_) => ErrorCode::Internal,

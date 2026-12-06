@@ -54,7 +54,7 @@ fn incremental_import_matches_whole_file_conversion() {
     let whole = mico_clip::convert(&p, None, &no_norm()).unwrap();
     let mut stages = Vec::new();
     let mut progress = |f: f32, s: &'static str| stages.push((f, s));
-    let (prepared, info) = mico_clip::import(
+    let mico_clip::Imported { prepared, info, .. } = mico_clip::import(
         &p,
         ClipId(1),
         &dir.path().join("cache"),
@@ -120,7 +120,7 @@ fn clips_longer_than_the_threshold_are_streamed_and_the_cache_is_reused() {
         .unwrap()
     };
     let mut first = Vec::new();
-    let (prepared, info) = import(&mut first);
+    let mico_clip::Imported { prepared, info, .. } = import(&mut first);
     let Prepared::Streamed(s) = prepared else {
         panic!("a 3 s clip is streamed with a 2 s threshold")
     };
@@ -131,7 +131,7 @@ fn clips_longer_than_the_threshold_are_streamed_and_the_cache_is_reused() {
     assert_eq!(size, HEADER_LEN + 144_000 * 4);
     // a second import reads the cache instead of decoding again
     let mut second = Vec::new();
-    let (again, _) = import(&mut second);
+    let again = import(&mut second).prepared;
     assert_eq!(again, Prepared::Streamed(s));
     assert!(first.iter().filter(|s| **s == "decoding").count() > 1);
     assert_eq!(second.iter().filter(|s| **s == "decoding").count(), 1);
@@ -410,7 +410,7 @@ fn an_hour_long_source_imports_with_bounded_memory_and_streams_twice() {
     });
     eprintln!("source written in {:.1?}", t.elapsed());
     let t = Instant::now();
-    let (prepared, info) = mico_clip::import(
+    let mico_clip::Imported { prepared, info, .. } = mico_clip::import(
         &p,
         ClipId(1),
         &dir.path().join("cache"),
