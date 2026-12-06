@@ -6,7 +6,10 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod effects;
 pub mod link;
+pub mod sections;
+pub mod shell;
 pub mod theme;
+pub mod workspace;
 
 pub use app::MicoApp;
 pub use link::{DaemonLink, Incoming, LinkState, SocketLink};

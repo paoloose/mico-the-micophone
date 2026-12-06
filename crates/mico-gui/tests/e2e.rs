@@ -117,7 +117,7 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
     let mut h = window(&d.socket);
     run_until(&mut h, 10, "connected", |h| {
-        h.query_by_label("READY").is_some()
+        h.query_by_label("Ready").is_some()
     });
 
     // --- import a clip by dropping a file on the window, then play it from its pad
