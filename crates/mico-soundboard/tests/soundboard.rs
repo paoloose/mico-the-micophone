@@ -281,14 +281,7 @@ fn long_clips_are_streamed_and_play_as_separate_instances() {
     assert!((info.duration_secs - 3.0).abs() < 1e-6);
     let short = r.import("short", 0.5);
     assert!(!r.sb.info(&short).unwrap().streamed);
-    r.sb.update(
-        &id,
-        ClipPatch {
-            retrigger: Some(mico_ipc::RetriggerName::Overlap),
-            ..ClipPatch::default()
-        },
-    )
-    .unwrap();
+    assert_eq!(info.retrigger, mico_ipc::RetriggerName::Overlap);
 
     for playback in [1, 2] {
         let out =

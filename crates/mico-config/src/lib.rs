@@ -18,7 +18,7 @@ pub use routing::{load_routing, save_routing};
 /// Current version of `config.toml`.
 pub const CONFIG_VERSION: u32 = 3;
 /// Current version of `library.toml`.
-pub const LIBRARY_VERSION: u32 = 2;
+pub const LIBRARY_VERSION: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -255,7 +255,7 @@ pub struct ClipEntry {
 }
 
 fn default_retrigger() -> String {
-    "restart".into()
+    "overlap".into()
 }
 
 fn default_route() -> String {
@@ -332,7 +332,20 @@ const CONFIG_STEPS: &[Step] = &[
     // (`load_routing`) before saving, then clears it; nothing to change in the table.
     |_t| {},
 ];
-const LIBRARY_STEPS: &[Step] = &[|_t| {}, |_t| {}];
+const LIBRARY_STEPS: &[Step] = &[
+    |_t| {},
+    |_t| {},
+    |table| {
+        if let Some(clips) = table.get_mut("clip").and_then(toml::Value::as_array_mut) {
+            for clip in clips.iter_mut().filter_map(toml::Value::as_table_mut) {
+                // Older libraries wrote the default on every pad, including untouched ones.
+                if clip.get("retrigger").and_then(toml::Value::as_str) == Some("restart") {
+                    clip.insert("retrigger".into(), toml::Value::String(default_retrigger()));
+                }
+            }
+        }
+    },
+];
 
 fn migrate(
     path: &Path,
@@ -550,6 +563,26 @@ mod tests {
         assert_eq!(back.unique_name("bruh"), "bruh 2");
         assert_eq!(back.unique_name("new"), "new");
         assert_eq!(back.unique_name("  "), "clip");
+    }
+
+    #[test]
+    fn old_library_uses_overlap_for_legacy_restart_pads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.toml");
+        let mut library = Library::default();
+        let mut restart = ClipEntry::new("Restart", "restart.wav");
+        restart.retrigger = "restart".into();
+        let mut toggle = ClipEntry::new("Toggle", "toggle.wav");
+        toggle.retrigger = "toggle".into();
+        library.library_version = 2;
+        library.clips = vec![restart, toggle];
+        save_library(&path, &library).unwrap();
+
+        let loaded = load_library(&path).unwrap();
+        assert!(loaded.migrated);
+        assert_eq!(loaded.value.library_version, LIBRARY_VERSION);
+        assert_eq!(loaded.value.clips[0].retrigger, "overlap");
+        assert_eq!(loaded.value.clips[1].retrigger, "toggle");
     }
 
     #[test]
