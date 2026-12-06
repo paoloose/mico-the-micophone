@@ -1,6 +1,6 @@
 ---
 import { catalog } from '../lib/catalog';
-import logo from '../../../crates/mico-gui/assets/mico-logo.png';
+import Glyph from '../components/Glyph.astro';
 import '../styles/gallery.css';
 
 const formats = ['CLAP', 'LV2', 'LADSPA'];
@@ -9,9 +9,22 @@ const filter = (Astro.url.searchParams.get('format') ?? '').toUpperCase();
 const format = formats.includes(filter) ? filter : '';
 const { picks } = await catalog(query, format.toLowerCase());
 const repo = 'https://github.com/paoloose/mico-the-micophone';
+const release = repo + '/releases/latest';
+const files = [
+  { file: 'mico-linux-amd64.deb', extension: '.deb', system: 'Debian / Ubuntu' },
+  { file: 'mico-linux-x86_64.rpm', extension: '.rpm', system: 'Fedora / RPM' },
+  { file: 'mico-linux-x86_64.tar.gz', extension: '.tar.gz', system: 'Portable archive' },
+];
+const pads = [
+  { name: 'Airhorn', file: 'airhorn', bars: [3,4,5,8,12,16,19,18,20,18,17,15,14,12,9,6,4,2] },
+  { name: 'Rimshot', file: 'rimshot', bars: [2,3,3,19,13,9,6,4,16,11,6,3,12,9,6,4,3,2] },
+  { name: 'Chime', file: 'chime', bars: [2,6,13,20,15,12,9,6,5,4,9,17,12,8,6,4,3,2] },
+];
 if (import.meta.env.PROD) {
-  Astro.response.headers.set('Content-Security-Policy',
-    "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  Astro.response.headers.set('Content-Security-Policy', [
+    "default-src 'none'", "img-src 'self'", "style-src 'self' 'unsafe-inline'", "script-src 'self'",
+    "media-src 'self'", "form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'",
+  ].join('; '));
 }
 ---
 <!doctype html>
@@ -19,81 +32,84 @@ if (import.meta.env.PROD) {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Browse voice effects tested with Mico, the Linux virtual microphone." />
-    <title>Mico Picks — Voice effects for Mico</title>
+    <meta name="theme-color" content="#f7f6f2" />
+    <meta name="description" content="Mix your microphone, trigger soundboard clips, and add voice effects in one Linux audio input. Download Mico and browse community plugins." />
+    <link rel="icon" href="/images/mico-mark.webp" type="image/webp" />
+    <title>Mico — Soundboard and virtual microphone for Linux</title>
+    <script is:inline src="/studio.js" defer></script>
   </head>
   <body>
-    <main class="shell">
-      <nav aria-label="Main">
-        <a class="wordmark" href="/">Mico <span>the Micophone</span></a>
-        <div>
-          <a href="#effects">Effects</a>
-          <a href={`${repo}/blob/main/docs/plugins.md`}>Docs</a>
-          <a href={repo}>GitHub ↗</a>
-        </div>
-      </nav>
-      <section class="hero" aria-labelledby="hero-title">
+    <a class="skip" href="#overview">Skip to content</a>
+    <header class="masthead"><nav class="shell" aria-label="Main navigation">
+      <a class="brand" href="/" aria-label="Mico home"><img src="/images/mico-mark.webp" width="34" height="39" alt="" /><span>mico</span></a>
+      <div class="nav-links"><a href="#soundboard">Soundboard</a><a href="#effects">Plugins</a><a href={repo}>GitHub <Glyph name="external" size={13} /></a></div>
+      <a class="nav-cta" href="#download">Download <Glyph name="download" size={15} /></a>
+    </nav></header>
+    <main>
+      <section class="hero shell" id="overview" aria-labelledby="title">
         <div class="hero-copy">
-          <h1 id="hero-title">A better mic.<br />A little more <em>you.</em></h1>
-          <p>Get a cleaner signal, even out your levels, and make your mic sound the way you want. Every effect here has been tested with Mico.</p>
-          <a class="primary" href="#effects">Browse effects <span aria-hidden="true">↓</span></a>
+          <p class="kicker"><span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Virtual microphone for Linux</p>
+          <h1 id="title">Your mic,<br /><em>remixed.</em></h1>
+          <p class="lead">Mix your voice, drop a sound clip, and cut the background noise. One microphone for every call and stream.</p>
+          <div class="hero-actions"><a class="primary" href="#download"><Glyph name="download" />Download for Linux</a><a class="text-link" href="#soundboard">Try a sound pad <span aria-hidden="true">↓</span></a></div>
+          <div class="compat"><span>Use Mico Mic in</span><strong>Discord</strong><strong>Meet</strong><strong>OBS</strong><strong>Zoom</strong></div>
         </div>
-        <div class="art">
-          <div class="halo"></div>
-          <img src={logo.src} alt="" width={logo.width} height={logo.height} />
-        </div>
+        <figure class="product">
+          <div class="stage">
+            <div class="window"><div class="chrome" aria-hidden="true"><span class="lights"><i></i><i></i><i></i></span>Mico the Micophone</div>
+              <a id="preview-image-link" href="/images/mico-desktop.png" aria-label="View full-size Mico screenshot">
+                <img id="preview-image" src="/images/mico-desktop.png" alt="The Mico mixer running with two voice effects and four soundboard pads" width="600" height="720" fetchpriority="high" />
+              </a>
+            </div>
+          </div>
+          <figcaption class="preview-caption"><div class="view-links" aria-label="Product screenshot">
+            <a href="/images/mico-desktop.png" data-view="mixer" aria-current="true">Mixer</a>
+            <a href="/images/mico-picker.png" data-view="picker">Effects picker</a>
+          </div><a id="expand-preview" href="/images/mico-desktop.png" aria-label="Enlarge product screenshot"><Glyph name="expand" size={16}/></a></figcaption>
+        </figure>
       </section>
-      <section id="effects" class="browser" aria-labelledby="effects-title">
-        <div class="section-head">
-          <h2 id="effects-title">Mico Picks</h2>
-          <p>Install from the publisher, then rescan in Mico.</p>
+      <section id="soundboard" class="soundboard-wrap" aria-labelledby="soundboard-title"><div class="shell showcase">
+        <div class="sound-copy"><p class="kicker"><Glyph name="wave" size={19}/>The soundboard</p>
+          <h2 id="soundboard-title">Play it <em>on cue.</em></h2><p>Drop your audio files onto Mico. Tap a pad to send a clip to the call, your headphones, or both.</p>
         </div>
+        <div class="pad-deck"><div class="deck-head"><span>Try a sound pad</span><span class="output"><i></i><span id="pad-status" aria-live="polite">Ready to play</span></span></div>
+          <div class="pads">{pads.map((pad) => <a class="pad" href={'/audio/' + pad.file + '.wav'} data-sound={pad.file} aria-label={'Play ' + pad.name}>
+            <span class="pad-wave" aria-hidden="true">{pad.bars.map((height) => <i style={'height:' + height + 'px'}></i>)}</span>
+            <span class="pad-foot"><Glyph name="play" size={12}/>{pad.name}</span>
+          </a>)}</div>
+        </div>
+      </div></section>
+      <section class="browser shell" id="effects" aria-labelledby="effects-title">
+        <div class="section-heading"><div><p class="kicker"><Glyph name="sliders" size={18}/>Plugin library</p><h2 id="effects-title">Mico Picks<span class="accent">.</span></h2></div>
+          <p>Find a tested effect for your voice. Mico loads CLAP, LV2, and LADSPA plugins, including the ones you use in Carla.</p></div>
         <form action="/#effects" method="get" role="search">
-          <label class="search">
-            <span class="sr-only">Search effects</span>
-            <input type="search" name="q" placeholder="Search effects or publishers" value={query} maxlength="120" />
-          </label>
-          <label class="format">
-            <span class="sr-only">Plugin format</span>
-            <select name="format">
-              <option value="">All formats</option>
-              {formats.map((item) => <option value={item} selected={format === item}>{item}</option>)}
-            </select>
-          </label>
-          <button type="submit">Search</button>
-          {(query || format) && <a class="reset" href="/#effects">Clear</a>}
+          <label class="search"><Glyph name="search" size={16}/><span class="sr-only">Search effects</span><input type="search" name="q" placeholder="Search effects or publishers" value={query} maxlength="120" /></label>
+          <label><span class="sr-only">Plugin format</span><select name="format"><option value="">All formats</option>{formats.map((item) => <option value={item} selected={format === item}>{item}</option>)}</select></label>
+          <button type="submit">Search</button>{(query || format) && <a href="/#effects">Clear</a>}
         </form>
-        <div class="cards">
-          {picks.map((pick) => (
-            <article>
-              <div class="card-head">
-                <span>{pick.publisher}</span>
-                <span class="type">{pick.reference.split(':', 1)[0].toUpperCase()}</span>
-              </div>
-              <h3>{pick.name}</h3>
-              <p>{pick.description}</p>
-              <p class="tested">Tested with {pick.tested_version}</p>
-              {pick.presets.length > 0 && (
-                <p class="presets">Presets · {pick.presets.map((preset) => preset.name).join(', ')}</p>
-              )}
-              <div class="sources">
-                {pick.bundled && <span>Included with Mico</span>}
-                {pick.sources.map((source) => (
-                  <a href={source.url} rel="noreferrer">{source.label} <span aria-hidden="true">↗</span></a>
-                ))}
-              </div>
-            </article>
-          ))}
-          {!picks.length && <p class="empty">No effects match your search.</p>}
-        </div>
+        <div class="cards">{picks.map((pick) => {
+          const kind = pick.reference.split(':', 1)[0].toUpperCase();
+          const command = pick.download ? 'mico plugin get ' + pick.id : pick.bundled ? 'mico fx add "' + pick.name + '"' : '';
+          return <article class="pick">
+            <div class="pick-meta"><span>{pick.publisher}</span><span class="tag">{kind}</span></div>
+            <h3>{pick.name}</h3><p class="description">{pick.description}</p>
+            <div class="pick-details"><span>Tested on v{pick.tested_version}</span>{pick.presets.length > 0 && <span>{pick.presets.map((preset) => preset.name).join(', ')}</span>}</div>
+            <div class="install">
+              {command && <><span class="install-label">{pick.bundled ? 'Included with Mico · Add to your mic' : 'Install with Mico'}</span><div class="command"><code>{command}</code><button type="button" data-copy={command} aria-label={'Copy command for ' + pick.name} hidden><Glyph name="copy" size={15}/></button></div></>}
+              {pick.sources.length > 0 && <div class="sources">{pick.sources.map((source) => <a href={source.url} rel="noreferrer">{source.label} <Glyph name="external" size={12}/></a>)}</div>}
+            </div>
+          </article>;
+        })}
+        {!picks.length && <p class="empty">No effects match your search. <a href="/#effects">Show all effects</a></p>}</div>
       </section>
-      <footer>
-        <code>mico plugins --catalog</code>
-        <div>
-          <a href={`${repo}/blob/main/docs/development.md#contributing-a-mico-pick`}>Contribute</a>
-          <a href="/api/manifest.json">Catalog JSON</a>
-        </div>
-      </footer>
+      <section class="download-wrap" id="download" aria-labelledby="download-title"><div class="shell">
+        <div class="download-heading"><div><p class="kicker"><Glyph name="download" size={18}/>Linux downloads</p><h2 id="download-title">Get <em>Mico.</em></h2></div><p>Choose a package for your x86-64 Linux desktop with PipeWire. Open Mico, then select <strong>Mico Mic</strong> in your call or recording app.</p></div>
+        <div class="downloads">{files.map(({file, extension, system}) => <a href={release + '/download/' + file}><div><strong>{extension}</strong><span>{system}</span></div><Glyph name="download" size={22}/></a>)}</div>
+        <div class="release-links"><a href={release}>Latest release <Glyph name="external" size={13}/></a><a href={release + '/download/SHA256SUMS'}>SHA-256 checksums <Glyph name="download" size={13}/></a></div>
+      </div></section>
     </main>
+    <footer class="shell"><a class="brand" href="/"><img src="/images/mico-mark.webp" width="27" height="32" alt="" /><span>mico</span></a><div><a href={repo}>GitHub</a><a href={repo + '/blob/main/docs/plugins.md'}>Plugin docs</a><a href={repo + '/blob/main/docs/development.md#contributing-a-mico-pick'}>Contribute a plugin</a><a href="/api/manifest.json">Catalog JSON</a></div></footer>
+    <dialog id="preview-dialog"><button type="button" aria-label="Close screenshot"><Glyph name="close"/></button><img src="/images/mico-desktop.png" width="600" height="720" alt="Full-size Mico window" /></dialog>
+    <span class="sr-only" id="copy-status" role="status"></span>
   </body>
 </html>
