@@ -15,12 +15,10 @@
 
 use std::collections::BTreeMap;
 
-use egui::{RichText, Ui};
-use mico_ipc::Request;
+use egui::Ui;
 
 use crate::app::MicoApp;
 use crate::desktop::SectionId;
-use crate::theme;
 
 /// Draws a section's body. The id tells plugin sections which effect they show.
 pub type DrawSection = fn(&mut MicoApp, &mut Ui, &SectionId);
@@ -120,39 +118,9 @@ fn draw_soundboard(app: &mut MicoApp, ui: &mut Ui, _: &SectionId) {
     app.pads(ui);
 }
 
-/// Placeholder until the Now Playing transport: the clips the daemon reports as playing.
 fn draw_now_playing(app: &mut MicoApp, ui: &mut Ui, _: &SectionId) {
-    let playing: Vec<(String, String)> = app
-        .clips
-        .iter()
-        .filter(|c| {
-            c.playing
-                || app
-                    .status
-                    .as_ref()
-                    .is_some_and(|s| s.playing.contains(&c.id))
-        })
-        .map(|c| (c.id.clone(), c.name.clone()))
-        .collect();
-    if playing.is_empty() {
-        ui.label(RichText::new("Nothing playing. Clips you play show up here.").color(theme::DIM));
-        return;
-    }
-    for (id, name) in playing {
-        ui.horizontal(|ui| {
-            let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), egui::Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, theme::ACCENT);
-            ui.label(RichText::new(&name).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("Stop")
-                    .on_hover_text(format!("Stop {name}"))
-                    .clicked()
-                {
-                    app.link.send(Request::Stop { clip: id.clone() });
-                }
-            });
-        });
+    for req in app.now_playing.draw(ui, &app.clips) {
+        app.link.send(req);
     }
 }
 

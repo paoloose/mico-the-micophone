@@ -63,10 +63,10 @@ fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
     settle(h);
     h.get_by_label("Plugin…").click();
     run_until(h, 5, "the picker", |h| {
-        h.query_by_role(egui::accesskit::Role::TextInput).is_some()
+        h.query_by_label("Search plugins").is_some()
     });
     settle(h);
-    let search = h.get_by_role(egui::accesskit::Role::TextInput);
+    let search = h.get_by_label("Search plugins");
     search.click();
     search.type_text(query);
 }

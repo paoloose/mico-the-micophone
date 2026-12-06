@@ -261,23 +261,6 @@ impl MicoApp {
         });
     }
 
-    /// The Routing view slot. The canvas comes later; for now it explains what goes here.
-    pub fn routing_view(&mut self, ui: &mut Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.3);
-            ui.label(RichText::new("Routing canvas").size(20.0).strong());
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Decide what the call and your headphones hear: your mic, the soundboard, \
-                     plugins and mixes, wired together. Moving sections on the Workspace never \
-                     changes the sound; rewiring here does.",
-                )
-                .color(theme::DIM),
-            );
-        });
-    }
-
     /// The Routing view in the main window, or a note when it is detached.
     pub(crate) fn routing_slot(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {

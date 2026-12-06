@@ -93,6 +93,9 @@ impl SocketLink {
                 }) {
                     self.pending.push(rx);
                 }
+                if let Ok(rx) = client.send(Request::GetGraph) {
+                    self.pending.push(rx);
+                }
                 self.client = Some(client);
                 self.events = Some(events);
                 // started by someone else (e.g. `mico play`) while we were off

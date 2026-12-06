@@ -51,6 +51,9 @@ pub struct MicoApp {
     pub link: Box<dyn DaemonLink>,
     pub status: Option<Status>,
     pub clips: Vec<ClipInfo>,
+    board: crate::board::Board,
+    pub(crate) now_playing: crate::now_playing::NowPlaying,
+    pub(crate) patchbay: crate::patchbay::Patchbay,
     pub devices: Vec<Device>,
     pub meters: Meters,
     pub toasts: Vec<(String, Instant)>,
@@ -143,7 +146,7 @@ fn fmt_db(db: f32, min: f32) -> String {
     }
 }
 
-fn route_label(r: RouteName) -> &'static str {
+pub(crate) fn route_label(r: RouteName) -> &'static str {
     match r {
         RouteName::Both => "Call + my headphones",
         RouteName::Mic => "Call only",
@@ -177,6 +180,9 @@ impl MicoApp {
             link,
             status: None,
             clips: Vec::new(),
+            board: Default::default(),
+            now_playing: Default::default(),
+            patchbay: Default::default(),
             devices: Vec::new(),
             meters: Meters::default(),
             toasts: Vec::new(),
@@ -238,7 +244,12 @@ impl MicoApp {
 
     /// Applies everything received from the daemon.
     pub fn pump(&mut self) {
-        for inc in self.link.poll() {
+        let incoming = self.link.poll();
+        if !self.running() {
+            self.patchbay.clear();
+            self.now_playing.clear();
+        }
+        for inc in incoming {
             match inc {
                 Incoming::Event(Event::Status(s)) => {
                     for l in &s.levels {
@@ -246,7 +257,25 @@ impl MicoApp {
                     }
                     self.status = Some(s);
                 }
-                Incoming::Event(Event::Clips { clips }) => self.clips = clips,
+                Incoming::Event(Event::Clips { clips }) => {
+                    self.board
+                        .progress
+                        .retain(|id, _| clips.iter().any(|c| &c.id == id && !c.loaded));
+                    self.clips = clips;
+                }
+                Incoming::Event(Event::Banks { names }) => self.board.names = names,
+                Incoming::Event(Event::Playbacks { playbacks })
+                | Incoming::Reply(Response::Playbacks { playbacks }) => {
+                    self.now_playing.snapshot(playbacks)
+                }
+                Incoming::Event(Event::Positions { positions }) => {
+                    self.now_playing.positions(positions)
+                }
+                Incoming::Event(Event::ImportProgress { clip, progress }) => {
+                    self.board.progress.insert(clip, progress);
+                }
+                Incoming::Event(Event::Graph(info)) => self.patchbay.snapshot(info, false),
+                Incoming::Reply(Response::Graph(info)) => self.patchbay.snapshot(info, true),
                 Incoming::Event(Event::Devices { devices }) => self.devices = devices,
                 Incoming::Event(Event::Meters(m)) => self.meters = m,
                 Incoming::Event(Event::ClipStarted { clip }) => {
@@ -293,7 +322,12 @@ impl MicoApp {
                 }
                 Incoming::Reply(Response::Doctor { report }) => self.diag.report = Some(report),
                 Incoming::Reply(_) => {}
-                Incoming::Error(e) => self.toast(e),
+                Incoming::Error(e) => {
+                    if self.patchbay.failed() {
+                        self.link.send(Request::GetGraph);
+                    }
+                    self.toast(e);
+                }
             }
         }
         if let Some(rx) = &self.picker
@@ -322,9 +356,14 @@ impl MicoApp {
                 ));
                 continue;
             }
-            self.link.send(Request::ImportClip {
-                path: f.display().to_string(),
-                name: None,
+            let path = f.display().to_string();
+            self.link.send(if self.board.active.is_empty() {
+                Request::ImportClip { path, name: None }
+            } else {
+                Request::ImportToBank {
+                    path,
+                    bank: self.board.active.clone(),
+                }
             });
         }
     }
@@ -564,7 +603,12 @@ impl MicoApp {
         if self.picker_missing {
             ui.label(RichText::new("No file chooser found (zenity/kdialog). Drag audio files onto this window instead.").color(theme::DIM));
         }
+        let mut actions = Vec::new();
+        self.board.tabs(ui, &mut actions);
         if self.clips.is_empty() {
+            for request in actions {
+                self.link.send(request);
+            }
             egui::Frame::new()
                 .stroke(egui::Stroke::new(1.0, theme::LINE))
                 .corner_radius(8)
@@ -582,12 +626,22 @@ impl MicoApp {
                 });
             return;
         }
+        self.board.preparation(ui, &self.clips, &mut actions);
         let clips = self.clips.clone();
+        let visible = self.board.visible(&clips);
+        let bank_clips: Vec<_> = clips
+            .iter()
+            .filter(|c| c.bank == self.board.active)
+            .collect();
+        if visible.is_empty() {
+            ui.label(RichText::new("No matching clips in this bank.").color(theme::DIM));
+        }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            for c in &clips {
-                let r = pad(ui, c);
+            for c in visible {
+                let r = ui.push_id(&c.id, |ui| pad(ui, c)).inner;
+                self.board.configure_pad(ui, &r, c, &mut actions);
                 let mut tip = format!("{:.1} s — {}", c.duration_secs, route_label(c.route));
                 if let Some(h) = &c.hotkey {
                     tip.push_str(&format!("\nShortcut: {h}"));
@@ -613,6 +667,7 @@ impl MicoApp {
                         self.link.send(Request::Stop { clip: c.id.clone() });
                         ui.close();
                     }
+                    self.board.pad_menu(ui, c, &bank_clips, &mut actions);
                     if ui.button("Remove clip…").clicked() {
                         self.confirm_remove = Some(c.id.clone());
                         ui.close();
@@ -620,6 +675,9 @@ impl MicoApp {
                 });
             }
         });
+        for request in actions {
+            self.link.send(request);
+        }
     }
 
     /// Output: clip volume in the call and headphones, hearing yourself, the output levels
@@ -770,7 +828,7 @@ impl MicoApp {
         let mut open = true;
         let mut save = false;
         let title = format!("Edit {} — Mico", ed.name);
-        let closed = crate::shell::native_window(ctx, "pad-editor", &title, [420.0, 330.0], |ui| {
+        let closed = crate::shell::native_window(ctx, "pad-editor", &title, [460.0, 455.0], |ui| {
             ui.label(RichText::new("Edit clip").size(17.0).strong());
             ui.add_space(4.0);
             egui::Grid::new("clip-edit")
@@ -809,9 +867,13 @@ impl MicoApp {
                     ui.add(egui::TextEdit::singleline(&mut ed.hotkey).hint_text("e.g. Ctrl+Alt+1"));
                     ui.end_row();
                     ui.label("Colour");
-                    ui.add(egui::TextEdit::singleline(&mut ed.color).hint_text("#ff8800"));
+                    ui.horizontal(|ui| {
+                        crate::board::edit_color(ui, &mut ed.color);
+                        ui.add(egui::TextEdit::singleline(&mut ed.color).hint_text("#ff8800"));
+                    });
                     ui.end_row();
                 });
+            crate::emoji::editor(ui, &ed.name, &mut ed.emoji, &mut ed.emoji_search);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
@@ -958,11 +1020,19 @@ fn pad(ui: &mut Ui, c: &ClipInfo) -> egui::Response {
     let r = ui.add(
         egui::Button::new(text)
             .min_size(PAD_SIZE)
+            .sense(egui::Sense::click_and_drag())
             .fill(fill)
             .stroke(stroke)
             .corner_radius(8)
             .truncate(),
     );
+    if let Some(emoji) = c.emoji.as_deref() {
+        crate::emoji::glyph(
+            ui,
+            egui::Rect::from_min_size(r.rect.min + Vec2::new(10.0, 11.0), Vec2::splat(21.0)),
+            emoji,
+        );
+    }
     let p = ui.painter();
     let stripe = egui::Rect::from_min_size(
         r.rect.min + Vec2::new(10.0, 6.0),

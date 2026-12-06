@@ -315,6 +315,12 @@ impl MicoApp {
 
     /// Where a plugin added from the Workspace goes: the end of the mic path.
     pub fn add_destination(&self) -> String {
+        if let Some(cable) = &self.patchbay.insert_on {
+            return self.patchbay.destination(cable).map_or_else(
+                || "Cable no longer exists".into(),
+                |name| format!("Insert on {name}"),
+            );
+        }
         match self.fx.effects.last() {
             Some(e) => format!(
                 "Adds after {}, before Mico Mic",
@@ -449,6 +455,9 @@ impl MicoApp {
                             .hint_text("Search plugins")
                             .desired_width((ui.available_width() - 195.0).max(100.0)),
                     );
+                    search.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search plugins")
+                    });
                     if std::mem::take(&mut self.fx.focus_search) {
                         search.request_focus();
                     }
@@ -535,7 +544,7 @@ impl MicoApp {
                         }
                         if !shown_installed && !list.picks.is_empty() {
                             ui.add_space(5.0);
-                            ui.label(theme::caption("Other installed effects"));
+                            ui.label(theme::caption("Other installed plugins"));
                         }
                         shown_installed = true;
                         ui.add_space(4.0);
@@ -573,8 +582,40 @@ impl MicoApp {
             open = false;
         }
         if let Some(request) = chosen {
-            self.link.send(request);
+            if let Some(cable) = self.patchbay.insert_on.take() {
+                let (plugin, preset) = match request {
+                    Request::AddEffect { plugin } => (plugin, None),
+                    Request::AddEffectWithPreset { plugin, preset } => (plugin, Some(preset)),
+                    _ => unreachable!("picker only adds plugins"),
+                };
+                let list = self.fx.plugins.as_ref();
+                let name = list
+                    .and_then(|l| l.installed(&plugin))
+                    .map_or(plugin.as_str(), |p| &p.name)
+                    .to_owned();
+                let params = preset
+                    .as_ref()
+                    .and_then(|preset| {
+                        list?
+                            .picks
+                            .iter()
+                            .find(|p| p.reference == plugin)?
+                            .presets
+                            .iter()
+                            .find(|p| &p.id == preset)
+                    })
+                    .map(|p| p.values.clone())
+                    .unwrap_or_default();
+                if let Err(e) = self.patchbay.insert(&cable, plugin, &name, params) {
+                    self.toast(e);
+                }
+            } else {
+                self.link.send(request);
+            }
             open = false;
+        }
+        if !open {
+            self.patchbay.insert_on = None;
         }
         if let Some(url) = install_url {
             match std::process::Command::new("xdg-open").arg(url).spawn() {

@@ -13,3 +13,8 @@ pub mod workspace;
 
 pub use app::MicoApp;
 pub use link::{DaemonLink, Incoming, LinkState, SocketLink};
+
+mod board;
+mod emoji;
+mod now_playing;
+mod patchbay;

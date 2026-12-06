@@ -37,7 +37,15 @@ fn dev(name: &str, desc: &str, class: &str, api: &str) -> Device {
 fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> ClipInfo {
     ClipInfo {
         bank: String::new(),
-        emoji: None,
+        emoji: match id {
+            "1" => Some("📣"),
+            "2" => Some("😮"),
+            "3" => Some("👏🏽"),
+            "4" => Some("🎺"),
+            "5" => Some("🥁"),
+            _ => None,
+        }
+        .map(str::to_owned),
         id: id.into(),
         name: name.into(),
         file: format!("{id}.wav"),
@@ -56,6 +64,29 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
 }
 
 impl Fake {
+    fn graph(&self) -> mico_ipc::GraphInfo {
+        let mut graph = mico_graph::default_graph();
+        if !self.has("nofx") {
+            for (index, effect) in effects().into_iter().enumerate() {
+                let node = mico_graph::Node::new(
+                    effect.id,
+                    mico_graph::NodeKind::Plugin {
+                        plugin: effect.plugin,
+                        enabled: effect.enabled,
+                        params: Default::default(),
+                    },
+                )
+                .labelled(&effect.name);
+                mico_graph::chain_insert(&mut graph, index, node).unwrap();
+            }
+        }
+        mico_ipc::GraphInfo {
+            graph,
+            latency_ms: 6.8,
+            problems: vec![],
+        }
+    }
+
     fn has(&self, mode: &str) -> bool {
         self.mode.iter().any(|m| m == mode)
     }
@@ -210,6 +241,9 @@ impl DaemonLink for Fake {
             Request::ListPlugins => self
                 .replies
                 .push(Incoming::Reply(Response::Plugins(plugin_list()))),
+            Request::GetGraph => self
+                .replies
+                .push(Incoming::Reply(Response::Graph(self.graph()))),
             Request::Doctor => self
                 .replies
                 .push(Incoming::Reply(Response::Doctor { report: doctor() })),
@@ -238,6 +272,23 @@ impl DaemonLink for Fake {
                     clip("4", "sad trombone", 3.9, None, false),
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
+            }));
+            out.push(Incoming::Event(Event::Graph(self.graph())));
+            out.push(Incoming::Event(Event::Banks {
+                names: vec!["Cues".into(), "Music".into()],
+            }));
+            out.push(Incoming::Event(Event::Playbacks {
+                playbacks: vec![mico_ipc::PlaybackInfo {
+                    id: 1,
+                    clip: "3".into(),
+                    state: mico_ipc::PlaybackState::Playing,
+                    position_secs: 32.0,
+                    duration_secs: 125.0,
+                    looping: false,
+                    gain_db: -3.0,
+                    route: RouteName::Monitor,
+                    underruns: 0,
+                }],
             }));
             if !self.has("nofx") {
                 out.push(Incoming::Event(Event::Effects { effects: effects() }));
