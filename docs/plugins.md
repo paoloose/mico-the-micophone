@@ -144,7 +144,7 @@ affect LSP's own window (*Show … overlay*); Mico shows them all as they are fo
 delay; the LADSPA build also reports 130 ms of latency whatever that setting is (a quirk of the
 plugin; Mico does not need the reported value). The LV2 build reports its real latency.
 
-Plus Mico's own effects bridge: one audio block (about 5 ms at the default block size).
+Plus Mico's plugin bridge: two audio blocks (about 11 ms at 256 frames).
 
 Install and add RNNoise for your user:
 
@@ -183,17 +183,17 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 ## How it works
 
 Plugins never run inside the daemon. `micod` starts a separate process, **`mico-fx-host`**,
-that loads the plugins and runs the chain on its own (best-effort real-time) thread:
+that loads plugins and runs the graph’s plugin lanes on its own real-time thread when available:
 
 ```
 micod (audio callback)                          mico-fx-host
-  mic ─► BridgeProcessor ── shared memory ──►  [effect] → [effect] → … ─┐
+  bus ─► BridgeLane ─────── shared memory ──►  [plugin] → [plugin] → … ─┐
            ▲  (never waits)                                             │
            └──────────────── shared memory ◄────────────────────────────┘
 ```
 
 - The daemon's audio callback never waits for the host: it pushes each block and plays the
-  processed audio one block later (about 5 ms at the default block size). If the host is
+  processed audio two blocks later (about 11 ms at 256 frames). If the host is
   late, it plays that block unprocessed (de-clicked) and gives the host more room.
 - If a plugin crashes or hangs, only the host process dies. Your mic keeps flowing to the call
   unprocessed, the host is restarted with the same effects, and an effect that crashes three
@@ -210,18 +210,18 @@ Any CLAP, LV2 or LADSPA effect works; use whatever language and framework you li
 complete example in ~200 lines of plugin code). Name a gate's threshold control "Threshold"
 (in dB) to get the level bar.
 
-## Bridge protocol v1 (for future plugin types)
+## Bridge protocol v2
 
 The daemon ↔ host protocol is format-independent, so a future plugin type (for example a
 standalone executable running a Python ML model) only has to speak it. `crates/mico-bridge`
 is the reference:
 
 - the daemon starts the process with `MICO_BRIDGE=1` and three inherited file descriptors:
-  **3** a stream socket with newline-delimited JSON messages (`hello`, `add`, `remove`, `move`,
+  **3** a stream socket with newline-delimited JSON messages (`hello`, `add`, `remove`, `lane`,
   `enable`, `set`, `shutdown` → `ready`, `loading`, `added`, `failed`, `removed`, `latency`),
   **4** a shared-memory region and **5** an eventfd the daemon writes once per block;
-- the shared memory holds a versioned header, two single-producer/single-consumer rings of
-  32-bit float samples (daemon → host and host → daemon) with 64-bit monotonic positions, a
-  heartbeat counter, and per-effect telemetry slots (input level, meters);
+- shared memory contains up to 16 stereo lanes. Each lane has a single-producer/single-consumer
+  ring in each direction, storing 32-bit float frames governed by 64-bit monotonic positions.
+  The header also carries a heartbeat counter and per-plugin telemetry.
 - output sample *p* must be the processed input sample *p* (on start the host calls the
   equivalent of `Region::host_start`), which is what keeps the delay exact.

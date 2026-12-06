@@ -45,7 +45,19 @@ fn paint(ui: &Ui, rect: Rect, index: usize) {
 }
 
 pub(crate) fn glyph(ui: &Ui, rect: Rect, value: &str) -> bool {
-    let Some(index) = ENTRIES.iter().position(|(sequence, _)| *sequence == value) else {
+    let index = ENTRIES
+        .iter()
+        .position(|(sequence, _)| *sequence == value)
+        .or_else(|| {
+            let base: String = value.chars().filter(|&c| c != '\u{fe0f}').collect();
+            ENTRIES.iter().position(|(sequence, _)| {
+                sequence
+                    .chars()
+                    .filter(|&c| c != '\u{fe0f}')
+                    .eq(base.chars())
+            })
+        });
+    let Some(index) = index else {
         return false;
     };
     paint(ui, rect, index);
@@ -76,6 +88,7 @@ pub(crate) fn editor(ui: &mut Ui, name: &str, value: &mut String, query: &mut St
             .iter()
             .enumerate()
             .filter(|(_, (sequence, name))| {
+                let name = name.to_lowercase();
                 query
                     .split_whitespace()
                     .all(|word| name.contains(word) || sequence.contains(word))

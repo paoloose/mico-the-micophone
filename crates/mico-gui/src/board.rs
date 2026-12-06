@@ -12,6 +12,7 @@ pub(crate) struct Board {
     pub progress: HashMap<String, Preparing>,
     query: String,
     new_name: String,
+    creating: bool,
 }
 
 #[derive(Clone)]
@@ -29,6 +30,7 @@ impl Board {
         if !self.active.is_empty() && !self.names.contains(&self.active) {
             self.active.clear();
         }
+        let bank_name = ui.scope_id().with("bank-name");
         ui.horizontal_wrapped(|ui| {
             for (index, name) in std::iter::once(&String::new())
                 .chain(self.names.iter())
@@ -65,7 +67,7 @@ impl Board {
                 if index > 0 {
                     let before = index.checked_sub(2).and_then(|i| self.names.get(i));
                     let after = self.names.get(index + 1);
-                    tab.context_menu(|ui| {
+                    context_menu(&tab, |ui| {
                         if let Some(before) = before
                             && ui.button("Move bank left").clicked()
                         {
@@ -95,27 +97,37 @@ impl Board {
                     });
                 }
             }
-            ui.menu_button("New bank…", |ui| {
-                let field =
-                    ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Bank name"));
+            if ui.button("New bank…").clicked() {
+                self.creating = true;
+                ui.memory_mut(|mem| mem.request_focus(bank_name));
+            }
+        });
+        if self.creating {
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_name)
+                        .id(bank_name)
+                        .hint_text("Bank name"),
+                );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let has_name = !self.new_name.trim().is_empty();
                 if ui
-                    .add_enabled(
-                        !self.new_name.trim().is_empty(),
-                        egui::Button::new("Create bank"),
-                    )
+                    .add_enabled(has_name, egui::Button::new("Create bank"))
                     .clicked()
-                    || (enter && !self.new_name.trim().is_empty())
+                    || (enter && has_name)
                 {
                     actions.push(Request::EditBoard {
                         edit: BoardEdit::Create {
                             name: std::mem::take(&mut self.new_name),
                         },
                     });
-                    ui.close();
+                    self.creating = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.creating = false;
                 }
             });
-        });
+        }
         ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search bank"));
     }
 
@@ -125,6 +137,7 @@ impl Board {
             .iter()
             .filter(|c| {
                 c.bank == self.active
+                    && c.preparing.is_none()
                     && (c.name.to_lowercase().contains(&query)
                         || c.emoji.as_deref().is_some_and(|e| e.contains(&query)))
             })
@@ -201,7 +214,7 @@ impl Board {
                 }
             }
         });
-        if let Some(progress) = self.progress.get(&clip.id) {
+        if let Some(progress) = self.progress.get(&clip.id).or(clip.preparing.as_ref()) {
             ui.add(egui::ProgressBar::new(progress.fraction).text(&progress.stage));
             if ui.button("Cancel import").clicked() {
                 actions.push(Request::CancelImport {
@@ -215,11 +228,11 @@ impl Board {
     pub fn preparation(&self, ui: &mut Ui, clips: &[ClipInfo], actions: &mut Vec<Request>) {
         for c in clips
             .iter()
-            .filter(|c| !c.loaded && c.error.is_none() && c.bank == self.active)
+            .filter(|c| c.preparing.is_some() && c.bank == self.active)
         {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&c.name).color(theme::DIM));
-                if let Some(p) = self.progress.get(&c.id) {
+                if let Some(p) = self.progress.get(&c.id).or(c.preparing.as_ref()) {
                     ui.add(
                         egui::ProgressBar::new(p.fraction)
                             .desired_width(110.0)
@@ -241,4 +254,21 @@ pub(crate) fn edit_color(ui: &mut Ui, color: &mut String) {
     if ui.color_edit_button_srgba(&mut picked).changed() {
         *color = format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
     }
+}
+
+/// Opens the same pad or bank menu with a secondary click or Shift+F10.
+pub(crate) fn context_menu(response: &egui::Response, body: impl FnOnce(&mut Ui)) {
+    let keyboard = response.has_focus()
+        && response
+            .ctx
+            .input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    egui::Popup::menu(response)
+        .open_memory(if keyboard || response.secondary_clicked() {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if response.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        })
+        .show(body);
 }

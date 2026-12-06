@@ -129,7 +129,11 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
         .dropped_files
         .push(std::sync::Arc::new(Dropped(wav.clone())));
     run_until(&mut h, 15, "the beep pad", |h| {
-        h.query_by_label("beep").is_some()
+        h.state()
+            .clips
+            .iter()
+            .any(|clip| clip.name == "beep" && clip.loaded)
+            && h.query_by_label("beep").is_some()
     });
     settle(&mut h);
     h.get_by_label("beep").click();
@@ -240,4 +244,108 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
                     .any(|effect| effect.plugin == gate && effect.status == EffectStatus::Running)
         });
     }
+}
+
+#[test]
+fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
+    use mico_gui::desktop::SectionId;
+
+    if !AudioStack::available(StackOptions::default().kind) {
+        eprintln!("PipeWire tools not available; skipping");
+        return;
+    }
+    let stack = AudioStack::start(StackOptions::default()).expect("private PipeWire");
+    let _mic = stack
+        .fake_mic("test_mic", &sine(1000.0, -12.0, 48_000))
+        .unwrap();
+    let d = stack
+        .spawn_micod_with(&bins::micod(), CONFIG, &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    let mut c = Client::connect(&d.socket, "workspace-routing-e2e").unwrap();
+    let mut h = window(&d.socket);
+    h.set_size(egui::Vec2::new(1280.0, 800.0));
+    run_until(&mut h, 10, "connected", |h| {
+        h.query_by_label("Ready").is_some()
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    let id = loop {
+        match c.request(Request::AddEffect {
+            plugin: mico_fx::hints::INPUT_SENSITIVITY.into(),
+        }) {
+            Ok(Response::Effect(effect)) => break effect.id,
+            Err(error)
+                if error.code() == Some(mico_ipc::ErrorCode::PluginNotFound)
+                    && Instant::now() < end =>
+            {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            other => panic!("cannot add Input Sensitivity: {other:?}\n{}", d.log()),
+        }
+    };
+    run_until(&mut h, 10, "gate running", |h| {
+        h.state()
+            .fx
+            .effects
+            .iter()
+            .any(|e| e.id == id && e.status == EffectStatus::Running)
+    });
+    let before = |c: &mut Client| match c.request(Request::GetGraph).unwrap() {
+        Response::Graph(info) => info.graph,
+        other => panic!("{other:?}"),
+    };
+    let active = before(&mut c);
+    let record = || {
+        let samples = stack.record("mico_mic", 0.8, false).unwrap();
+        let samples = &samples[0];
+        tone_db(&samples[samples.len() / 2..], 1000.0)
+    };
+    let original = record();
+    assert!(
+        original > -18.0,
+        "expected audible mic, got {original:.1} dB"
+    );
+    let section = SectionId::Plugin(id);
+    let cell = |h: &Harness<'static, MicoApp>| h.state().layout().get(&section).unwrap().cell;
+    let old = cell(&h);
+    settle(&mut h);
+    h.get_by_label("Arrange").click();
+    h.run_steps(3);
+    h.get_by_label("Arrange Input Sensitivity").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ws.focus.as_ref(), Some(&section));
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let new = cell(&h);
+    assert_eq!(new.w + 1, old.w);
+    assert_eq!(new.x, old.x + 1);
+    assert_eq!(before(&mut c), active);
+    let rearranged = record();
+    assert!(
+        (rearranged - original).abs() < 1.0,
+        "moving the plugin changed the mic from {original:.1} to {rearranged:.1} dB"
+    );
+    settle(&mut h);
+    h.get_by_label("Routing").click();
+    run_until(&mut h, 5, "routing canvas", |h| {
+        h.query_by_label("Active routing").is_some()
+    });
+    h.get_by_label("Cable").click();
+    h.run_steps(3);
+    h.get_by_label("Call mix · Output → Mico Mic · Input")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("Disconnect / remove").click();
+    h.run_steps(3);
+    assert_eq!(before(&mut c), active, "the draft changed live routing");
+    h.get_by_label("Apply").click();
+    run_until(&mut h, 5, "routing applied", |_| {
+        before(&mut c).link("call-out").is_none()
+    });
+    let rewired = record();
+    assert!(
+        rewired < -60.0,
+        "disconnected output still carries mic at {rewired:.1} dB"
+    );
 }

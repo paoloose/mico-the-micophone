@@ -27,7 +27,9 @@ MICO_GLIBC=$(readelf -V "$app"/mico "$app"/mico-gui "$app"/micod "$app"/micod-pi
 : "${MICO_GLIBC:?no glibc symbols found}"
 export MICO_GLIBC
 cp LICENSE "$app/LICENSE"
-(cd "$app" && sha256sum mico mico-gui micod micod-pipewire mico-fx-host plugins/*.clap LICENSE > SHA256SUMS)
+mkdir -p "$app/licenses"
+cp crates/mico-gui/assets/emoji/Noto-LICENSE crates/mico-gui/assets/emoji/Unicode-LICENSE "$app/licenses/"
+(cd "$app" && sha256sum mico mico-gui micod micod-pipewire mico-fx-host plugins/*.clap LICENSE licenses/* > SHA256SUMS)
 find "$app" -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
 
 assets=$MICO_STAGE/assets

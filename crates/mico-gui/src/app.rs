@@ -649,7 +649,7 @@ impl MicoApp {
                 if let Some(e) = &c.error {
                     tip.push_str(&format!("\nProblem: {e}"));
                 }
-                tip.push_str("\nRight-click to edit");
+                tip.push_str("\nRight-click or press Shift+F10 for pad actions");
                 let r = r.on_hover_text(tip);
                 if r.clicked() {
                     self.link.send(Request::Play {
@@ -658,7 +658,7 @@ impl MicoApp {
                         route: None,
                     });
                 }
-                r.context_menu(|ui| {
+                crate::board::context_menu(&r, |ui| {
                     if ui.button("Edit…").clicked() {
                         self.editor = Some(ClipEditor::from(c));
                         ui.close();

@@ -308,9 +308,6 @@ impl MicoApp {
         self.link.send(Request::RemoveEffect {
             effect: id.to_string(),
         });
-        self.fx.effects.retain(|x| x.id != id);
-        self.fx.inspectors.remove(id);
-        self.sync_plugin_sections(false);
     }
 
     /// Where a plugin added from the Workspace goes: the end of the mic path.
@@ -320,6 +317,9 @@ impl MicoApp {
                 || "Cable no longer exists".into(),
                 |name| format!("Insert on {name}"),
             );
+        }
+        if let Some(destination) = self.patchbay.workspace_destination() {
+            return destination;
         }
         match self.fx.effects.last() {
             Some(e) => format!(

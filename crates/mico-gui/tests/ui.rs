@@ -639,6 +639,17 @@ fn section_actions_hide_bypass_and_remove_are_distinct() {
         mock.sent()
             .contains(&Request::RemoveEffect { effect: "C".into() })
     );
+    mock.push(Incoming::Event(Event::Effects {
+        effects: h
+            .state()
+            .fx
+            .effects
+            .iter()
+            .filter(|effect| effect.id != "C")
+            .cloned()
+            .collect(),
+    }));
+    h.run_steps(2);
     assert!(h.state().layout().get(&plugin("C")).is_none());
     assert!(h.query_by_label("INPUT SENSITIVITY 2").is_none());
 }
@@ -677,10 +688,15 @@ fn the_picker_shows_where_a_plugin_goes() {
 #[test]
 fn routing_view_has_a_slot_and_detaches() {
     let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
+        graph: mico_graph::default_graph(),
+        latency_ms: 0.0,
+        problems: Vec::new(),
+    })));
     let mut h = loaded(&mock, 0);
     h.get_by_label("Routing").click();
     h.run_steps(2);
-    h.get_by_label("Routing canvas");
+    h.get_by_label("Active routing");
     h.get_by_label("Open in window").click();
     h.run_steps(3);
     assert!(h.state().routing_detached);

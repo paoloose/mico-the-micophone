@@ -44,19 +44,25 @@ The window is a workspace of sections:
 - **Output**: what the call receives (meter), how loud clips are in the call and in your
   headphones, which headphones, hearing yourself, and the output levels. Untick
   *Hear clips in my headphones* if you don't want to hear them yourself.
-- **Soundboard**: click a pad to play it. Right-click a pad to rename it, change its volume,
-  set where it plays (call, headphones or both), or remove it. Add clips with **Add clips…** or
-  by dragging WAV / MP3 / OGG / FLAC files onto the window.
-- **Now Playing**: the clips playing right now.
-- One section per effect, with its controls.
+- **Soundboard**: click a pad to play it. Open its actions with right-click or Shift+F10
+  to edit its emoji, color, level, or destination. Organize clips in named banks and drag pads
+  within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
+  or by dropping them onto the window.
+- **Now Playing**: pause, seek, loop, adjust the level and route, or stop each playing instance.
+  Long files stream from disk, so you can play from two positions in the same file.
+- **Plugins**: one section per active plugin instance, with its controls.
 
 **Arrange** (top right) lets you drag sections by their header, resize them from an edge or
 corner, or move the highlighted one with the arrow keys (Shift+arrows resizes). A section can't
 go where another one is. **Reset layout** puts everything back. Each section's **•••** menu
 hides it (bring it back from **Add section**); for effects it also has **Bypass plugin**,
 **Remove plugin** and **Open in window**. The layout is saved in `desktop.toml` next to
-`config.toml`; in a narrow window the sections stack instead. **Routing** (top left) is where
-wiring the call and headphones will live.
+`config.toml`. In a narrow window the sections stack and the desktop layout is retained.
+
+In **Routing**, drag cables or use the source and destination menus to wire the microphone,
+soundboard, plugins, mixes, and outputs. **Apply** switches to the validated draft.
+**Open in window** detaches the canvas. The Soundboard's private headphone send goes only to
+headphones by default. Mico asks for explicit confirmation before a path can send it to a call.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.

@@ -401,3 +401,61 @@ fn an_unwritable_cache_fails_long_imports_but_short_clips_still_load() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn pad_banks_and_emoji_survive_a_library_reopen() {
+    use mico_ipc::BoardEdit;
+
+    let mut rig = Rig::new();
+    let first = rig.import("first", 0.1);
+    let second = rig.import("second", 0.1);
+    rig.sb
+        .edit_board(BoardEdit::Create {
+            name: "Cues".into(),
+        })
+        .unwrap();
+    rig.sb
+        .edit_board(BoardEdit::Create {
+            name: "Music".into(),
+        })
+        .unwrap();
+    rig.sb
+        .edit_board(BoardEdit::MoveBank {
+            bank: "Music".into(),
+            before: Some("Cues".into()),
+        })
+        .unwrap();
+    for (clip, before) in [(&first, None), (&second, Some(first.clone()))] {
+        rig.sb
+            .edit_board(BoardEdit::MovePad {
+                clip: clip.clone(),
+                bank: "Cues".into(),
+                before,
+            })
+            .unwrap();
+    }
+    let emoji = "👩🏽‍🎤";
+    rig.sb
+        .update(
+            &second,
+            ClipPatch {
+                emoji: Some(Some(emoji.into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (mut reopened, warn) =
+        Soundboard::open(&rig.paths, ImportOptions::default(), Box::new(|_, _| true));
+    assert_eq!(warn, None);
+    assert_eq!(reopened.banks(), ["Music", "Cues"]);
+    let clips = reopened.list();
+    assert_eq!((&clips[0].id, &clips[1].id), (&second, &first));
+    assert_eq!(clips[0].emoji.as_deref(), Some(emoji));
+    assert_eq!(clips[0].bank, "Cues");
+    reopened
+        .edit_board(BoardEdit::Delete {
+            bank: "Cues".into(),
+        })
+        .unwrap();
+    assert!(reopened.list().iter().all(|clip| clip.bank.is_empty()));
+}

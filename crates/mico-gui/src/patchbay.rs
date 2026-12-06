@@ -45,6 +45,9 @@ impl Patchbay {
     }
 
     fn edit(&mut self, f: impl FnOnce(&mut Graph)) {
+        if self.applying {
+            return;
+        }
         if let Some(mut draft) = self.graph().cloned() {
             if self.draft.is_none() {
                 self.base = Some(draft.clone());
@@ -116,6 +119,19 @@ impl Patchbay {
         }
     }
 
+    pub fn workspace_destination(&self) -> Option<String> {
+        let g = &self.live.as_ref()?.graph;
+        Some(match mico_graph::mic_chain(g) {
+            Ok(chain) => match chain.last().and_then(|id| g.node(id)) {
+                Some(last) => format!("Adds after {} on the microphone path", last.title()),
+                None => "Adds after Microphone on the default path".into(),
+            },
+            Err(_) => {
+                "Microphone path branches. Select a cable in Routing to insert a plugin.".into()
+            }
+        })
+    }
+
     pub fn destination(&self, id: &str) -> Option<String> {
         let g = self.graph()?;
         let link = g.link(id)?;
@@ -138,7 +154,18 @@ impl MicoApp {
         };
         let active = self.patchbay.live.as_ref();
         let stale = active.is_some_and(|info| info.graph.revision != g.revision);
-        let problems = mico_graph::validate(&g);
+        let mut problems = mico_graph::validate(&g);
+        if self.patchbay.draft.is_none()
+            && let Some(info) = active
+        {
+            let more: Vec<_> = info
+                .problems
+                .iter()
+                .filter(|problem| !problems.contains(problem))
+                .cloned()
+                .collect();
+            problems.extend(more);
+        }
         let errors = problems.iter().any(|p| p.severity == Severity::Error);
         let warnings = problems.iter().any(|p| p.severity == Severity::Warning);
         let changed = self
@@ -218,20 +245,20 @@ impl MicoApp {
                 RichText::new("Routing changed in another client. Your draft is still here.")
                     .color(theme::WARN),
             );
-            if ui.button("Reapply draft onto current routing").clicked() {
-                if let (Some(base), Some(draft), Some(live)) = (
+            if ui.button("Reapply draft onto current routing").clicked()
+                && let (Some(base), Some(draft), Some(live)) = (
                     &self.patchbay.base,
                     &self.patchbay.draft,
                     &self.patchbay.live,
-                ) {
-                    match rebase(base, draft, &live.graph) {
-                        Ok(graph) => {
-                            self.patchbay.base = Some(live.graph.clone());
-                            self.patchbay.draft = Some(graph);
-                            self.patchbay.accept = false;
-                        }
-                        Err(msg) => self.toast(msg),
+                )
+            {
+                match rebase(base, draft, &live.graph) {
+                    Ok(graph) => {
+                        self.patchbay.base = Some(live.graph.clone());
+                        self.patchbay.draft = Some(graph);
+                        self.patchbay.accept = false;
                     }
+                    Err(msg) => self.toast(msg),
                 }
             }
         }
@@ -260,8 +287,8 @@ impl MicoApp {
     fn cable_toolbar(&mut self, ui: &mut Ui, g: &Graph) {
         ui.horizontal_wrapped(|ui| {
             let port_menu = |ui: &mut Ui, selected: &mut Option<Endpoint>, output: bool| {
-                let caption = if output { "From output" } else { "To input" };
-                egui::ComboBox::from_id_salt(caption)
+                let caption = if output { "Source" } else { "Destination" };
+                egui::ComboBox::from_label(caption)
                     .selected_text(
                         selected
                             .as_ref()
@@ -289,7 +316,7 @@ impl MicoApp {
             {
                 self.patchbay.connect(from.clone(), to.clone());
             }
-            egui::ComboBox::from_id_salt("cable")
+            egui::ComboBox::from_label("Cable")
                 .selected_text(self.patchbay.cable.as_deref().unwrap_or("Select cable"))
                 .show_ui(ui, |ui| {
                     for l in &g.links {

@@ -106,16 +106,14 @@ impl NowPlaying {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(
+                            let label = ui.label(
                                 RichText::new(format!("{} / {}", stamp(seek), stamp(duration)))
                                     .monospace(),
                             );
-                            ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(48.0);
-                            ui.add(
-                                egui::Slider::new(&mut seek, 0.0..=duration)
-                                    .show_value(false)
-                                    .text("Seek"),
-                            )
+                            ui.spacing_mut().slider_width = ui.available_width().max(12.0);
+                            ui.add(egui::Slider::new(&mut seek, 0.0..=duration).show_value(false))
+                                .labelled_by(label.id)
+                                .on_hover_text("Seek")
                         })
                         .inner
                     })
@@ -146,7 +144,7 @@ impl NowPlaying {
                             send(Transport::Stop);
                         }
                         let mut route = row.info.route;
-                        egui::ComboBox::from_id_salt("destination")
+                        egui::ComboBox::from_label("Route")
                             .selected_text(route_label(route))
                             .show_ui(ui, |ui| {
                                 for destination in
