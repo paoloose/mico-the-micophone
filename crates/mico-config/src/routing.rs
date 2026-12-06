@@ -154,7 +154,7 @@ mod v0_1_profile {
             panic!("plugin")
         };
         assert!(!enabled);
-        assert_eq!(params["threshold"], -6.0);
+        assert_eq!(params["0"], -6.0);
         assert_eq!(mico_graph::validate(&g.value), vec![]);
     }
 }

@@ -38,8 +38,8 @@ plugin = "clap:site.paoloose.apps.mico.input-sensitivity"
 enabled = true
 
 [effects.mic.params]
-threshold = -60.0
-automatic = 0.0
+"0" = -60.0
+"1" = 0.0
 
 [[effects.mic]]
 id = "01JFXEFX0000000000000GATE2"
@@ -47,4 +47,4 @@ plugin = "clap:site.paoloose.apps.mico.input-sensitivity"
 enabled = false
 
 [effects.mic.params]
-threshold = -6.0
+"0" = -6.0

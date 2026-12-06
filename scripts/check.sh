@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -q -- -D warnings
 cargo test --workspace -q
-cargo test -p mico-daemon --features rt-check --test pipewire -q
+cargo test -p mico-daemon --features rt-check --test pipewire --test routing_audio -q
 echo "all checks passed"

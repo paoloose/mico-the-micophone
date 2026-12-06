@@ -50,6 +50,14 @@ fn start(stack: &AudioStack, bin: &Path, config: &str) -> (Micod, Client) {
         "migrated plugins never started:\n{}",
         daemon.log()
     );
+    let Response::Effects { effects } = client.request(Request::ListEffects).unwrap() else {
+        panic!("expected the migrated effects");
+    };
+    for (id, threshold) in [(GATE_ON, -60.0), (GATE_OFF, -6.0)] {
+        let fx = effects.iter().find(|fx| fx.id == id).unwrap();
+        let index = fx.params.iter().position(|param| param.key == "0").unwrap();
+        assert_eq!(fx.values[index], threshold, "migrated threshold for {id}");
+    }
     (daemon, client)
 }
 
@@ -135,7 +143,7 @@ fn migrated_routing_aligns_parallel_paths_and_rewiring_survives_restart() {
     assert_eq!(mico_graph::mic_chain(&graph).unwrap(), [GATE_ON, GATE_OFF]);
     assert!(matches!(
         &graph.node(GATE_OFF).unwrap().kind,
-        NodeKind::Plugin { enabled: false, params, .. } if params["threshold"] == -6.0
+        NodeKind::Plugin { enabled: false, params, .. } if params["0"] == -6.0
     ));
     assert_eq!(
         graph.link(mico_graph::HEAR_MYSELF).unwrap().from.node,

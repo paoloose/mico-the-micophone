@@ -532,7 +532,11 @@ impl Fx {
     pub fn set_param(&mut self, id: &str, key: &str, value: f32) -> Result<(), String> {
         let i = self.index_of(id)?;
         let e = &mut self.effects[i];
-        let info = e.info.as_ref().ok_or("the effect has not loaded yet")?;
+        let info = e
+            .info
+            .as_ref()
+            .or_else(|| self.catalog.find(&e.spec.plugin))
+            .ok_or("the effect has not loaded yet")?;
         let (k, p) = info
             .params
             .iter()
@@ -874,9 +878,29 @@ impl Fx {
                     e.latency = latency;
                     e.slot = Some(slot);
                     e.values = values;
+                    let pending: Vec<_> = info
+                        .params
+                        .iter()
+                        .zip(&mut e.values)
+                        .filter_map(|(param, current)| {
+                            let &requested = e.spec.params.get(&param.key)?;
+                            if *current == requested {
+                                return None;
+                            }
+                            *current = requested;
+                            Some((param.key.clone(), requested))
+                        })
+                        .collect();
                     e.info = Some(info);
                     e.status = EffectStatus::Running;
                     self.changed = true;
+                    for (key, value) in pending {
+                        self.send(ToHost::Set {
+                            id: id.clone(),
+                            key,
+                            value,
+                        });
+                    }
                 } else {
                     // removed while loading
                     self.send(ToHost::Remove { id });

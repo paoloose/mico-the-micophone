@@ -6,8 +6,9 @@
 //! is always the processed input frame `p` (see `Lane::host_start`), so the delay is exact.
 //!
 //! - **Latency** is the bridge cushion plus the lane's plugin latency. The cushion starts at
-//!   one block (the host gets a whole block period to process) and grows by one block after
-//!   each underrun, up to [`MAX_LATENCY`].
+//!   two blocks while a host is running, leaving time to process all active lanes. It grows
+//!   by a block after each underrun, up to [`MAX_LATENCY`]. A lane that never ran a host
+//!   uses one block for dry audio.
 //! - **Fallback** (host late, hung, dead or restarting): the lane plays its input unprocessed
 //!   but delayed by the same latency, so every path through the graph stays time-aligned (a
 //!   split-and-merge never comb-filters). Switching is de-clicked, and processed audio fades
@@ -18,6 +19,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use mico_bridge::shm::FLAG_RUNNING;
 use mico_bridge::{EventFd, Region};
 use mico_core::MAX_BLOCK;
 use mico_core::fx::{
@@ -38,7 +40,7 @@ const IDLE_AFTER: u64 = 48_000;
 static DESCRIPTOR: ProcessorDescriptor = ProcessorDescriptor {
     type_id: "mico.bridge",
     name: "Effects",
-    kind: ProcessorKind::Async { extra_blocks: 1 },
+    kind: ProcessorKind::Async { extra_blocks: 2 },
     params: &[],
 };
 
@@ -70,6 +72,8 @@ pub struct BridgeLane {
     /// Cushion, frames.
     cushion: u64,
     last_block: usize,
+    /// Keep the cushion when the host stops so dry routing stays time-aligned.
+    host_seen: bool,
     wet: [Vec<f32>; 2],
     /// Input history (ring of DRY_FRAMES) for the delayed dry signal.
     hist: [Vec<f32>; 2],
@@ -97,6 +101,7 @@ impl BridgeLane {
             state: State::Priming,
             cushion: 0,
             last_block: 0,
+            host_seen: false,
             wet: [Vec::new(), Vec::new()],
             hist: [Vec::new(), Vec::new()],
             hist_pos: 0,
@@ -237,11 +242,13 @@ impl Processor for BridgeLane {
         let have_wet = if self.state == State::Idle {
             false
         } else {
-            if n != self.last_block {
-                // a bigger graph quantum needs at least one block of cushion
+            let has_host = self.region.flags() & FLAG_RUNNING != 0;
+            if n != self.last_block || (has_host && !self.host_seen) {
                 self.last_block = n;
-                if (n as u64) > self.cushion {
-                    self.cushion = n as u64;
+                self.host_seen |= has_host;
+                let minimum = if self.host_seen { 2 * n } else { n } as u64;
+                if minimum > self.cushion {
+                    self.cushion = minimum;
                     self.state = State::Priming;
                 }
             }
