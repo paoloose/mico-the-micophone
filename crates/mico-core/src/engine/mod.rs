@@ -121,6 +121,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         graph: Box::new(default),
         fading: None,
         fade_pos: 0,
+        fade_old_lanes_dry: false,
         next_graph: None,
         lanes: LaneTable::new(),
         out_limiter: LookaheadLimiter::new(2, cfg.limiter),
@@ -173,6 +174,26 @@ impl EngineController {
     /// Queues a switch to `graph` (crossfaded).
     pub fn set_graph(&mut self, graph: CompiledGraph) -> Result<(), Command> {
         self.send(Command::SetGraph(Box::new(graph)))
+    }
+
+    /// Installs a fresh host's lanes and routing as one command. Used when a plugin
+    /// that previously saw private audio can receive public input in the new graph.
+    pub fn set_graph_with_lanes(
+        &mut self,
+        mut graph: CompiledGraph,
+        processors: impl IntoIterator<Item = Box<dyn Processor>>,
+    ) -> Result<(), Command> {
+        let mut lanes = LaneTable::new();
+        for (slot, mut processor) in processors.into_iter().take(graph::MAX_LANES).enumerate() {
+            processor.prepare(&ProcessConfig {
+                sample_rate: ENGINE_RATE,
+                max_block: MAX_BLOCK,
+                channels: 2,
+            });
+            lanes.set(slot, Some(processor));
+        }
+        graph.fresh_lanes = Some(lanes);
+        self.set_graph(graph)
     }
 
     /// Prepares `processor` for a stereo lane and queues it into lane slot `slot` (None
@@ -246,6 +267,7 @@ pub struct EngineRt {
     fading: Option<Box<CompiledGraph>>,
     /// Frames of the crossfade done.
     fade_pos: u32,
+    fade_old_lanes_dry: bool,
     /// A graph that arrived during a crossfade; it starts when that one ends.
     next_graph: Option<Box<CompiledGraph>>,
     lanes: LaneTable,
@@ -436,7 +458,17 @@ impl EngineRt {
                         .set(if present { 1.0 } else { 0.0 }, MUTE_RAMP_FRAMES);
                 }
                 Command::SetGraph(g) => {
-                    if self.fading.is_some() {
+                    if g.fresh_lanes.is_some() || (self.graph.private_call && !g.private_call) {
+                        // A privacy boundary takes effect at this block, even if another
+                        // transition is still fading.
+                        if let Some(old) = self.next_graph.take() {
+                            self.garbage(Garbage::Graph(old));
+                        }
+                        if let Some(old) = self.fading.take() {
+                            self.garbage(Garbage::Graph(old));
+                        }
+                        self.start_graph(g);
+                    } else if self.fading.is_some() {
                         // starts when the running crossfade ends
                         if let Some(old) = self.next_graph.replace(g) {
                             self.garbage(Garbage::Graph(old));
@@ -523,8 +555,16 @@ impl EngineRt {
     }
 
     /// Starts the crossfade from the current graph to `g`.
-    fn start_graph(&mut self, g: Box<CompiledGraph>) {
-        // lanes the old graph did not run start from a clean state
+    fn start_graph(&mut self, mut g: Box<CompiledGraph>) {
+        self.fade_old_lanes_dry = g.fresh_lanes.is_some();
+        if let Some(lanes) = g.fresh_lanes.take() {
+            let old = std::mem::replace(&mut self.lanes, lanes);
+            self.garbage(Garbage::Lanes(old));
+        }
+        if self.graph.private_call && !g.private_call {
+            self.out_limiter.reset();
+        }
+        // Lanes that did not run in the previous graph must start clean.
         let fresh = g.lane_mask() & !self.graph.lane_mask();
         for k in 0..graph::MAX_LANES {
             if fresh & (1 << k) != 0 {
@@ -618,7 +658,7 @@ impl EngineRt {
             hear_myself: &self.hear[..n],
         };
         self.lanes.new_block();
-        self.graph.run(&src, &mut self.lanes, n, &ctx);
+        self.graph.run(&src, &mut self.lanes, n, &ctx, 0);
         {
             let g = &self.graph;
             let [bl, br] = &mut self.bus;
@@ -631,13 +671,25 @@ impl EngineRt {
                     mr[..n].copy_from_slice(&g.headphones_out[1][..n]);
                 }
                 Some(old) => {
-                    old.run(&src, &mut self.lanes, n, &ctx);
+                    let skip = if self.fade_old_lanes_dry {
+                        u32::MAX
+                    } else {
+                        // Only slots active in the new graph can hold different input.
+                        (old.private_lanes ^ g.private_lanes) & g.lane_mask()
+                    };
+                    old.run(&src, &mut self.lanes, n, &ctx, skip);
+                    let stop_private_call = old.private_call && !g.private_call;
                     let step = 1.0 / GRAPH_XFADE_FRAMES as f32;
                     for i in 0..n {
                         let t = ((self.fade_pos as usize + i + 1) as f32 * step).min(1.0);
                         let mix = |new: f32, old: f32| old + (new - old) * t;
-                        bl[i] = mix(g.call_out[0][i], old.call_out[0][i]);
-                        br[i] = mix(g.call_out[1][i], old.call_out[1][i]);
+                        if stop_private_call {
+                            bl[i] = g.call_out[0][i];
+                            br[i] = g.call_out[1][i];
+                        } else {
+                            bl[i] = mix(g.call_out[0][i], old.call_out[0][i]);
+                            br[i] = mix(g.call_out[1][i], old.call_out[1][i]);
+                        }
                         ml[i] = mix(g.headphones_out[0][i], old.headphones_out[0][i]);
                         mr[i] = mix(g.headphones_out[1][i], old.headphones_out[1][i]);
                     }

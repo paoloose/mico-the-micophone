@@ -2191,10 +2191,12 @@ dependencies = [
  "libc",
  "mico-config",
  "mico-fx",
+ "mico-graph",
  "mico-ipc",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -2256,6 +2258,7 @@ dependencies = [
  "mico-config",
  "mico-core",
  "mico-fx",
+ "mico-graph",
  "mico-ipc",
  "mico-soundboard",
  "mico-testkit",

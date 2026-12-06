@@ -427,3 +427,53 @@ fn every_mix_input_is_aligned_even_with_two_lanes() {
         "the clip waits for the voice"
     );
 }
+
+#[test]
+fn a_lane_switch_cannot_send_the_private_source_to_the_fading_call_path() {
+    let mut h = harness();
+    h.ctl.set_lane(0, Some(gain_proc(0.0))).unwrap();
+    h.ctl
+        .set_graph(graph_with(Some("mic-call"), Some(0)))
+        .unwrap();
+    h.run_silent(1024, 128);
+    h.send(Command::Play {
+        key: VoiceKey(1),
+        clip: clip(1, vec![0.5; 4096]),
+        gain: 1.0,
+        retrigger: Retrigger::Restart,
+        route: Route::MONITOR_ONLY,
+    });
+    h.ctl
+        .set_graph(graph_with(Some("board-headphones"), Some(0)))
+        .unwrap();
+    h.run_silent(1024, 128);
+    assert_eq!(peak(&h.out.mic[0]), 0.0);
+    assert!(peak(&h.out.mon[0]) > 0.49);
+}
+
+#[test]
+fn removing_a_private_to_call_connection_clears_even_the_limiter_history() {
+    let mut h = harness();
+    let mut private = mico_graph::default_graph();
+    private.links.push(Link::new(
+        "private-test",
+        ("board", "headphones"),
+        ("call-mix", "in"),
+    ));
+    h.ctl.set_graph(compile(&private, &[]).unwrap()).unwrap();
+    h.send(Command::Play {
+        key: VoiceKey(1),
+        clip: clip(1, vec![0.5; 4096]),
+        gain: 1.0,
+        retrigger: Retrigger::Restart,
+        route: Route::MONITOR_ONLY,
+    });
+    h.run_silent(1024, 128);
+    assert!(peak(&h.out.mic[0]) > 0.49);
+    h.ctl
+        .set_graph(compile(&mico_graph::default_graph(), &[]).unwrap())
+        .unwrap();
+    h.run_silent(1024, 128);
+    assert_eq!(peak(&h.out.mic[0][1024..]), 0.0);
+    assert!(peak(&h.out.mon[0][1024..]) > 0.49);
+}

@@ -17,7 +17,7 @@
 //! master and monitor levels and both limiters stay outside, so they never restart when the
 //! graph changes. See [`super::EngineRt`] for the crossfade between graphs.
 
-use mico_graph::{BOARD, CALL, Graph, HEADPHONES, Link, LinkLevel, MIC, NodeKind};
+use mico_graph::{BOARD, CALL, Endpoint, Graph, HEADPHONES, Link, LinkLevel, MIC, NodeKind};
 
 use crate::MAX_BLOCK;
 use crate::dsp::db_to_lin;
@@ -84,6 +84,8 @@ const CALL_BUF: usize = 1;
 const HEADPHONES_BUF: usize = 2;
 const SILENT_BUF: usize = 3;
 const FIRST_NODE_BUF: usize = 4;
+// Bound the delay-line memory per compiled graph (the old and new coexist during a fade).
+const MAX_DELAY_BYTES: usize = 64 * 1024 * 1024;
 
 /// A delay line for one stereo cable.
 struct Delay {
@@ -225,6 +227,10 @@ pub struct CompiledGraph {
     /// Bit `k`: lane slot `k` is used.
     lane_mask: u32,
     latency: u32,
+    /// Private-source provenance; never share a lane across privacy domains.
+    pub(super) private_lanes: u32,
+    pub(super) private_call: bool,
+    pub(super) fresh_lanes: Option<LaneTable>,
 }
 
 impl std::fmt::Debug for CompiledGraph {
@@ -269,7 +275,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     let mut steps = Vec::new();
     let mut inputs = Vec::new();
     let mut delays = Vec::new();
+    let mut delay_bytes = 0;
     let mut lane_mask = 0u32;
+    let private_source = Endpoint::new(BOARD, "headphones");
+    let mut private_lanes = 0u32;
 
     let source = |l: &Link, out_buf: &std::collections::HashMap<&str, usize>| -> usize {
         if l.from.node == BOARD {
@@ -310,6 +319,9 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                         return Err(format!("lane slot {s} used twice"));
                     }
                     lane_mask |= 1 << s;
+                    if g.reaches(&private_source, &node.id) {
+                        private_lanes |= 1 << s;
+                    }
                 }
                 let input = g.links_to(&node.id).next().map(|l| input_of(l, &out_buf));
                 let out = nbufs;
@@ -333,6 +345,16 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 }
                 for inp in &mut inputs[from..] {
                     if mix_max > 0 {
+                        let bytes = (mix_max as usize + MAX_BLOCK)
+                            .next_power_of_two()
+                            .saturating_mul(2 * size_of::<f32>());
+                        if bytes > MAX_DELAY_BYTES - delay_bytes {
+                            return Err(format!(
+                                "'{}' exceeds the graph's delay memory budget; simplify its delayed inputs",
+                                node.title()
+                            ));
+                        }
+                        delay_bytes += bytes;
                         inp.delay = Some(delays.len());
                         delays.push(Delay::new(mix_max as usize));
                     }
@@ -370,6 +392,9 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
         headphones_out: buf(),
         lane_mask,
         latency: 0,
+        private_lanes,
+        private_call: g.reaches(&private_source, CALL),
+        fresh_lanes: None,
     })
 }
 
@@ -427,6 +452,7 @@ impl CompiledGraph {
         lanes: &mut LaneTable,
         n: usize,
         ctx: &ProcessContext<'_>,
+        skip_processors: u32,
     ) {
         // sources
         {
@@ -447,7 +473,8 @@ impl CompiledGraph {
             match self.steps[k] {
                 Step::Lane { slot, input, out } => {
                     let in_lat = self.feed(input, 0, src, n);
-                    let lane_lat = match slot.and_then(|s| lanes.slots.get_mut(s)) {
+                    let lane = slot.filter(|s| skip_processors & (1 << s) == 0);
+                    let lane_lat = match lane.and_then(|s| lanes.slots.get_mut(s)) {
                         Some(lane) if lane.proc.is_some() => {
                             if !lane.done {
                                 let [bl, br] = &mut lane.buf;

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::graph::CompiledGraph;
+use super::graph::{CompiledGraph, LaneTable};
 use crate::clip::ClipData;
 use crate::fx::Processor;
 
@@ -196,6 +196,7 @@ pub enum Garbage {
     Clip(Arc<ClipData>),
     Processor(Box<dyn Processor>),
     Graph(Box<CompiledGraph>),
+    Lanes(LaneTable),
 }
 
 impl std::fmt::Debug for Garbage {
@@ -207,6 +208,7 @@ impl std::fmt::Debug for Garbage {
                 .field(&p.descriptor().type_id)
                 .finish(),
             Garbage::Graph(g) => f.debug_tuple("Graph").field(&g.revision()).finish(),
+            Garbage::Lanes(_) => f.write_str("Lanes"),
         }
     }
 }

@@ -29,6 +29,8 @@ use mico_core::fx::{
 pub const MAX_LATENCY: u64 = 4096;
 /// Frames of input history kept for the delayed dry fallback (latency + one block).
 const DRY_FRAMES: usize = 1 << 15;
+/// Maximum delay a lane reports, including its resync cushion, in frames.
+pub const MAX_LANE_LATENCY: u32 = (DRY_FRAMES - MAX_BLOCK) as u32;
 const FADE: f32 = 480.0;
 const DECLICK: usize = 64;
 const IDLE_AFTER: u64 = 48_000;
@@ -109,7 +111,7 @@ impl BridgeLane {
     /// holds.
     fn total_latency(&self) -> usize {
         let plugins = self.region.lane(self.lane).chain_latency() as u64;
-        ((self.cushion + plugins) as usize).min(DRY_FRAMES - MAX_BLOCK)
+        ((self.cushion + plugins) as usize).min(MAX_LANE_LATENCY as usize)
     }
 
     fn underrun(&mut self, n: usize) {

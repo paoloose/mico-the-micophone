@@ -628,7 +628,7 @@ fn input_sensitivity_gates_the_mic_live_and_survives_a_host_crash() {
     assert_eq!(glitches(body, MIC_HZ, 0.01), 0);
 
     // the setting was saved
-    let saved = std::fs::read_to_string(stack.dir().join("config/mico/config.toml")).unwrap();
+    let saved = std::fs::read_to_string(stack.dir().join("config/mico/routing.toml")).unwrap();
     assert!(saved.contains("input-sensitivity"), "{saved}");
 
     // kill the effects host (our own grandchild, found through micod): the virtual mic keeps
@@ -932,4 +932,111 @@ fn lsp_clap_bundle_is_scanned_and_compresses_the_live_mic() {
         })
     );
     assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+}
+
+#[test]
+fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
+    let Some(stack) = stack() else { return };
+    build_effects();
+    stack.null_sink("test_phones").unwrap();
+    let quiet = sine(MIC_HZ, QUIET_DB, 48_000);
+    let _mic = stack.fake_mic("test_mic", &quiet).unwrap();
+    let config = config("").replace("monitor = \"none\"", "monitor = \"test_phones\"");
+    let d = stack
+        .spawn_micod_with(&micod_bin(), &config, &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    let plugin = mico_fx::hints::INPUT_SENSITIVITY;
+    wait_plugin(&mut c, plugin);
+    let Response::Graph(original) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    let revision = original.graph.revision;
+    let mut graph = original.graph.clone();
+    mico_graph::insert_on_link(
+        &mut graph,
+        "board-headphones",
+        mico_graph::Node::new(
+            "board-gate",
+            mico_graph::NodeKind::Plugin {
+                plugin: plugin.into(),
+                enabled: true,
+                params: Default::default(),
+            },
+        ),
+    )
+    .unwrap();
+    let apply = |graph, base_revision| Request::ApplyGraph {
+        graph,
+        base_revision,
+        accept_warnings: false,
+    };
+    let Response::Graph(applied) = c.request(apply(graph, revision)).unwrap() else {
+        panic!("expected applied graph")
+    };
+    assert!(applied.graph.revision > revision);
+    assert_eq!(
+        c.request(apply(original.graph, revision))
+            .unwrap_err()
+            .code(),
+        Some(ErrorCode::Conflict)
+    );
+    let mut unconfirmed = applied.graph.clone();
+    unconfirmed.links.push(mico_graph::Link::new(
+        "private-to-call-test",
+        ("board", "headphones"),
+        ("call-mix", "in"),
+    ));
+    assert_eq!(
+        c.request(apply(unconfirmed, applied.graph.revision))
+            .unwrap_err()
+            .code(),
+        Some(ErrorCode::InvalidGraph)
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            effect(&mut c, "board-gate").status == mico_ipc::EffectStatus::Running
+        }),
+        "private gate not running: {}",
+        d.log()
+    );
+
+    let clip = write_clip(stack.dir(), "private tone", CLIP_HZ, CLIP_DB, 5.0);
+    import(&mut c, &clip, "private tone");
+    let capture = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    c.request(Request::Play {
+        clip: "private tone".into(),
+        gain_db: None,
+        route: Some(RouteName::Monitor),
+    })
+    .unwrap();
+    let headphones = stack.record("test_phones", 0.9, true).unwrap();
+    assert!(tone_db(&headphones[0][4800..], CLIP_HZ) > CLIP_DB - 3.0);
+    let pid = host_pid(&mut c).expect("host running");
+    // SAFETY: signal only the host created by this private test daemon.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            host_pid(&mut c).is_some_and(|now| now != pid)
+        }),
+        "host did not restart: {}",
+        d.log()
+    );
+
+    let audio = capture.finish().unwrap();
+    assert!(audio[0].len() > 48_000);
+    for channel in &audio {
+        assert!(
+            channel
+                .chunks_exact(4800)
+                .all(|window| tone_db(window, CLIP_HZ) < -75.0),
+            "private clip leaked into the call"
+        );
+    }
+    let Response::Graph(active) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    assert_eq!(active.graph, applied.graph);
 }

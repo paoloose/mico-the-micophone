@@ -123,6 +123,12 @@ pub enum Cmd {
         #[command(subcommand)]
         action: Option<FxCmd>,
     },
+    /// The routing graph: what the call and your headphones hear (shown when no action is
+    /// given; `--json` prints it in the form `mico route apply` reads).
+    Route {
+        #[command(subcommand)]
+        action: Option<RouteCmd>,
+    },
     /// Diagnose problems (a checklist; --report writes everything to one file for a bug report).
     Doctor {
         /// Write a full report (checks, settings, recent log, sound-server state) to FILE.
@@ -179,6 +185,27 @@ pub enum PluginCmd {
     Install { path: PathBuf },
     /// Remove a managed artifact by filename.
     Remove { name: std::ffi::OsString },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RouteCmd {
+    /// Check a routing file (TOML like routing.toml, or JSON) without applying it.
+    Check { file: PathBuf },
+    /// Apply a routing file. It names the revision it was edited from; if the routing changed
+    /// since, nothing is applied.
+    Apply {
+        file: PathBuf,
+        /// Apply even with warnings (e.g. headphones-only clips reaching the call).
+        #[arg(long)]
+        accept_warnings: bool,
+    },
+    /// Put a plugin on a cable: `mico route insert "Input Sensitivity" --on mic-call`.
+    Insert {
+        plugin: String,
+        /// The cable's id (see `mico route`).
+        #[arg(long)]
+        on: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

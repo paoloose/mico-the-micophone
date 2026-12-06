@@ -28,7 +28,7 @@ use mico_bridge::{
 use mico_core::fx::Processor;
 use mico_ipc::{EffectInfo, EffectMeters, EffectStatus, PluginInfo};
 
-pub use bridge::{BridgeLane, BridgeStats};
+pub use bridge::{BridgeLane, BridgeStats, MAX_LANE_LATENCY};
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const CRASH_LIMIT: usize = 3;
@@ -198,6 +198,19 @@ impl Fx {
         self.stop_host();
         self.restart_at = None;
         self.resync();
+    }
+
+    /// Recreates the host and audio memory when a lane might expose old private audio.
+    /// The engine switches to processors backed by this region together with its new graph.
+    pub fn renew_audio(&mut self) -> std::io::Result<()> {
+        let region = Region::create(mico_core::ENGINE_RATE)?;
+        let wake = EventFd::new()?;
+        self.stop_host();
+        self.region = Arc::new(region);
+        self.wake = Arc::new(wake);
+        self.stats = std::array::from_fn(|_| Arc::new(BridgeStats::default()));
+        self.restart_at = None;
+        Ok(())
     }
 
     fn new_effect(spec: EffectSpec) -> Effect {
