@@ -43,6 +43,8 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
         loaded: true,
         error: None,
         playing,
+        preparing: None,
+        streamed: false,
     }
 }
 

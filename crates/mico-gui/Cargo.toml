@@ -16,6 +16,9 @@ path = "src/main.rs"
 mico-ipc.workspace = true
 mico-config.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true
+mico-graph.workspace = true
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
 egui = "0.38.0"
 
@@ -23,6 +26,7 @@ egui = "0.38.0"
 egui_kittest = "0.38.0"
 mico-fx.workspace = true
 mico-testkit.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

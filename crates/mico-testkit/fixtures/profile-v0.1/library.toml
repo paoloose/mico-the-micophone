@@ -1,0 +1,28 @@
+# A v0.1 clip library (version 1, no banks or emoji). Each clip is a tone at its own
+# frequency (see mico_testkit::fixtures) so a recording shows which clip reached which output.
+library_version = 1
+
+[[clip]]
+id = "01JFXC1P00000000000000AHRN"
+name = "Airhorn"
+file = "01JFXC1P00000000000000AHRN.wav"
+gain_db = 0.0
+retrigger = "restart"
+route = "both"
+color = "#e0a030"
+
+[[clip]]
+id = "01JFXC1P00000000000000WHSP"
+name = "Whisper (headphones only)"
+file = "01JFXC1P00000000000000WHSP.wav"
+gain_db = -3.0
+retrigger = "overlap"
+route = "monitor"
+
+[[clip]]
+id = "01JFXC1P00000000000000AMBN"
+name = "Ambience"
+file = "01JFXC1P00000000000000AMBN.wav"
+gain_db = 0.0
+retrigger = "toggle"
+route = "mic"

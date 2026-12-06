@@ -16,6 +16,8 @@
 
 pub mod client;
 pub mod fx;
+pub mod playback;
+pub mod routing;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +26,13 @@ pub use fx::{
     EffectInfo, EffectMeters, EffectStatus, MeterInfo, ParamInfo, ParamKind, PluginFormat,
     PluginInfo, PluginPick, PluginPreset, PluginSource, Widget,
 };
+pub use playback::{PlaybackId, PlaybackInfo, PlaybackState, Position, Preparing, Transport};
+pub use routing::GraphInfo;
 
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
-pub const PROTO: Proto = Proto { major: 1, minor: 1 };
+pub const PROTO: Proto = Proto { major: 1, minor: 2 };
 /// Longest line the daemon accepts from a client (a request).
 pub const MAX_LINE: usize = 1 << 20;
 /// Longest line a client accepts from the daemon. Replies can be large: one effect from a
@@ -135,7 +139,7 @@ pub enum Topic {
     Meters,
     /// Mixer state, devices and library changes.
     State,
-    /// Clip start/stop.
+    /// Clip start/stop, playback snapshots and positions.
     Voices,
 }
 
@@ -240,10 +244,37 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<RouteName>,
     },
+    /// Stops every instance of a clip.
     Stop {
         clip: String,
     },
     StopAll,
+    /// Now Playing: every playback instance (also sent as `playbacks` events).
+    ListPlaybacks,
+    /// A live change to one playback instance.
+    Transport {
+        playback: PlaybackId,
+        #[serde(flatten)]
+        action: Transport,
+    },
+    /// Stops preparing a clip that is still being imported (long files).
+    CancelImport {
+        clip: String,
+    },
+    /// The active routing graph.
+    GetGraph,
+    /// Checks a draft without applying it (`graph_check` reply).
+    CheckGraph {
+        graph: mico_graph::Graph,
+    },
+    /// Replaces the active graph with `graph`, which was edited from `base_revision`.
+    ApplyGraph {
+        base_revision: u64,
+        graph: mico_graph::Graph,
+        /// Apply even if there are warnings (e.g. headphones-only clips reaching the call).
+        #[serde(default)]
+        accept_warnings: bool,
+    },
     SetLevel {
         target: Target,
         /// dB; `null` in JSON for silence (-inf).
@@ -323,6 +354,11 @@ pub enum ErrorCode {
     PluginNotFound,
     /// The feature cannot work on this system (e.g. the effects host is not installed).
     Unavailable,
+    /// The request was based on an outdated revision (someone else changed it first).
+    Conflict,
+    /// The graph does not validate; see `problems`.
+    InvalidGraph,
+    PlaybackNotFound,
     #[serde(other)]
     Unknown,
 }
@@ -331,6 +367,9 @@ pub enum ErrorCode {
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
+    /// For `invalid_graph`: what to fix, pointing at nodes and cables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<mico_graph::Problem>,
 }
 
 /// A level control's state.
@@ -400,6 +439,12 @@ pub struct ClipInfo {
     pub error: Option<String>,
     #[serde(default)]
     pub playing: bool,
+    /// Still being prepared (long files): progress so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparing: Option<Preparing>,
+    /// Played from the disk cache instead of memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub streamed: bool,
 }
 
 /// Overall daemon state.
@@ -486,6 +531,17 @@ pub enum Response {
         effects: Vec<EffectInfo>,
     },
     Effect(EffectInfo),
+    /// Reply to `play`: the new instance (`None` when a toggle stopped the clip instead).
+    Played {
+        playback: Option<PlaybackId>,
+    },
+    Playbacks {
+        playbacks: Vec<PlaybackInfo>,
+    },
+    Graph(GraphInfo),
+    GraphCheck {
+        problems: Vec<mico_graph::Problem>,
+    },
 }
 
 /// Installed plugins and what went wrong while looking for them.
@@ -552,6 +608,21 @@ pub enum Event {
     },
     /// A plugin scan finished (ask `list_plugins` for the result).
     PluginsScanned,
+    /// Every playback instance, after any start, end or change.
+    Playbacks {
+        playbacks: Vec<PlaybackInfo>,
+    },
+    /// Rate-limited playheads of the playing instances.
+    Positions {
+        positions: Vec<Position>,
+    },
+    /// A clip is being prepared (long files).
+    ImportProgress {
+        clip: String,
+        progress: Preparing,
+    },
+    /// The active routing graph changed.
+    Graph(GraphInfo),
     /// Any event type this client does not know about.
     #[serde(other)]
     Unknown,
@@ -598,6 +669,7 @@ impl ServerEnvelope {
             err: Some(ErrorBody {
                 code,
                 message: message.into(),
+                problems: Vec::new(),
             }),
             ev: None,
         }
@@ -640,6 +712,65 @@ mod tests {
         assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
         let back: RequestEnvelope = decode(&line).unwrap();
         assert_eq!(back, env);
+    }
+
+    #[test]
+    fn playback_and_routing_round_trip() {
+        roundtrip_req(Request::Transport {
+            playback: 3,
+            action: Transport::Seek { secs: 61.5 },
+        });
+        roundtrip_req(Request::Transport {
+            playback: 3,
+            action: Transport::Route {
+                route: RouteName::Monitor,
+            },
+        });
+        let line = encode(&RequestEnvelope {
+            v: 1,
+            id: 1,
+            req: Request::Transport {
+                playback: 9,
+                action: Transport::Pause,
+            },
+        });
+        assert!(
+            line.contains(r#""type":"transport","playback":9,"action":"pause""#),
+            "{line}"
+        );
+        roundtrip_req(Request::ApplyGraph {
+            base_revision: 4,
+            graph: mico_graph::default_graph(),
+            accept_warnings: false,
+        });
+        let ev = ServerEnvelope::event(Event::Playbacks {
+            playbacks: vec![PlaybackInfo {
+                id: 1,
+                clip: "01J".into(),
+                state: PlaybackState::Paused,
+                position_secs: 12.0,
+                duration_secs: 3600.0,
+                looping: true,
+                gain_db: -3.0,
+                route: RouteName::Both,
+                underruns: 0,
+            }],
+        });
+        let back: ServerEnvelope = decode(&encode(&ev)).unwrap();
+        assert_eq!(back, ev);
+        let mut e = ServerEnvelope::err(2, ErrorCode::InvalidGraph, "graph has problems");
+        e.err.as_mut().unwrap().problems = mico_graph::validate(&mico_graph::Graph {
+            revision: 1,
+            nodes: vec![],
+            links: vec![],
+        });
+        let back: ServerEnvelope = decode(&encode(&e)).unwrap();
+        assert_eq!(back, e);
+        // a 1.1 client sees new event types as Unknown
+        let ev: ServerEnvelope =
+            decode(r#"{"v":1,"ev":{"type":"positions","positions":[{"id":1,"secs":2.0}]}}"#)
+                .unwrap();
+        assert!(matches!(ev.ev, Some(Event::Positions { .. })));
     }
 
     #[test]

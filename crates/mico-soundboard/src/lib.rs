@@ -290,6 +290,8 @@ impl Soundboard {
             loaded: l.is_some_and(|l| l.data.is_some()),
             error: l.and_then(|l| l.error.clone()),
             playing: self.playing.contains_key(id),
+            preparing: None,
+            streamed: false,
         })
     }
 

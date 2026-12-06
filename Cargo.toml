@@ -24,6 +24,7 @@ mico-bridge = { path = "crates/mico-bridge" }
 mico-fx = { path = "crates/mico-fx" }
 mico-clap = { path = "crates/mico-clap" }
 mico-soundboard = { path = "crates/mico-soundboard" }
+mico-graph = { path = "crates/mico-graph" }
 
 # audio / dsp
 rtrb = "0.4.1"

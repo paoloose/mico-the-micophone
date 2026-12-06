@@ -6,15 +6,17 @@
 
 pub mod paths;
 pub mod plugins;
+pub mod routing;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub use paths::Paths;
+pub use routing::{load_routing, save_routing};
 
 /// Current version of `config.toml`.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 /// Current version of `library.toml`.
 pub const LIBRARY_VERSION: u32 = 2;
 
@@ -176,7 +178,8 @@ impl Default for HotkeysConfig {
     }
 }
 
-/// Effects, in processing order.
+/// v0.1 mic effects, in processing order. Since config version 3 they live in the routing
+/// graph (`routing.toml`); this is read once to migrate them and then left empty.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EffectsConfig {
@@ -324,6 +327,9 @@ type Step = fn(&mut toml::Table);
 const CONFIG_STEPS: &[Step] = &[
     |_t| {},
     // 1 → 2: added [effects] (defaults to none)
+    |_t| {},
+    // 2 → 3: effects moved to routing.toml. The daemon migrates `effects.mic` into the graph
+    // (`load_routing`) before saving, then clears it; nothing to change in the table.
     |_t| {},
 ];
 const LIBRARY_STEPS: &[Step] = &[|_t| {}, |_t| {}];

@@ -108,6 +108,8 @@ fn clip(id: &str, name: &str) -> ClipInfo {
         loaded: true,
         error: None,
         playing: false,
+        preparing: None,
+        streamed: false,
     }
 }
 

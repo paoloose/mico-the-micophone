@@ -839,6 +839,17 @@ impl Controller {
                 }
                 ok(Response::Ok)
             }
+            // Playback instances and routing (protocol 1.2) are being implemented.
+            Request::ListPlaybacks
+            | Request::Transport { .. }
+            | Request::CancelImport { .. }
+            | Request::GetGraph
+            | Request::CheckGraph { .. }
+            | Request::ApplyGraph { .. } => Some(ServerEnvelope::err(
+                rid,
+                ErrorCode::Unavailable,
+                "not supported by this daemon yet",
+            )),
         }
     }
 

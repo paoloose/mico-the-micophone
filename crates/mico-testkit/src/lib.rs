@@ -9,6 +9,7 @@
 //! - [`bins`]: the real Mico binaries and fetched third-party plugins, for end-to-end tests.
 
 pub mod bins;
+pub mod fixtures;
 pub mod signal;
 pub mod stack;
 pub mod wav;

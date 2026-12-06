@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 pub struct Paths {
     /// `$XDG_CONFIG_HOME/mico/config.toml`
     pub config_file: PathBuf,
+    /// `$XDG_CONFIG_HOME/mico/routing.toml`: the routing graph (written by the daemon).
+    pub routing_file: PathBuf,
+    /// `$XDG_CONFIG_HOME/mico/desktop.toml`: window layout and canvas positions (written by
+    /// the window only; presentation, never sound).
+    pub desktop_file: PathBuf,
     /// `$XDG_DATA_HOME/mico/library.toml`
     pub library_file: PathBuf,
     /// `$XDG_DATA_HOME/mico/clips/` — imported clip files are copied here.
@@ -37,6 +42,8 @@ impl Paths {
         if let Some(root) = env_dir("MICO_HOME") {
             return Self {
                 config_file: root.join("config.toml"),
+                routing_file: root.join("routing.toml"),
+                desktop_file: root.join("desktop.toml"),
                 library_file: root.join("library.toml"),
                 clips_dir: root.join("clips"),
                 plugins_dir: root.join("plugins"),
@@ -63,6 +70,8 @@ impl Paths {
     pub fn under(config: &Path, data: &Path, cache: &Path, state: &Path, runtime: &Path) -> Self {
         Self {
             config_file: config.join("mico").join("config.toml"),
+            routing_file: config.join("mico").join("routing.toml"),
+            desktop_file: config.join("mico").join("desktop.toml"),
             library_file: data.join("mico").join("library.toml"),
             clips_dir: data.join("mico").join("clips"),
             plugins_dir: data.join("mico").join("plugins"),

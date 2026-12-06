@@ -15,6 +15,7 @@ thiserror.workspace = true
 ulid.workspace = true
 libc.workspace = true
 tempfile.workspace = true
+mico-graph.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

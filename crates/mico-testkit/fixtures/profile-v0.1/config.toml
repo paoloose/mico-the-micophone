@@ -1,0 +1,50 @@
+# A v0.1 profile (config version 2) as Mico 0.1 wrote it, used by migration and acceptance
+# tests. Two instances of the same plugin; the second is off and would silence the mic tone
+# (-12 dBFS) if it were on, so a wrong bypass state shows up in the recording.
+config_version = 2
+
+[audio]
+backend = "auto"
+mic = "default"
+mic_channel_mode = "mono-mix"
+mic_open = "on-demand"
+monitor = "default"
+latency_frames = 256
+virtual_mic_name = "Mico Mic"
+make_default = false
+
+[mix]
+mic_db = 0.0
+mic_muted = false
+clips_to_mic_db = -6.0
+clips_to_monitor_db = -9.0
+clips_muted = false
+mic_to_monitor_db = -12.0
+master_db = 0.0
+monitor_db = 0.0
+monitor_muted = false
+
+[clips]
+normalize = false
+target_lufs = -18.0
+max_voices = 32
+
+[hotkeys]
+backend = "auto"
+
+[[effects.mic]]
+id = "01JFXEFX00000000000000GATE"
+plugin = "clap:site.paoloose.apps.mico.input-sensitivity"
+enabled = true
+
+[effects.mic.params]
+threshold = -60.0
+automatic = 0.0
+
+[[effects.mic]]
+id = "01JFXEFX0000000000000GATE2"
+plugin = "clap:site.paoloose.apps.mico.input-sensitivity"
+enabled = false
+
+[effects.mic.params]
+threshold = -6.0

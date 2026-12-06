@@ -2219,6 +2219,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "libc",
+ "mico-graph",
  "proptest",
  "serde",
  "tempfile",
@@ -2307,6 +2308,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-graph"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "mico-gui"
 version = "0.1.0"
 dependencies = [
@@ -2315,9 +2325,13 @@ dependencies = [
  "egui_kittest",
  "mico-config",
  "mico-fx",
+ "mico-graph",
  "mico-ipc",
  "mico-testkit",
+ "serde",
  "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -2332,6 +2346,7 @@ name = "mico-ipc"
 version = "0.1.0"
 dependencies = [
  "insta",
+ "mico-graph",
  "proptest",
  "serde",
  "serde_json",
