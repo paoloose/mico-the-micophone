@@ -6,6 +6,9 @@
 #   sh scripts/desktop-session.sh wayland DIR   # Xvfb :78 + weston → WAYLAND_DISPLAY=wayland-mico
 #   sh scripts/desktop-session.sh stop DIR
 #
+# MICO_SCREEN=WxH sets the screen size (default 1600x1000; Wayland's output is 40 px smaller
+# each way so weston's own window fits).
+#
 # Prints the environment to use, e.g. `eval "$(sh scripts/desktop-session.sh x11 /tmp/s)"`.
 # Drive windows with xdotool on the Xvfb display (for Wayland, weston forwards the input) and
 # take screenshots with `DISPLAY=:77 import -window root shot.png` (:78 for Wayland).
@@ -15,9 +18,12 @@
 set -eu
 mode=${1:?x11, wayland or stop}
 dir=$(mkdir -p "${2:?state directory}" && cd "$2" && pwd)
+screen=${MICO_SCREEN:-1600x1000}
+screen_w=${screen%x*}
+screen_h=${screen#*x}
 
 start_xvfb() {
-    Xvfb ":$1" -screen 0 1600x1000x24 >"$dir/xvfb-$1.log" 2>&1 &
+    Xvfb ":$1" -screen 0 "${screen}x24" >"$dir/xvfb-$1.log" 2>&1 &
     echo $! >>"$dir/pids"
     i=0
     until [ -e "/tmp/.X11-unix/X$1" ] || [ $i -ge 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -58,7 +64,7 @@ wayland)
     chmod 700 "$dir/run"
     printf '[core]\nxwayland=false\n[shell]\npanel-position=none\nbackground-color=0xff202020\n' >"$dir/weston.ini"
     DISPLAY=:78 XDG_RUNTIME_DIR="$dir/run" "$weston" --backend=x11 --renderer=pixman \
-        --width=1560 --height=960 --socket=wayland-mico -c "$dir/weston.ini" \
+        --width=$((screen_w - 40)) --height=$((screen_h - 40)) --socket=wayland-mico -c "$dir/weston.ini" \
         --log="$dir/weston.log" >/dev/null 2>&1 &
     echo $! >>"$dir/pids"
     i=0
