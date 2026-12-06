@@ -137,7 +137,23 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     });
     settle(&mut h);
     h.get_by_label("beep").click();
-    run_until(&mut h, 2, "click sent", |_| true);
+    let mut c = Client::connect(&d.socket, "e2e").unwrap();
+    let playing = |c: &mut Client| match c.request(Request::ListPlaybacks).unwrap() {
+        Response::Playbacks { playbacks } => playbacks,
+        other => panic!("{other:?}"),
+    };
+    run_until(&mut h, 2, "first pad play", |_| playing(&mut c).len() == 1);
+    let first = playing(&mut c)[0].id;
+    h.get(
+        By::new()
+            .role(egui::Role::Button)
+            .predicate(|n| n.label().as_deref() == Some("beep")),
+    )
+    .click();
+    run_until(&mut h, 2, "both pad instances", |_| {
+        let voices = playing(&mut c);
+        voices.len() == 2 && voices.iter().any(|v| v.id == first)
+    });
     let rec = stack.record("mico_mic", 1.0, false).unwrap();
     let clip = tone_db(&rec[0], 3000.0);
     assert!(
@@ -147,7 +163,6 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     );
 
     // --- add Mico's own Input Sensitivity through the picker, searching like a user would
-    let mut c = Client::connect(&d.socket, "e2e").unwrap();
     let gate = "clap:site.paoloose.apps.mico.input-sensitivity";
     assert!(
         c.request(Request::AddEffectWithPreset {
@@ -308,18 +323,26 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
     let cell = |h: &Harness<'static, MicoApp>| h.state().layout().get(&section).unwrap().cell;
     let old = cell(&h);
     settle(&mut h);
-    h.get_by_label("Arrange").click();
-    h.run_steps(3);
-    h.get_by_label("Arrange Input Sensitivity").click();
+    h.get_by_label("INPUT SENSITIVITY").click();
     h.run_steps(2);
     assert_eq!(h.state().ws.focus.as_ref(), Some(&section));
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     h.run_steps(2);
-    h.key_press(egui::Key::ArrowRight);
+    let resized = cell(&h);
+    assert_eq!(resized.w + 1, old.w);
+    let from = h.get_by_label("INPUT SENSITIVITY").rect().center();
+    let to = h.get_by_label("NOW PLAYING").rect().center();
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(from.lerp(to, 0.5));
     h.run_steps(2);
-    let new = cell(&h);
-    assert_eq!(new.w + 1, old.w);
-    assert_eq!(new.x, old.x + 1);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_ne!(cell(&h).y, resized.y);
     assert_eq!(before(&mut c), active);
     let rearranged = record();
     assert!(

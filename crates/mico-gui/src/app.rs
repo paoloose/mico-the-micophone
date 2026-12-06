@@ -161,7 +161,7 @@ pub(crate) fn route_label(r: RouteName) -> &'static str {
 fn retrigger_label(r: RetriggerName) -> &'static str {
     match r {
         RetriggerName::Restart => "Restart",
-        RetriggerName::Overlap => "Play over itself",
+        RetriggerName::Overlap => "Play another instance",
         RetriggerName::Toggle => "Start / stop",
     }
 }
@@ -279,7 +279,13 @@ impl MicoApp {
                     self.board.progress.insert(clip, progress);
                 }
                 Incoming::Event(Event::Graph(info)) => self.patchbay.snapshot(info, false),
-                Incoming::Reply(Response::Graph(info)) => self.patchbay.snapshot(info, true),
+                Incoming::Reply(Response::Graph(info)) => self.patchbay.snapshot(info, false),
+                Incoming::GraphApplied(Ok(info)) => self.patchbay.snapshot(info, true),
+                Incoming::GraphApplied(Err(error)) => {
+                    self.patchbay.failed();
+                    self.link.send(Request::GetGraph);
+                    self.toast(error);
+                }
                 Incoming::Event(Event::Devices { devices }) => self.devices = devices,
                 Incoming::Event(Event::Meters(m)) => self.meters = m,
                 Incoming::Event(Event::ClipStarted { clip }) => {
@@ -326,12 +332,7 @@ impl MicoApp {
                 }
                 Incoming::Reply(Response::Doctor { report }) => self.diag.report = Some(report),
                 Incoming::Reply(_) => {}
-                Incoming::Error(e) => {
-                    if self.patchbay.failed() {
-                        self.link.send(Request::GetGraph);
-                    }
-                    self.toast(e);
-                }
+                Incoming::Error(e) => self.toast(e),
             }
         }
         if let Some(rx) = &self.picker
@@ -386,7 +387,7 @@ impl MicoApp {
     }
 
     /// One fader row: name, slider, value. The slider's minimum means "off" (silence).
-    fn level_slider(
+    pub(crate) fn level_slider(
         &mut self,
         ui: &mut Ui,
         t: Target,
@@ -399,8 +400,15 @@ impl MicoApp {
             v = min;
         }
         let mut changed = false;
+        let compact = ui.available_width() < 270.0;
+        let caption = RichText::new(label).color(theme::DIM);
+        if compact {
+            ui.label(caption.clone());
+        }
         ui.horizontal(|ui| {
-            field_label(ui, RichText::new(label).color(theme::DIM));
+            if !compact {
+                field_label(ui, caption);
+            }
             let value_w = 64.0;
             ui.spacing_mut().slider_width =
                 (ui.available_width() - value_w - ui.spacing().item_spacing.x).max(60.0);

@@ -2,7 +2,7 @@
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
-//! picker open), `arrange` (Arrange mode), `session` (Session details), `inspector` (the first
+//! picker open), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `routing` (Routing view), `detached` (Routing in its own window),
 //! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
 //! playing), two Input Sensitivity instances with different thresholds (the second
@@ -50,7 +50,7 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
         name: name.into(),
         file: format!("{id}.wav"),
         gain_db: 0.0,
-        retrigger: RetriggerName::Restart,
+        retrigger: RetriggerName::Overlap,
         route: RouteName::Both,
         hotkey: None,
         color: color.map(Into::into),
@@ -384,7 +384,6 @@ fn main() -> eframe::Result {
                         app.fx.picker_open = true;
                         app.fx.plugins = Some(plugin_list());
                     }
-                    "arrange" => app.ws.arrange = true,
                     "session" => app.session_open = true,
                     "inspector" => {
                         app.fx.inspectors.insert("B".into());

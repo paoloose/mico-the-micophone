@@ -1,4 +1,4 @@
-//! The window around the sections: toolbar (view switch, Add section, Arrange), footer
+//! The window around the sections: toolbar (view switch, Add section), footer
 //! (status, Turn off), Session details, the Routing view slot, and native secondary windows.
 
 use egui::{Color32, RichText, Ui, Vec2};
@@ -126,37 +126,6 @@ impl MicoApp {
                     if self.view != View::Workspace || !self.running() {
                         return;
                     }
-                    if self.ws.arrange {
-                        if tool_button(ui, "Done", true)
-                            .on_hover_text("Leave Arrange mode")
-                            .clicked()
-                        {
-                            self.ws.arrange = false;
-                        }
-                        if tool_button(ui, "Reset layout", false)
-                            .on_hover_text("Put every section back where it started")
-                            .clicked()
-                        {
-                            self.reset_layout();
-                        }
-                        let hint = if self.ws.stacked {
-                            "Widen the window to arrange sections"
-                        } else {
-                            "Drag headers to move · edges to resize · arrows / Shift+arrows"
-                        };
-                        if !compact {
-                            ui.add(
-                                egui::Label::new(RichText::new(hint).size(12.0).color(theme::DIM))
-                                    .truncate(),
-                            );
-                        }
-                    } else if tool_button(ui, "Arrange", false)
-                        .on_hover_text("Move and resize the sections")
-                        .clicked()
-                    {
-                        self.ws.arrange = true;
-                        self.ws.focus = None;
-                    }
                     let add = tool_button(ui, "Add section", false);
                     egui::Popup::menu(&add).show(|ui| {
                         ui.set_min_width(200.0);
@@ -189,6 +158,11 @@ impl MicoApp {
                                 self.show_section(&id);
                                 ui.close();
                             }
+                        }
+                        ui.separator();
+                        if ui.button("Reset layout").clicked() {
+                            self.reset_layout();
+                            ui.close();
                         }
                     });
                 });
@@ -263,21 +237,6 @@ impl MicoApp {
 
     /// The Routing view in the main window, or a note when it is detached.
     pub(crate) fn routing_slot(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.routing_detached {
-                    if ui.button("Bring back").clicked() {
-                        self.routing_detached = false;
-                    }
-                } else if ui
-                    .button("Open in window")
-                    .on_hover_text("Detach the Routing view into its own window")
-                    .clicked()
-                {
-                    self.routing_detached = true;
-                }
-            });
-        });
         egui::Frame::new()
             .fill(theme::CARD)
             .stroke(egui::Stroke::new(1.0, theme::LINE))
@@ -291,6 +250,9 @@ impl MicoApp {
                         ui.label(
                             RichText::new("Routing is open in its own window.").color(theme::DIM),
                         );
+                        if ui.button("Bring back").clicked() {
+                            self.routing_detached = false;
+                        }
                     });
                 } else {
                     self.routing_view(ui);

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use mico_config::Paths;
-use mico_ipc::{Client, ClientError, Event, Request, Response, SharedClient, Topic};
+use mico_ipc::{Client, ClientError, Event, GraphInfo, Request, Response, SharedClient, Topic};
 
 const CLIENT: &str = concat!("mico-gui/", env!("CARGO_PKG_VERSION"));
 
@@ -26,6 +26,7 @@ pub enum LinkState {
 pub enum Incoming {
     Event(Event),
     Reply(Response),
+    GraphApplied(Result<GraphInfo, String>),
     Error(String),
 }
 
@@ -40,7 +41,10 @@ pub trait DaemonLink {
     fn set_power(&mut self, on: bool);
 }
 
-type Pending = mpsc::Receiver<Result<Response, ClientError>>;
+struct Pending {
+    reply: mpsc::Receiver<Result<Response, ClientError>>,
+    apply_graph: bool,
+}
 
 /// The real connection over the Unix socket, with automatic reconnect and daemon start.
 pub struct SocketLink {
@@ -48,6 +52,7 @@ pub struct SocketLink {
     client: Option<SharedClient>,
     events: Option<mpsc::Receiver<Event>>,
     pending: Vec<Pending>,
+    apply_send_error: Option<String>,
     state: LinkState,
     next_attempt: Instant,
     tried_start: bool,
@@ -76,6 +81,7 @@ impl SocketLink {
             client: None,
             events: None,
             pending: Vec::new(),
+            apply_send_error: None,
             state: LinkState::Connecting,
             next_attempt: Instant::now(),
             tried_start: false,
@@ -91,10 +97,16 @@ impl SocketLink {
                 if let Ok(rx) = client.send(Request::Subscribe {
                     topics: vec![Topic::State, Topic::Meters, Topic::Voices],
                 }) {
-                    self.pending.push(rx);
+                    self.pending.push(Pending {
+                        reply: rx,
+                        apply_graph: false,
+                    });
                 }
                 if let Ok(rx) = client.send(Request::GetGraph) {
-                    self.pending.push(rx);
+                    self.pending.push(Pending {
+                        reply: rx,
+                        apply_graph: false,
+                    });
                 }
                 self.client = Some(client);
                 self.events = Some(events);
@@ -126,16 +138,27 @@ impl SocketLink {
 
 impl DaemonLink for SocketLink {
     fn send(&mut self, req: Request) {
+        let apply_graph = matches!(req, Request::ApplyGraph { .. });
         if let Some(c) = &self.client {
             match c.send(req) {
-                Ok(rx) => self.pending.push(rx),
-                Err(_) => self.client = None,
+                Ok(reply) => self.pending.push(Pending { reply, apply_graph }),
+                Err(error) => {
+                    if apply_graph {
+                        self.apply_send_error = Some(error.to_string());
+                    }
+                    self.client = None;
+                }
             }
+        } else if apply_graph {
+            self.apply_send_error = Some("Connect to Mico before applying routing changes".into());
         }
     }
 
     fn poll(&mut self) -> Vec<Incoming> {
         let mut out = Vec::new();
+        if let Some(error) = self.apply_send_error.take() {
+            out.push(Incoming::GraphApplied(Err(error)));
+        }
         if self.client.as_ref().is_some_and(|c| !c.is_alive()) {
             self.client = None;
             self.events = None;
@@ -155,18 +178,40 @@ impl DaemonLink for SocketLink {
                 out.push(Incoming::Event(e));
             }
         }
-        self.pending.retain(|rx| match rx.try_recv() {
-            Ok(Ok(r)) => {
-                out.push(Incoming::Reply(r));
-                false
-            }
-            Ok(Err(e)) => {
-                out.push(Incoming::Error(e.to_string()));
-                false
-            }
-            Err(mpsc::TryRecvError::Empty) => true,
-            Err(mpsc::TryRecvError::Disconnected) => false,
-        });
+        self.pending
+            .retain(|pending| match pending.reply.try_recv() {
+                Ok(Ok(Response::Graph(graph))) if pending.apply_graph => {
+                    out.push(Incoming::GraphApplied(Ok(graph)));
+                    false
+                }
+                Ok(Ok(_)) if pending.apply_graph => {
+                    out.push(Incoming::GraphApplied(Err(
+                        "Mico returned an unexpected routing reply".into(),
+                    )));
+                    false
+                }
+                Ok(Ok(r)) => {
+                    out.push(Incoming::Reply(r));
+                    false
+                }
+                Ok(Err(e)) => {
+                    out.push(if pending.apply_graph {
+                        Incoming::GraphApplied(Err(e.to_string()))
+                    } else {
+                        Incoming::Error(e.to_string())
+                    });
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if pending.apply_graph {
+                        out.push(Incoming::GraphApplied(Err(
+                            "Connection lost while applying routing".into(),
+                        )));
+                    }
+                    false
+                }
+            });
         out
     }
 

@@ -47,22 +47,25 @@ The window is a workspace of sections:
 - **Soundboard**: click a pad to play it. Open its actions with right-click or Shift+F10
   to edit its emoji, color, level, or destination. Organize clips in named banks and drag pads
   within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
-  or by dropping them onto the window.
+  or by dropping them onto the window. Repeated presses start independent instances by default.
+  Set **Pressing again** in the pad editor to restart or toggle instead.
 - **Now Playing**: pause, seek, loop, adjust the level and route, or stop each playing instance.
   Long files stream from disk, so you can play from two positions in the same file.
 - **Plugins**: one section per active plugin instance, with its controls.
 
-**Arrange** (top right) lets you drag sections by their header, resize them from an edge or
-corner, or move the highlighted one with the arrow keys (Shift+arrows resizes). A section can't
-go where another one is. **Reset layout** puts everything back. Each section's **•••** menu
-hides it (bring it back from **Add section**); for effects it also has **Bypass plugin**,
-**Remove plugin** and **Open in window**. The layout is saved in `desktop.toml` next to
-`config.toml`. In a narrow window the sections stack and the desktop layout is retained.
+Drag a section by its name or resize it from an edge or corner. Dropping onto another section
+swaps them when they fit, and nearby sections make room for resizing. Focus a title and use
+arrows to move or Shift+arrows to resize. Hide a section from its **•••** menu and restore
+it from **Add section**. A plugin's **•••** menu can also move it to its own window, bypass
+it, or remove it. Closing its window puts it back in the grid. **Add section → Reset layout**
+restores the default. Layout changes are saved in `desktop.toml` next to `config.toml`.
+In a narrow window the sections stack.
 
-In **Routing**, drag cables or use the source and destination menus to wire the microphone,
-soundboard, plugins, mixes, and outputs. **Apply** switches to the validated draft.
-**Open in window** detaches the canvas. The Soundboard's private headphone send goes only to
-headphones by default. Mico asks for explicit confirmation before a path can send it to a call.
+In **Routing**, drag a cable or click an output and then an input. Select a node for its
+controls and level history, or swap adjacent plugins from the inspector. Use the bottom
+shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validated draft.
+**Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation
+before a path can send headphones-only audio to the call.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.

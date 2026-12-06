@@ -221,8 +221,15 @@ impl MicoApp {
         let level = self.effect_input_level(&id);
         let mut changed = false;
         let mut release = false;
+        let compact = ui.available_width() < 280.0;
+        let label = RichText::new(&p.name).color(theme::DIM);
+        if compact {
+            ui.label(label.clone());
+        }
         ui.horizontal(|ui| {
-            crate::app::field_label(ui, RichText::new(&p.name).color(theme::DIM));
+            if !compact {
+                crate::app::field_label(ui, label);
+            }
             match (&p.widget, p.kind) {
                 (Some(Widget::Threshold), _) => {
                     let value_w = 64.0;
@@ -353,17 +360,10 @@ impl MicoApp {
 
     /// A plugin section's body: status, bypass note and the plugin's controls.
     pub(crate) fn plugin_section(&mut self, ui: &mut Ui, effect: &str) {
-        if self.fx.inspectors.contains(effect) {
-            ui.label(RichText::new("The controls are open in their own window.").color(theme::DIM));
-            if ui.button("Bring back").clicked() {
-                self.fx.inspectors.remove(effect);
-            }
-            return;
-        }
         self.plugin_controls(ui, effect);
     }
 
-    fn plugin_controls(&mut self, ui: &mut Ui, effect: &str) {
+    pub(crate) fn plugin_controls(&mut self, ui: &mut Ui, effect: &str) {
         let Some(i) = self.fx.effects.iter().position(|e| e.id == effect) else {
             ui.label(RichText::new("This plugin was removed.").color(theme::DIM));
             return;

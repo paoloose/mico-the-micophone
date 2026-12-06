@@ -112,15 +112,15 @@ and "hear myself" after the effects as in v0.1. It then saves `routing.toml` and
 ## Desktop (window)
 
 - **Shell.** The decorated window opens at 1200 × 800, capped to the display. A toolbar holds
-  **Workspace**, **Routing**, **Add section** and **Arrange**; a footer holds a quiet,
+  **Workspace**, **Routing**, and **Add section**. A footer holds a quiet,
   clickable status (*Ready* / *On air*, with the tooltip "Select Mico Mic in your call
   app"). System decorations; the logo and title are vertically centred.
 - **Grid.** Sections sit on the Workspace grid (`desktop.rs`: 12 × 18 cells spanning the area
-  between toolbar and footer). In Arrange mode you drag a section by its header and resize
-  it with snapping, and the target is shown before drop. Arrow keys move and Shift+arrows
-  resize. Layout is saved per profile (`desktop.toml` next to `config.toml`) and can be
-  reset. When the window is narrow, sections stack in reading order and the stored layout is
-  untouched.
+  between toolbar and footer). Drag a section by its title and resize it from its edge.
+  Moves and sizes snap to the grid and show a preview before committing. Arrow keys move
+  and Shift+arrows resize. Layout is saved per profile (`desktop.toml` next to `config.toml`)
+  and can be reset. When the window is narrow, sections stack in reading order and the stored
+  layout is untouched.
 - **Section registry.** Each section declares an id, a title, a minimum size in cells and a
   draw function. Plugin sections are created per plugin node. **Hide section** (layout
   only), **Bypass plugin** (`set_effect_enabled`) and **Remove plugin** (graph edit) are

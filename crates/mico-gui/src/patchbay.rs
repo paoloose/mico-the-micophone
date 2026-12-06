@@ -1,12 +1,15 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{
+    Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2,
+    vec2,
+};
 use mico_graph::{Endpoint, Graph, Link, Node, NodeKind, Severity};
 use mico_ipc::{GraphInfo, Request};
 
 use crate::{app::MicoApp, desktop::NodePos, theme};
 
-#[derive(Default)]
 pub(crate) struct Patchbay {
     live: Option<GraphInfo>,
     draft: Option<Graph>,
@@ -17,7 +20,40 @@ pub(crate) struct Patchbay {
     node: Option<String>,
     accept: bool,
     applying: bool,
+    undo: Vec<Graph>,
+    redo: Vec<Graph>,
+    changed_at: Option<Instant>,
+    live_apply: bool,
+    zoom: f32,
+    level_history: VecDeque<f32>,
+    history_node: Option<String>,
+    sampled_at: Option<Instant>,
     pub insert_on: Option<String>,
+}
+
+impl Default for Patchbay {
+    fn default() -> Self {
+        Self {
+            live: None,
+            draft: None,
+            base: None,
+            cable: None,
+            source: None,
+            target: None,
+            node: None,
+            accept: false,
+            applying: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            changed_at: None,
+            live_apply: false,
+            zoom: 1.0,
+            level_history: VecDeque::new(),
+            history_node: None,
+            sampled_at: None,
+            insert_on: None,
+        }
+    }
 }
 
 impl Patchbay {
@@ -26,6 +62,16 @@ impl Patchbay {
             self.draft = None;
             self.accept = false;
             self.applying = false;
+            self.base = None;
+        } else if !self.applying
+            && self.draft.is_none()
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|previous| previous.graph.revision != graph.graph.revision)
+        {
+            self.undo.clear();
+            self.redo.clear();
         }
         self.live = Some(graph);
     }
@@ -34,8 +80,9 @@ impl Patchbay {
         self.live = None;
         self.applying = false;
     }
-    pub fn failed(&mut self) -> bool {
-        std::mem::take(&mut self.applying)
+    pub fn failed(&mut self) {
+        self.applying = false;
+        self.changed_at = None;
     }
 
     fn graph(&self) -> Option<&Graph> {
@@ -48,13 +95,52 @@ impl Patchbay {
         if self.applying {
             return;
         }
-        if let Some(mut draft) = self.graph().cloned() {
-            if self.draft.is_none() {
-                self.base = Some(draft.clone());
-            }
+        if let Some(current) = self.graph().cloned() {
+            let mut draft = current.clone();
             f(&mut draft);
-            self.draft = Some(draft);
-            self.accept = false;
+            if current != draft {
+                if self.undo.len() == 40 {
+                    self.undo.remove(0);
+                }
+                self.undo.push(current);
+                self.redo.clear();
+                self.set_draft(draft);
+            }
+        }
+    }
+
+    fn set_draft(&mut self, mut graph: Graph) {
+        if self.draft.is_none() {
+            self.base = self.live.as_ref().map(|info| info.graph.clone());
+        }
+        if let Some(base) = &self.base {
+            graph.revision = base.revision;
+        }
+        if self.live.as_ref().is_some_and(|live| live.graph == graph) {
+            self.draft = None;
+            self.base = None;
+        } else {
+            self.draft = Some(graph);
+        }
+        self.accept = false;
+        self.changed_at = self.draft.as_ref().map(|_| Instant::now());
+    }
+
+    fn history(&mut self, redo: bool) {
+        if self.applying {
+            return;
+        }
+        let Some(current) = self.graph().cloned() else {
+            return;
+        };
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(graph) = from.pop() {
+            to.push(current);
+            self.set_draft(graph);
         }
     }
 
@@ -76,11 +162,7 @@ impl Patchbay {
         )
         .labelled(title);
         mico_graph::insert_on_link(&mut g, cable, node).map_err(|e| e.to_string())?;
-        if self.draft.is_none() {
-            self.base = self.live.as_ref().map(|info| info.graph.clone());
-        }
-        self.draft = Some(g);
-        self.accept = false;
+        self.edit(|draft| *draft = g);
         Ok(())
     }
 
@@ -111,8 +193,25 @@ impl Patchbay {
     fn remove_selection(&mut self) {
         if let Some(id) = self.cable.take() {
             self.edit(|g| g.links.retain(|l| l.id != id));
-        } else if let Some(id) = self.node.take() {
+        } else if let Some(id) = self.node.clone()
+            && self
+                .graph()
+                .and_then(|g| g.node(&id))
+                .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { .. } | NodeKind::Mix))
+        {
+            self.node = None;
             self.edit(|g| {
+                let incoming = g.links_to(&id).next().cloned();
+                if matches!(g.node(&id).map(|n| &n.kind), Some(NodeKind::Plugin { .. }))
+                    && let Some(input) = incoming
+                {
+                    for cable in g.links.iter_mut().filter(|c| c.from.node == id) {
+                        cable.from = input.from.clone();
+                        cable.gain_db =
+                            (cable.gain_db + input.gain_db).min(mico_graph::MAX_LINK_GAIN_DB);
+                        cable.level = cable.level.or(input.level);
+                    }
+                }
                 g.nodes.retain(|n| n.id != id);
                 g.links.retain(|l| l.from.node != id && l.to.node != id);
             });
@@ -145,6 +244,28 @@ impl Patchbay {
 
 impl MicoApp {
     pub fn routing_view(&mut self, ui: &mut Ui) {
+        let text_focused = ui
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some());
+        if !text_focused && !egui::Popup::is_any_open(ui.ctx()) {
+            let (undo, redo, delete) = ui.input_mut(|input| {
+                let redo = input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || input.consume_key(Modifiers::COMMAND, Key::Y);
+                (
+                    !redo && input.consume_key(Modifiers::COMMAND, Key::Z),
+                    redo,
+                    input.consume_key(Modifiers::NONE, Key::Delete),
+                )
+            });
+            if redo {
+                self.patchbay.history(true);
+            } else if undo {
+                self.patchbay.history(false);
+            }
+            if delete {
+                self.patchbay.remove_selection();
+            }
+        }
         let Some(g) = self.patchbay.graph().cloned() else {
             if ui.button("Load routing").clicked() {
                 self.link.send(Request::GetGraph);
@@ -174,14 +295,55 @@ impl MicoApp {
             .as_ref()
             .is_some_and(|draft| active.is_none_or(|info| info.graph != *draft));
         ui.horizontal_wrapped(|ui| {
+            if self.routing_detached {
+                if ui.small_button("Bring back").clicked() {
+                    self.routing_detached = false;
+                    self.view = crate::shell::View::Routing;
+                }
+            } else if ui.small_button("Open in window").clicked() {
+                self.routing_detached = true;
+                self.view = crate::shell::View::Workspace;
+            }
+            if ui.add_enabled(!self.patchbay.undo.is_empty() && !self.patchbay.applying, egui::Button::new("Undo")).clicked() {
+                self.patchbay.history(false);
+            }
+            if ui.add_enabled(!self.patchbay.redo.is_empty() && !self.patchbay.applying, egui::Button::new("Redo")).clicked() {
+                self.patchbay.history(true);
+            }
+            ui.checkbox(&mut self.patchbay.live_apply, "Live apply")
+                .on_hover_text("Apply valid changes automatically. Routing that exposes private audio still needs confirmation.");
+            ui.add(egui::Slider::new(&mut self.patchbay.zoom, 0.5..=1.75)
+                .custom_formatter(|zoom, _| format!("{:.0}%", zoom * 100.0)).text("Zoom"));
+            if ui.small_button("Reset zoom").clicked() { self.patchbay.zoom = 1.0; }
+        });
+        let mut apply = false;
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(if changed {
-                    "Draft routing"
+                    "Editing draft"
                 } else {
                     "Active routing"
                 })
-                .strong(),
+                .strong()
+                .color(if changed { theme::ACCENT } else { theme::TEXT }),
             );
+            if self.patchbay.applying {
+                ui.spinner();
+                ui.label("Applying changes…");
+            } else if changed {
+                ui.label(
+                    if self.patchbay.live_apply
+                        && self.patchbay.changed_at.is_some()
+                        && !stale
+                        && !warnings
+                        && !errors
+                    {
+                        "Live apply is queued"
+                    } else {
+                        "Changes are waiting to be applied"
+                    },
+                );
+            }
             if ui.button("Add mix").clicked() {
                 self.patchbay
                     .edit(|g| g.nodes.push(Node::new(g.new_node_id("mix"), NodeKind::Mix)));
@@ -218,7 +380,11 @@ impl MicoApp {
                 .clicked()
             {
                 self.patchbay.draft = None;
+                self.patchbay.base = None;
                 self.patchbay.accept = false;
+                self.patchbay.undo.clear();
+                self.patchbay.redo.clear();
+                self.patchbay.changed_at = None;
                 self.link.send(Request::GetGraph);
             }
             if ui
@@ -232,12 +398,7 @@ impl MicoApp {
                 )
                 .clicked()
             {
-                self.patchbay.applying = true;
-                self.link.send(Request::ApplyGraph {
-                    base_revision: g.revision,
-                    graph: g.clone(),
-                    accept_warnings: self.patchbay.accept,
-                });
+                apply = true;
             }
         });
         if stale {
@@ -255,8 +416,11 @@ impl MicoApp {
                 match rebase(base, draft, &live.graph) {
                     Ok(graph) => {
                         self.patchbay.base = Some(live.graph.clone());
+                        self.patchbay.undo = vec![live.graph.clone()];
+                        self.patchbay.redo.clear();
                         self.patchbay.draft = Some(graph);
                         self.patchbay.accept = false;
+                        self.patchbay.changed_at = Some(Instant::now());
                     }
                     Err(msg) => self.toast(msg),
                 }
@@ -277,11 +441,203 @@ impl MicoApp {
                 "Allow headphones-only audio to reach Mico Mic",
             );
         }
+        if changed
+            && self.patchbay.live_apply
+            && !stale
+            && !warnings
+            && !errors
+            && !self.patchbay.applying
+            && let Some(edited) = self.patchbay.changed_at
+        {
+            let remaining = Duration::from_millis(250).saturating_sub(edited.elapsed());
+            if remaining.is_zero() {
+                apply = true;
+            } else {
+                ui.ctx().request_repaint_after(remaining);
+            }
+        }
+        if apply && self.patchbay.graph() == Some(&g) {
+            self.patchbay.applying = true;
+            self.link.send(Request::ApplyGraph {
+                base_revision: g.revision,
+                graph: g.clone(),
+                accept_warnings: self.patchbay.accept,
+            });
+        }
+        let mut g = g;
+        for node in &mut g.nodes {
+            if let NodeKind::Plugin { plugin, .. } = &node.kind {
+                let name = if self.fx.effects.iter().any(|fx| fx.id == node.id) {
+                    self.section_title(&crate::desktop::SectionId::Plugin(node.id.clone()))
+                } else if let Some(p) = self.fx.plugins.as_ref().and_then(|l| l.installed(plugin)) {
+                    p.name.clone()
+                } else if let Some(label) = &node.label {
+                    label.clone()
+                } else {
+                    plugin
+                        .rsplit(['#', ':', '/'])
+                        .next()
+                        .unwrap_or(plugin)
+                        .replace(['-', '_'], " ")
+                };
+                node.label = Some(name);
+            }
+        }
         self.cable_toolbar(ui, &g);
-        egui::ScrollArea::both()
-            .id_salt("patch-canvas")
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.canvas(ui, &g));
+        egui::Panel::bottom("routing-shortcuts").exact_size(24.0).show(ui, |ui| {
+            ui.label(RichText::new("Delete removes selection  ·  Ctrl+Z undo  ·  Ctrl+Shift+Z / Ctrl+Y redo  ·  Ctrl+scroll zoom").color(theme::DIM).small());
+        });
+        self.route_inspector(ui, &g);
+        ui.scope(|ui| {
+            ui.shrink_clip_rect(ui.available_rect_before_wrap());
+            egui::ScrollArea::both()
+                .id_salt("patch-canvas")
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.canvas(ui, &g));
+        });
+    }
+
+    fn route_inspector(&mut self, ui: &mut Ui, graph: &Graph) {
+        let Some(id) = self.patchbay.node.clone() else {
+            return;
+        };
+        let Some(node) = graph.node(&id) else {
+            return;
+        };
+        egui::Panel::right("routing-inspector")
+            .exact_size(ui.available_width().clamp(200.0, 840.0) * 0.28 + 55.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(node.title());
+                    if ui.small_button("Close").clicked() {
+                        self.patchbay.node = None;
+                    }
+                });
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.spacing_mut().slider_width = 86.0;
+                    let meter = match node.kind {
+                        NodeKind::Microphone => Some((
+                            self.meters.mic.peak,
+                            self.meters.mic.rms,
+                            "Microphone input",
+                        )),
+                        NodeKind::Soundboard => Some((
+                            self.meters.clips.peak,
+                            self.meters.clips.rms,
+                            "Soundboard level",
+                        )),
+                        NodeKind::MicoMic => Some((
+                            self.meters.output.peak,
+                            self.meters.output.rms,
+                            "Call output",
+                        )),
+                        NodeKind::Headphones => Some((
+                            self.meters.monitor.peak,
+                            self.meters.monitor.rms,
+                            "Headphones output",
+                        )),
+                        NodeKind::Plugin { .. } => self
+                            .meters
+                            .effects
+                            .iter()
+                            .find(|m| m.id == id)
+                            .map(|m| (m.input_peak, m.input_rms, "Plugin input")),
+                        NodeKind::Mix => None,
+                    };
+                    if let Some((peak, rms, label)) = meter {
+                        ui.label(label);
+                        crate::app::meter(ui, peak, rms, label);
+                        self.patchbay.level_history(ui, &id, rms);
+                    }
+                    match node.kind {
+                        NodeKind::Plugin { .. } => {
+                            if let Some(effect) = self.fx.effects.iter().find(|fx| fx.id == id) {
+                                let mut enabled = effect.enabled;
+                                if ui.checkbox(&mut enabled, "Plugin enabled").changed() {
+                                    self.set_effect_enabled(&id, enabled);
+                                }
+                                self.plugin_controls(ui, &id);
+                            } else {
+                                ui.label("Apply the draft to tune this plugin.");
+                            }
+                            ui.separator();
+                            let (prev, next) = neighbors(graph, &id);
+                            for (other, label) in [
+                                (prev, "Swap with previous plugin"),
+                                (next, "Swap with next plugin"),
+                            ] {
+                                if let Some(other) = other
+                                    && ui.button(label).on_hover_text(other.title()).clicked()
+                                {
+                                    self.patchbay
+                                        .edit(|graph| swap_plugins(graph, &id, &other.id));
+                                }
+                            }
+                        }
+                        NodeKind::Microphone => {
+                            self.level_slider(ui, mico_ipc::Target::Mic, "Mic volume", -60.0..=20.0)
+                        }
+                        NodeKind::Soundboard => {
+                            self.level_slider(
+                                ui,
+                                mico_ipc::Target::ClipsToMic,
+                                "Call send",
+                                -60.0..=12.0,
+                            );
+                            self.level_slider(
+                                ui,
+                                mico_ipc::Target::ClipsToMonitor,
+                                "Headphone send",
+                                -60.0..=12.0,
+                            );
+                        }
+                        NodeKind::MicoMic => self.level_slider(
+                            ui,
+                            mico_ipc::Target::Master,
+                            "Call output",
+                            -60.0..=12.0,
+                        ),
+                        NodeKind::Headphones => self.level_slider(
+                            ui,
+                            mico_ipc::Target::Monitor,
+                            "Headphones output",
+                            -60.0..=12.0,
+                        ),
+                        NodeKind::Mix => {
+                            for cable in graph.links_to(&id) {
+                                self.cable_gain(ui, cable, &port_title(graph, &cable.from));
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
+    fn cable_gain(&mut self, ui: &mut Ui, cable: &Link, caption: &str) {
+        let key = ui.scope_id().with(("cable-gain", &cable.id));
+        let mut gain = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(cable.gain_db);
+        let control = ui.add(
+            egui::DragValue::new(&mut gain)
+                .range(-60.0..=24.0)
+                .speed(0.25)
+                .suffix(" dB")
+                .prefix(format!("{caption} ")),
+        );
+        if control.dragged() {
+            ui.data_mut(|d| d.insert_temp(key, gain));
+        } else if control.drag_stopped() || control.changed() {
+            ui.data_mut(|d| d.remove::<f32>(key));
+            self.patchbay.edit(|g| {
+                if let Some(l) = g.links.iter_mut().find(|l| l.id == cable.id) {
+                    l.gain_db = gain;
+                }
+            });
+        }
     }
 
     fn cable_toolbar(&mut self, ui: &mut Ui, g: &Graph) {
@@ -328,37 +684,28 @@ impl MicoApp {
                     }
                 });
             if let Some(l) = self.patchbay.cable.as_ref().and_then(|id| g.link(id)) {
-                let mut gain = l.gain_db;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut gain)
-                            .range(-60.0..=24.0)
-                            .speed(0.25)
-                            .suffix(" dB")
-                            .prefix("Cable gain "),
-                    )
-                    .changed()
-                {
-                    self.patchbay.edit(|g| {
-                        if let Some(c) = g.links.iter_mut().find(|c| c.id == l.id) {
-                            c.gain_db = gain;
-                        }
-                    });
-                }
+                self.cable_gain(ui, l, "Cable gain");
             }
         });
     }
 
     fn canvas(&mut self, ui: &mut Ui, g: &Graph) {
         let mut locations = locations(g, &self.ws.desktop.routing);
+        let scale = self.patchbay.zoom;
         let dims = locations.values().fold(vec2(785.0, 410.0), |size, p| {
             size.max(p.to_vec2() + vec2(190.0, 110.0))
         });
         let (stage, response) =
-            ui.allocate_exact_size(dims.max(ui.available_size()), Sense::click());
+            ui.allocate_exact_size((dims * scale).max(ui.available_size()), Sense::click());
+        if ui.rect_contains_pointer(stage) {
+            let zoom = ui.input(|i| i.zoom_delta());
+            if (zoom - 1.0).abs() > f32::EPSILON {
+                self.patchbay.zoom = (scale * zoom).clamp(0.5, 1.75);
+            }
+        }
         ui.painter().rect_filled(stage, 10, theme::BG);
         let origin = stage.min;
-        let sizes = vec2(155.0, 80.0);
+        let sizes = vec2(155.0, 80.0) * scale;
         for x in (14..stage.width() as usize).step_by(22) {
             for y in (14..stage.height() as usize).step_by(22) {
                 let p = origin + vec2(x as f32, y as f32);
@@ -370,17 +717,17 @@ impl MicoApp {
         let mut inputs = HashMap::new();
         let mut outputs = HashMap::new();
         for n in &g.nodes {
-            let p = origin + locations[&n.id].to_vec2();
+            let p = origin + locations[&n.id].to_vec2() * scale;
             for (i, port) in n.kind.inputs().iter().enumerate() {
                 inputs.insert(
                     Endpoint::new(&n.id, port.name),
-                    p + vec2(0.0, 42.0 + i as f32 * 19.0),
+                    p + vec2(0.0, 42.0 + i as f32 * 19.0) * scale,
                 );
             }
             for (i, port) in n.kind.outputs().iter().enumerate() {
                 outputs.insert(
                     Endpoint::new(&n.id, port.name),
-                    p + vec2(sizes.x, 42.0 + i as f32 * 19.0),
+                    p + vec2(sizes.x, (42.0 + i as f32 * 19.0) * scale),
                 );
             }
         }
@@ -416,9 +763,11 @@ impl MicoApp {
             self.patchbay.cable = nearest.1;
             self.patchbay.node = None;
         }
-        if let Some(source) = egui::DragAndDrop::payload::<Endpoint>(ui.ctx())
-            && let Some(&from) = outputs.get(&*source)
-            && let Some(to) = ui.input(|input| input.pointer.interact_pos())
+        let dragged = egui::DragAndDrop::payload::<Endpoint>(ui.ctx());
+        if let Some(source) = dragged.as_deref().or(self.patchbay.source.as_ref())
+            && let Some(&from) = outputs.get(source)
+            && let Some(to) = ui.input(|input| input.pointer.hover_pos())
+            && stage.contains(to)
         {
             ui.painter().add(egui::Shape::line(
                 cable_points(from, to),
@@ -427,19 +776,23 @@ impl MicoApp {
         }
         for n in &g.nodes {
             let p = locations.remove(&n.id).expect("every node has a position");
-            let rect = Rect::from_min_size(origin + p.to_vec2(), sizes);
-            let title_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 30.0));
-            let title = ui.interact(
-                title_rect,
-                ui.scope_id().with(("node", &n.id)),
-                Sense::click_and_drag(),
-            );
+            let rect = Rect::from_min_size(origin + p.to_vec2() * scale, sizes);
+            let title_rect =
+                Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 30.0 * scale));
+            let title = ui
+                .interact(
+                    title_rect,
+                    ui.scope_id().with(("node", &n.id)),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text(n.title());
             if title.clicked() || title.drag_started() {
                 self.patchbay.node = Some(n.id.clone());
                 self.patchbay.cable = None;
             }
             if title.dragged() {
-                let d = title.drag_delta();
+                let d = title.drag_delta() / scale;
                 let new = (p + d).clamp(pos2(14.0, 14.0), pos2(2040.0, 2040.0));
                 self.ws
                     .desktop
@@ -465,32 +818,48 @@ impl MicoApp {
                 egui::StrokeKind::Inside,
             );
             ui.painter().text(
-                rect.min + vec2(10.0, 9.0),
+                rect.min + vec2(10.0, 9.0) * scale,
                 Align2::LEFT_TOP,
                 ellipsize(n.title()),
-                FontId::proportional(14.0),
+                FontId::proportional(14.0 * scale),
                 theme::TEXT,
             );
             for (ports, out) in [(&inputs, false), (&outputs, true)] {
                 for (port, p) in ports.iter().filter(|(e, _)| e.node == n.id) {
-                    let r = ui.interact(
-                        Rect::from_center_size(*p, Vec2::splat(22.0)),
-                        ui.scope_id().with((port, out)),
-                        if out {
-                            Sense::click_and_drag()
-                        } else {
-                            Sense::click()
-                        },
-                    );
+                    let r = ui
+                        .interact(
+                            Rect::from_center_size(*p, Vec2::splat(22.0 * scale.max(0.75))),
+                            ui.scope_id().with((port, out)),
+                            if out {
+                                Sense::click_and_drag()
+                            } else {
+                                Sense::click()
+                            },
+                        )
+                        .on_hover_cursor(egui::CursorIcon::Crosshair);
+                    let port_name = port_title(g, port);
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &port_name)
+                    });
                     if out {
                         r.dnd_set_drag_payload(port.clone());
+                        if r.clicked() {
+                            self.patchbay.source = Some(port.clone());
+                        }
                     } else if let Some(from) = r.dnd_release_payload::<Endpoint>() {
                         self.patchbay.connect((*from).clone(), port.clone());
+                        self.patchbay.source = None;
+                    } else if r.clicked() {
+                        if let Some(from) = self.patchbay.source.take() {
+                            self.patchbay.connect(from, port.clone());
+                        } else {
+                            self.patchbay.target = Some(port.clone());
+                        }
                     }
                     ui.painter().circle_filled(
                         *p,
-                        5.0,
-                        if r.hovered() {
+                        5.0 * scale,
+                        if r.hovered() || self.patchbay.source.as_ref() == Some(port) {
                             theme::ACCENT
                         } else if out {
                             Color32::from_rgb(104, 153, 209)
@@ -504,13 +873,84 @@ impl MicoApp {
                         (9.0, Align2::LEFT_CENTER)
                     };
                     ui.painter().text(
-                        *p + vec2(dx, 0.0),
+                        *p + vec2(dx, 0.0) * scale,
                         align,
                         port_label(&port.port),
-                        FontId::proportional(11.0),
+                        FontId::proportional(11.0 * scale),
                         theme::DIM,
                     );
                 }
+            }
+        }
+    }
+}
+
+impl Patchbay {
+    fn level_history(&mut self, ui: &mut Ui, id: &str, db: f32) {
+        if self.history_node.as_deref() != Some(id) {
+            self.history_node = Some(id.into());
+            self.level_history.clear();
+            self.sampled_at = None;
+        }
+        if self
+            .sampled_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(50))
+        {
+            self.sampled_at = Some(Instant::now());
+            if self.level_history.len() == 80 {
+                self.level_history.pop_front();
+            }
+            self.level_history
+                .push_back(((db + 60.0) / 60.0).clamp(0.0, 1.0));
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        ui.painter().rect_filled(rect, 4, theme::BG);
+        let points: Vec<_> = self
+            .level_history
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, db)| {
+                pos2(
+                    rect.right() - i as f32 * rect.width() / 80.0,
+                    rect.bottom() - 2.0 - db * (rect.height() - 4.0),
+                )
+            })
+            .collect();
+        if points.len() > 1 {
+            ui.painter()
+                .add(egui::Shape::line(points, Stroke::new(1.5, theme::ACCENT)));
+        }
+    }
+}
+
+fn neighbors<'a>(g: &'a Graph, id: &str) -> (Option<&'a Node>, Option<&'a Node>) {
+    let plugin = |id| {
+        g.node(id)
+            .filter(|n| matches!(n.kind, NodeKind::Plugin { .. }))
+    };
+    let previous = g.links_to(id).next().and_then(|l| {
+        (g.links_from(&l.from.node).count() == 1)
+            .then(|| plugin(l.from.node.as_str()))
+            .flatten()
+    });
+    let next = if g.links_from(id).count() == 1 {
+        g.links_from(id)
+            .next()
+            .and_then(|l| plugin(l.to.node.as_str()))
+    } else {
+        None
+    };
+    (previous, next)
+}
+
+fn swap_plugins(g: &mut Graph, first: &str, second: &str) {
+    for link in &mut g.links {
+        for endpoint in [&mut link.from, &mut link.to] {
+            if endpoint.node == first {
+                endpoint.node = second.into();
+            } else if endpoint.node == second {
+                endpoint.node = first.into();
             }
         }
     }
@@ -567,29 +1007,40 @@ fn distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 fn locations(g: &Graph, saved: &BTreeMap<String, NodePos>) -> HashMap<String, Pos2> {
     let mut positions = HashMap::new();
-    let mut extras = [0; 4];
-    for n in &g.nodes {
-        let point = match n.id.as_str() {
-            "mic" => pos2(22.0, 32.0),
-            "board" => pos2(22.0, 220.0),
-            "call-mix" => pos2(420.0, 90.0),
-            "headphones-mix" => pos2(420.0, 255.0),
-            "call" => pos2(614.0, 90.0),
-            "headphones" => pos2(614.0, 255.0),
+    let mut columns = HashMap::new();
+    let mut rows = HashMap::new();
+    let order = g.order().unwrap_or_else(|_| (0..g.nodes.len()).collect());
+    for n in order.into_iter().map(|i| &g.nodes[i]) {
+        let depth = g
+            .links_to(&n.id)
+            .filter_map(|link| columns.get(&link.from.node))
+            .map(|column| column + 1)
+            .max()
+            .unwrap_or(0);
+        let (min_col, y) = match n.id.as_str() {
+            "mic" => (0, 32.0),
+            "board" => (0, 220.0),
+            "call-mix" => (2, 90.0),
+            "headphones-mix" => (2, 255.0),
+            "call" => (3, 90.0),
+            "headphones" => (3, 255.0),
             _ => {
-                let col = if matches!(n.kind, NodeKind::Plugin { .. }) {
-                    1
+                let plugin = matches!(n.kind, NodeKind::Plugin { .. });
+                let min_col = if plugin { 1 } else { 2 };
+                let column = depth.max(min_col);
+                let row = rows.entry((column, plugin)).or_insert(0);
+                let y = if plugin && *row == 0 {
+                    32.0
                 } else {
-                    2
+                    360.0 + *row as f32 * 94.0
                 };
-                let row = extras[col];
-                extras[col] += 1;
-                pos2(
-                    22.0 + col as f32 * 194.0,
-                    if col == 1 { 32.0 } else { 360.0 } + row as f32 * 94.0,
-                )
+                *row += 1;
+                (min_col, y)
             }
         };
+        let column = depth.max(min_col);
+        columns.insert(n.id.clone(), column);
+        let point = pos2(22.0 + column as f32 * 184.0, y);
         positions.insert(
             n.id.clone(),
             saved
@@ -696,5 +1147,43 @@ mod tests {
         let draft = canvas.draft.unwrap();
         assert_eq!(draft.links.len(), graph.links.len() + 1);
         assert_eq!(draft.nodes.len(), graph.nodes.len() + 1);
+    }
+
+    #[test]
+    fn swapping_adjacent_plugins_keeps_instances_and_connection_gains() {
+        let mut graph = mico_graph::default_graph();
+        for (index, id, enabled) in [(0, "gate", false), (1, "compressor", true)] {
+            let plugin = Node::new(
+                id,
+                NodeKind::Plugin {
+                    plugin: format!("clap:{id}"),
+                    enabled,
+                    params: BTreeMap::from([("0".into(), index as f32)]),
+                },
+            );
+            mico_graph::chain_insert(&mut graph, index, plugin).unwrap();
+        }
+        let link = graph
+            .links
+            .iter_mut()
+            .find(|l| l.from.node == "gate")
+            .unwrap();
+        link.gain_db = -12.0;
+        let cable = link.id.clone();
+        let plugins = graph.nodes.clone();
+
+        assert_eq!(neighbors(&graph, "gate").1.unwrap().id, "compressor");
+        swap_plugins(&mut graph, "gate", "compressor");
+
+        assert_eq!(
+            mico_graph::mic_chain(&graph).unwrap(),
+            ["compressor", "gate"]
+        );
+        assert_eq!(graph.nodes, plugins);
+        assert_eq!(graph.link(&cable).unwrap().gain_db, -12.0);
+        let positions = locations(&graph, &BTreeMap::new());
+        assert!(positions["mic"].x < positions["compressor"].x);
+        assert!(positions["compressor"].x < positions["gate"].x);
+        assert!(positions["gate"].x < positions["call"].x);
     }
 }

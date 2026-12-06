@@ -474,48 +474,78 @@ fn default_layout_shows_the_four_sections() {
 }
 
 #[test]
-fn arrange_keyboard_moves_and_resizes_and_persists() {
+fn section_headers_move_and_resize_without_a_mode_and_persist() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("desktop.toml");
     let mock = Mock::default();
     mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
     let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
     let mut h = harness_with(app, LAPTOP);
-    h.get_by_label("Arrange").click();
+    h.get_by_label("MICROPHONE").click();
     h.run_steps(2);
-    assert!(h.state().ws.arrange);
-    // the first section in reading order has the keyboard: Microphone (0, 0, 5×7)
     assert_eq!(h.state().ws.focus, Some(SectionId::Microphone));
-    // moving right is refused: Soundboard is in the way
+    let original = Layout::default();
+    let board = original.get(&SectionId::Soundboard).unwrap().cell;
+    let previous_mic = original.get(&SectionId::Microphone).unwrap().cell;
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
     let mic = |h: &Harness<'static, MicoApp>| {
         h.state().layout().get(&SectionId::Microphone).unwrap().cell
     };
-    assert_eq!(mic(&h), Cell::new(0, 0, 5, 7));
-    h.get_by_label_contains("Soundboard is in the way");
-    // Shift+Left narrows it, then there is room to move right
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
-    h.run_steps(2);
-    h.key_press(egui::Key::ArrowRight);
-    h.run_steps(2);
-    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
-    let saved = Desktop::load(&file);
+    assert_eq!(mic(&h), board);
     assert_eq!(
-        saved.workspace.get(&SectionId::Microphone).unwrap().cell,
-        Cell::new(1, 0, 4, 7)
+        h.state().layout().get(&SectionId::Soundboard).unwrap().cell,
+        previous_mic
     );
+    // Enlarge the top-left section into occupied rows. The output should make room.
+    h.get_by_label("SOUNDBOARD").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+    h.run_steps(2);
+    let saved = Desktop::load(&file);
+    let resized = saved.workspace.get(&SectionId::Soundboard).unwrap().cell;
+    assert_eq!(resized.h, previous_mic.h + 1);
+    assert!(!resized.overlaps(&saved.workspace.get(&SectionId::Output).unwrap().cell));
     // a new window starts from the saved layout; Reset layout restores the default
     drop(h);
     let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
     let mut h = harness_with(app, LAPTOP);
-    assert_eq!(mic(&h), Cell::new(1, 0, 4, 7));
-    h.get_by_label("Arrange").click();
+    assert_eq!(h.state().layout(), &saved.workspace);
+    h.get_by_label("Add section").click();
     h.run_steps(2);
     h.get_by_label("Reset layout").click();
     h.run_steps(2);
     assert_eq!(h.state().layout(), &Layout::default());
     assert_eq!(Desktop::load(&file).workspace, Layout::default());
+}
+
+#[test]
+fn dragging_a_section_title_swaps_two_occupied_slots() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    let from = h.get_by_label("MICROPHONE").rect().center();
+    let to = h.get_by_label("SOUNDBOARD").rect().center();
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(from.lerp(to, 0.35));
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    let before = Layout::default();
+    let after = h.state().layout();
+    assert_eq!(
+        after.get(&SectionId::Microphone).unwrap().cell,
+        before.get(&SectionId::Soundboard).unwrap().cell,
+    );
+    assert_eq!(
+        after.get(&SectionId::Soundboard).unwrap().cell,
+        before.get(&SectionId::Microphone).unwrap().cell,
+    );
+    assert!(mock.sent().is_empty());
 }
 
 #[test]
@@ -533,9 +563,7 @@ fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
     for title in ["MICROPHONE", "OUTPUT", "SOUNDBOARD", "NOW PLAYING"] {
         h.get_by_label(title);
     }
-    // arrange keys do nothing while stacked
-    h.get_by_label("Arrange").click();
-    h.run_steps(2);
+    // Scrolling the narrow workspace does not rewrite the saved wide layout.
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(2);
     assert_eq!(h.state().layout(), &stored.workspace);
@@ -679,10 +707,9 @@ fn a_plugin_opens_in_its_own_window() {
     h.get_by_label("Open in window").click();
     h.run_steps(3);
     assert!(h.state().fx.inspectors.contains("C"));
-    // the section points to the window; the controls live there
-    h.get_by_label("The controls are open in their own window.");
+    assert!(h.query_by_label("INPUT SENSITIVITY 2").is_none());
     assert_eq!(h.query_all(thresholds()).count(), 2);
-    h.get_by_label("Bring back").click();
+    h.get_by_label("Close").click();
     h.run_steps(2);
     assert!(h.state().fx.inspectors.is_empty());
 }
@@ -715,8 +742,59 @@ fn routing_view_has_a_slot_and_detaches() {
     h.get_by_label("Open in window").click();
     h.run_steps(3);
     assert!(h.state().routing_detached);
-    h.get_by_label("Routing is open in its own window.");
+    assert_eq!(h.state().view, mico_gui::shell::View::Workspace);
     h.get_by_label("Bring back").click();
     h.run_steps(2);
     assert!(!h.state().routing_detached);
+}
+
+#[test]
+fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
+    let mock = Mock::default();
+    let graph = mico_graph::default_graph();
+    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
+        graph: graph.clone(),
+        latency_ms: 0.0,
+        problems: Vec::new(),
+    })));
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Routing").click();
+    h.run_steps(2);
+    h.get_by_label("Add mix").click();
+    h.run_steps(2);
+    h.get_by_label("Editing draft");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    h.get_by_label("Active routing");
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Z,
+    );
+    h.run_steps(2);
+    h.get_by_label("Editing draft");
+    assert!(
+        !mock
+            .sent()
+            .iter()
+            .any(|r| matches!(r, Request::ApplyGraph { .. }))
+    );
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(mock.sent().iter().any(|r| matches!(r,
+        Request::ApplyGraph { base_revision, graph: draft, accept_warnings: false }
+        if *base_revision == graph.revision && draft.nodes.len() == graph.nodes.len() + 1
+    )));
+    mock.push(Incoming::Reply(Response::Graph(mico_ipc::GraphInfo {
+        graph,
+        latency_ms: 0.0,
+        problems: Vec::new(),
+    })));
+    mock.push(Incoming::Error("Unrelated request failed".into()));
+    h.run_steps(2);
+    h.get_by_label("Applying changes…");
+
+    mock.push(Incoming::GraphApplied(Err("Routing changed".into())));
+    h.run_steps(2);
+    h.get_by_label("Editing draft");
+    h.get_by_label("Changes are waiting to be applied");
 }

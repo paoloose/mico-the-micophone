@@ -1,11 +1,4 @@
-//! The Workspace: sections on the 12 × 18 grid from `desktop.rs`, Arrange mode, narrow
-//! stacking and `desktop.toml` persistence.
-//!
-//! Arrange mode: drag a section by its header, resize it from its right or bottom edge or its
-//! corner, with the destination shown before you let go. The focused section moves with the
-//! arrow keys and resizes with Shift+arrows. **Collisions are refused**: a move or resize that
-//! would overlap another visible section is shown in red and not applied, so nothing else on
-//! the Workspace ever moves on its own. Every applied change is saved to `desktop.toml`.
+//! Drag and resize Workspace sections directly. Nearby sections make room for the drop.
 
 use std::path::PathBuf;
 
@@ -19,7 +12,7 @@ use crate::theme;
 pub const GAP: f32 = 10.0;
 /// Below this Workspace width the sections stack in reading order.
 pub const STACK_BELOW: f32 = 820.0;
-/// Height of a section header (the drag handle in Arrange mode).
+/// Height of a section header.
 const HEADER_H: f32 = 34.0;
 
 /// Workspace state kept by the window.
@@ -28,8 +21,7 @@ pub struct WorkspaceState {
     pub desktop: Desktop,
     /// Where the layout is saved; `None` keeps it in memory (tests, previews).
     pub path: Option<PathBuf>,
-    pub arrange: bool,
-    /// The section the arrow keys move in Arrange mode.
+    /// The section selected for keyboard placement.
     pub focus: Option<SectionId>,
     /// Whether the last frame stacked the sections (window too narrow for the grid).
     pub stacked: bool,
@@ -94,6 +86,130 @@ pub fn blocker<'a>(layout: &'a Layout, id: &SectionId, cell: Cell) -> Option<&'a
         .iter()
         .find(|p| !p.hidden && &p.section != id && p.cell.overlaps(&cell))
         .map(|p| &p.section)
+}
+
+fn reflow(
+    layout: &Layout,
+    id: &SectionId,
+    target: Cell,
+    swap: bool,
+    min_of: impl Fn(&SectionId) -> (u16, u16),
+) -> Option<Layout> {
+    let original = layout.get(id)?.cell;
+    let mut next = layout.clone();
+    if swap
+        && let Some(other) = layout
+            .sections
+            .iter()
+            .find(|p| !p.hidden && &p.section != id && p.cell == target)
+        && {
+            let (wa, ha) = min_of(id);
+            let (wb, hb) = min_of(&other.section);
+            target.w >= wa && target.h >= ha && original.w >= wb && original.h >= hb
+        }
+    {
+        for p in &mut next.sections {
+            if &p.section == id {
+                p.cell = target;
+            } else if p.section == other.section {
+                p.cell = original;
+            }
+        }
+        return Some(next);
+    }
+    let mut displaced = Vec::new();
+    for (i, p) in next.sections.iter_mut().enumerate() {
+        if &p.section == id {
+            p.cell = target;
+            p.hidden = false;
+        } else if !p.hidden && p.cell.overlaps(&target) {
+            p.hidden = true;
+            displaced.push(i);
+        }
+    }
+    displaced.sort_by_key(|&i| {
+        let (w, h) = min_of(&next.sections[i].section);
+        std::cmp::Reverse(w * h)
+    });
+    for i in displaced {
+        let p = &next.sections[i];
+        let (min_w, min_h) = min_of(&p.section);
+        let mut best = None;
+        for w in min_w..=p.cell.w.max(min_w) {
+            for h in min_h..=p.cell.h.max(min_h) {
+                for y in 0..=ROWS - h {
+                    for x in 0..=COLUMNS - w {
+                        let cell = Cell::new(x, y, w, h);
+                        let distance = p.cell.x.abs_diff(x) + p.cell.y.abs_diff(y);
+                        let area = w * h;
+                        let score = distance * 4 + (p.cell.w * p.cell.h).saturating_sub(area);
+                        if best.is_none_or(|(key, _)| (score, distance) < key)
+                            && fits(&next, &p.section, cell)
+                        {
+                            best = Some(((score, distance), cell));
+                        }
+                    }
+                }
+            }
+        }
+        next.sections[i].cell = best?.1;
+        next.sections[i].hidden = false;
+    }
+    Some(next)
+}
+
+fn fill_vacancy(layout: &mut Layout, vacant: Cell) -> bool {
+    // Extend the neighbors along a shared edge. This is only used in the rendered
+    // layout, so docking a window restores the section to its original slot.
+    let adjacent = |c: Cell, side| {
+        (match side {
+            0 => c.y + c.h == vacant.y,
+            1 => c.y == vacant.y + vacant.h,
+            2 => c.x + c.w == vacant.x,
+            _ => c.x == vacant.x + vacant.w,
+        }) && if side < 2 {
+            c.x >= vacant.x && c.x + c.w <= vacant.x + vacant.w
+        } else {
+            c.y >= vacant.y && c.y + c.h <= vacant.y + vacant.h
+        }
+    };
+    let Some(side) = (0..4).find(|&side| {
+        let horizontal = side >= 2;
+        let (start, count) = if horizontal {
+            (vacant.y, vacant.h)
+        } else {
+            (vacant.x, vacant.w)
+        };
+        (start..start + count).all(|line| {
+            layout.sections.iter().any(|p| {
+                let (start, count) = if horizontal {
+                    (p.cell.y, p.cell.h)
+                } else {
+                    (p.cell.x, p.cell.w)
+                };
+                !p.hidden && adjacent(p.cell, side) && (start..start + count).contains(&line)
+            })
+        })
+    }) else {
+        return false;
+    };
+    for p in &mut layout.sections {
+        if !p.hidden && adjacent(p.cell, side) {
+            match side {
+                0 => p.cell.h += vacant.h,
+                1 => {
+                    p.cell.y = vacant.y;
+                    p.cell.h += vacant.h;
+                }
+                2 => p.cell.w += vacant.w,
+                _ => {
+                    p.cell.x = vacant.x;
+                    p.cell.w += vacant.w;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Moves (`resize == false`) or resizes a cell by whole cells, keeping it in the grid and at
@@ -223,7 +339,7 @@ impl MicoApp {
         let Some(spot) = spot else {
             let title = self.section_title(id);
             self.toast(format!(
-                "No room for {title}: make space in Arrange mode, then show it again"
+                "No room for {title}: resize a section, then show it again"
             ));
             return;
         };
@@ -314,8 +430,8 @@ impl MicoApp {
         for id in no_room {
             let title = self.section_title(&SectionId::Plugin(id));
             self.toast(format!(
-                "No room on the Workspace for {title}: it is hidden. Open it from the \
-                 Microphone section, or make space and show it from Add section."
+                "No room on the Workspace for {title}. Open its controls in Routing, or resize \
+                 a section and show it from Add section."
             ));
         }
         if changed && !quiet {
@@ -355,70 +471,79 @@ impl MicoApp {
         let area = ui.available_rect_before_wrap();
         self.ws.stacked = area.width() < STACK_BELOW;
         if self.ws.stacked {
-            self.ws.drag = None;
-            egui::ScrollArea::vertical()
-                .id_salt("stacked")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let order: Vec<SectionId> = self
-                        .layout()
-                        .reading_order()
-                        .into_iter()
-                        .map(|p| p.section.clone())
-                        .collect();
-                    for id in order {
-                        self.section_frame(ui, &id, None);
-                        ui.add_space(GAP - ui.spacing().item_spacing.y);
-                    }
-                });
+            self.stacked_sections(ui);
+            return;
+        }
+        let mut rendered = self.layout().clone();
+        let mut vacancies = Vec::new();
+        for p in &mut rendered.sections {
+            if !p.hidden && self.detached(&p.section) {
+                p.hidden = true;
+                vacancies.push(p.cell);
+            }
+        }
+        if !vacancies
+            .into_iter()
+            .all(|cell| fill_vacancy(&mut rendered, cell))
+        {
+            self.ws.stacked = true;
+            self.stacked_sections(ui);
             return;
         }
         ui.allocate_rect(area, Sense::hover());
         let grid = Grid::new(area);
-        if self.ws.arrange {
-            let p = ui.painter();
-            for y in 0..ROWS {
-                for x in 0..COLUMNS {
-                    p.rect_stroke(
-                        grid.rect(Cell::new(x, y, 1, 1)),
-                        3.0,
-                        Stroke::new(1.0, theme::LINE.gamma_multiply(0.7)),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-        }
-        let visible: Vec<Placement> = self
-            .layout()
-            .sections
-            .iter()
-            .filter(|p| !p.hidden)
-            .cloned()
-            .collect();
-        for p in &visible {
+        for p in rendered.sections.iter().filter(|p| !p.hidden) {
             if self.sections.spec(&p.section).is_none() {
                 continue;
             }
             let rect = grid.rect(p.cell);
-            self.section_frame(ui, &p.section, Some(rect));
-            if self.ws.arrange {
-                self.arrange_handles(ui, &grid, p, rect);
-            }
+            self.section_frame(ui, &p.section, Some((&grid, &rendered, p, rect)));
+            self.resize_handles(ui, &grid, &rendered, p, rect);
         }
-        if self.ws.arrange {
-            self.arrange_keys(ui);
-            self.arrange_preview(ui, &grid);
-        }
+        self.arrange_preview(ui, &grid);
+    }
+
+    fn stacked_sections(&mut self, ui: &mut Ui) {
+        self.ws.drag = None;
+        egui::ScrollArea::vertical()
+            .id_salt("stacked")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let order: Vec<_> = self
+                    .layout()
+                    .reading_order()
+                    .into_iter()
+                    .filter(|p| !self.detached(&p.section))
+                    .map(|p| p.section.clone())
+                    .collect();
+                for id in order {
+                    self.section_frame(ui, &id, None);
+                    ui.add_space(GAP - ui.spacing().item_spacing.y);
+                }
+            });
+    }
+
+    fn detached(&self, id: &SectionId) -> bool {
+        matches!(id, SectionId::Plugin(id) if self.fx.inspectors.contains(id))
     }
 
     /// A section's card: header (title, badges, actions) and its body. With a rect it fills it
     /// and scrolls inside; without (stacked), it takes the height it needs.
-    fn section_frame(&mut self, ui: &mut Ui, id: &SectionId, rect: Option<Rect>) {
+    fn section_frame(
+        &mut self,
+        ui: &mut Ui,
+        id: &SectionId,
+        placement: Option<(&Grid, &Layout, &Placement, Rect)>,
+    ) {
         let Some(spec) = self.sections.spec(id).cloned() else {
             return;
         };
         let title = self.section_title(id);
-        let focused = self.ws.arrange && self.ws.focus.as_ref() == Some(id);
+        let focused = self
+            .ws
+            .drag
+            .as_ref()
+            .is_some_and(|drag| &drag.section == id);
         let stroke = if focused {
             Stroke::new(1.5, theme::ACCENT)
         } else {
@@ -435,19 +560,52 @@ impl MicoApp {
                 bottom: 12,
             });
         let mut body = |ui: &mut Ui| {
-            self.section_header(ui, id, &title);
-            match rect {
+            let header = self.section_header(ui, id, &title, placement.is_some());
+            if let Some((grid, rendered, p, _)) = placement {
+                self.section_gesture(&header, grid, rendered, p, DragMode::Move);
+                if header.clicked() {
+                    header.request_focus();
+                }
+                if header.has_focus() {
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            header.id,
+                            egui::EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    self.arrange_keys(ui, id);
+                }
+            }
+            match placement {
                 Some(_) => {
                     egui::ScrollArea::vertical()
                         .id_salt(("section-body", id.key()))
                         .auto_shrink([false, false])
                         .show(ui, |ui| (spec.draw)(self, ui, id));
                 }
-                None => (spec.draw)(self, ui, id),
+                None => {
+                    header.dnd_set_drag_payload(id.clone());
+                    if header.dnd_hover_payload::<SectionId>().is_some() {
+                        ui.painter().line_segment(
+                            [header.rect.left_bottom(), header.rect.right_bottom()],
+                            Stroke::new(2.0, theme::ACCENT),
+                        );
+                    }
+                    if let Some(source) = header.dnd_release_payload::<SectionId>()
+                        && let Some(target) = self.layout().get(id).map(|p| p.cell)
+                    {
+                        self.try_place(&source, target, true);
+                    }
+                    (spec.draw)(self, ui, id);
+                }
             }
         };
-        match rect {
-            Some(rect) => {
+        match placement {
+            Some((_, _, _, rect)) => {
                 let builder = egui::UiBuilder::new()
                     .id_salt(("section", id.key()))
                     .max_rect(rect);
@@ -471,7 +629,13 @@ impl MicoApp {
         }
     }
 
-    fn section_header(&mut self, ui: &mut Ui, id: &SectionId, title: &str) {
+    fn section_header(
+        &mut self,
+        ui: &mut Ui,
+        id: &SectionId,
+        title: &str,
+        draggable: bool,
+    ) -> egui::Response {
         let effect = match id {
             SectionId::Plugin(e) => self.fx.effects.iter().find(|x| &x.id == e).cloned(),
             _ => None,
@@ -481,11 +645,18 @@ impl MicoApp {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(theme::caption(title))
-                        .truncate()
-                        .selectable(false),
-                );
+                let label = egui::Label::new(theme::caption(title))
+                    .truncate()
+                    .selectable(false)
+                    .sense(Sense::click_and_drag());
+                let header = ui
+                    .add(label)
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text(if draggable {
+                        "Drag to move · Arrow keys move · Shift+arrows resize"
+                    } else {
+                        "Drag onto another section title to swap"
+                    });
                 if let Some(e) = &effect
                     && !e.enabled
                 {
@@ -500,9 +671,6 @@ impl MicoApp {
                         "Your mic passes through this plugin unchanged. Turn it on again from \
                          the section's actions.",
                     );
-                }
-                if self.ws.arrange {
-                    return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let b = ui
@@ -566,19 +734,21 @@ impl MicoApp {
                         }
                     });
                 });
+                header
             },
-        );
+        )
+        .inner
     }
 
-    fn arrange_handles(&mut self, ui: &mut Ui, grid: &Grid, p: &Placement, rect: Rect) {
+    fn resize_handles(
+        &mut self,
+        ui: &mut Ui,
+        grid: &Grid,
+        rendered: &Layout,
+        p: &Placement,
+        rect: Rect,
+    ) {
         let key = p.section.key();
-        let cover = ui.interact(rect, Id::unique(("arrange-cover", &key)), Sense::click());
-        let arrange_label = format!("Arrange {}", self.section_title(&p.section));
-        cover.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &arrange_label));
-        if cover.clicked() || cover.gained_focus() {
-            self.ws.focus = Some(p.section.clone());
-        }
-        let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_H));
         let corner = Rect::from_min_size(rect.max - Vec2::splat(18.0), Vec2::splat(20.0));
         let right = Rect::from_min_max(
             Pos2::new(rect.right() - 6.0, rect.top() + HEADER_H),
@@ -589,7 +759,6 @@ impl MicoApp {
             Pos2::new(rect.right() - 18.0, rect.bottom() + 4.0),
         );
         let handles = [
-            (head, DragMode::Move, egui::CursorIcon::Grab, "move"),
             (
                 right,
                 DragMode::Resize {
@@ -630,14 +799,6 @@ impl MicoApp {
                 Stroke::new(1.0, theme::DIM),
             );
         }
-        let pointer_delta =
-            ui.input(
-                |i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
-                    (Some(a), Some(b)) => b - a,
-                    _ => Vec2::ZERO,
-                },
-            );
-        let min = self.min_of(&p.section);
         for (r, mode, cursor, name) in handles {
             let resp = ui
                 .interact(
@@ -646,46 +807,80 @@ impl MicoApp {
                     Sense::click_and_drag(),
                 )
                 .on_hover_cursor(cursor);
-            if resp.clicked() || resp.drag_started() {
-                self.ws.focus = Some(p.section.clone());
-            }
-            if resp.drag_started() {
-                self.ws.drag = Some(Drag {
-                    section: p.section.clone(),
-                    mode,
-                    origin: p.cell,
-                    target: p.cell,
-                });
-            }
-            let Some(drag) = self.ws.drag.as_mut() else {
-                continue;
-            };
-            if drag.section != p.section || drag.mode != mode {
-                continue;
-            }
-            if resp.dragged() {
-                let dx = (pointer_delta.x / grid.cell.x).round() as i32;
-                let dy = (pointer_delta.y / grid.cell.y).round() as i32;
-                drag.target = match mode {
-                    DragMode::Move => nudge(drag.origin, dx, dy, false, min),
-                    DragMode::Resize { right, bottom } => nudge(
-                        drag.origin,
-                        if right { dx } else { 0 },
-                        if bottom { dy } else { 0 },
-                        true,
-                        min,
-                    ),
-                };
-            }
-            if resp.drag_stopped() {
-                let drag = self.ws.drag.take().expect("dragging");
-                self.try_place(&drag.section, drag.target);
-            }
+            self.section_gesture(&resp, grid, rendered, p, mode);
         }
     }
 
-    /// Applies a new cell if it fits (collisions are refused), and saves.
-    fn try_place(&mut self, id: &SectionId, cell: Cell) -> bool {
+    fn section_gesture(
+        &mut self,
+        resp: &egui::Response,
+        grid: &Grid,
+        rendered: &Layout,
+        p: &Placement,
+        mode: DragMode,
+    ) {
+        if resp.clicked() || resp.drag_started() || resp.gained_focus() {
+            self.ws.focus = Some(p.section.clone());
+        }
+        if resp.drag_started() {
+            let origin = self.layout().get(&p.section).map_or(p.cell, |p| p.cell);
+            self.ws.drag = Some(Drag {
+                section: p.section.clone(),
+                mode,
+                origin,
+                target: origin,
+            });
+        }
+        let min = self.min_of(&p.section);
+        let Some(drag) = self.ws.drag.as_mut() else {
+            return;
+        };
+        if drag.section != p.section || drag.mode != mode {
+            return;
+        }
+        if resp.dragged() {
+            let (pointer, pointer_delta) = resp.ctx.input(|i| {
+                let pos = i.pointer.interact_pos();
+                let delta = pos
+                    .zip(i.pointer.press_origin())
+                    .map_or(Vec2::ZERO, |(b, a)| b - a);
+                (pos, delta)
+            });
+            let dx = (pointer_delta.x / grid.cell.x).round() as i32;
+            let dy = (pointer_delta.y / grid.cell.y).round() as i32;
+            drag.target = match mode {
+                DragMode::Move => {
+                    resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    pointer
+                        .and_then(|pos| {
+                            rendered.sections.iter().find(|other| {
+                                !other.hidden
+                                    && other.section != p.section
+                                    && grid.rect(other.cell).contains(pos)
+                            })
+                        })
+                        .map_or_else(
+                            || nudge(drag.origin, dx, dy, false, min),
+                            |other| other.cell,
+                        )
+                }
+                DragMode::Resize { right, bottom } => nudge(
+                    drag.origin,
+                    if right { dx } else { 0 },
+                    if bottom { dy } else { 0 },
+                    true,
+                    min,
+                ),
+            };
+        }
+        if resp.drag_stopped() {
+            let drag = self.ws.drag.take().expect("dragging");
+            self.try_place(&drag.section, drag.target, drag.mode == DragMode::Move);
+        }
+    }
+
+    /// Moves or resizes a section and reflows its neighbors before saving.
+    fn try_place(&mut self, id: &SectionId, cell: Cell, swap: bool) -> bool {
         let layout = &self.ws.desktop.workspace;
         let Some(cur) = layout.get(id).map(|p| p.cell) else {
             return false;
@@ -693,37 +888,21 @@ impl MicoApp {
         if cur == cell {
             return false;
         }
-        if let Some(b) = blocker(layout, id, cell).cloned() {
-            let (what, other) = (self.section_title(id), self.section_title(&b));
-            self.toast(format!("{what} can't go there: {other} is in the way"));
+        let (w, h) = self.min_of(id);
+        if cell.w < w || cell.h < h {
             return false;
         }
-        if let Some(p) = self
-            .ws
-            .desktop
-            .workspace
-            .sections
-            .iter_mut()
-            .find(|p| &p.section == id)
-        {
-            p.cell = cell;
-        }
+        let Some(next) = reflow(layout, id, cell, swap, |id| self.min_of(id)) else {
+            self.toast("That section needs more room at this size");
+            return false;
+        };
+        self.ws.desktop.workspace = next;
         self.layout_changed();
         true
     }
 
-    fn arrange_keys(&mut self, ui: &mut Ui) {
-        if self.ws.focus.is_none() {
-            self.ws.focus = self
-                .layout()
-                .reading_order()
-                .first()
-                .map(|p| p.section.clone());
-        }
-        let Some(id) = self.ws.focus.clone() else {
-            return;
-        };
-        let Some(cur) = self.layout().get(&id).map(|p| p.cell) else {
+    fn arrange_keys(&mut self, ui: &mut Ui, id: &SectionId) {
+        let Some(cur) = self.layout().get(id).map(|p| p.cell) else {
             return;
         };
         let mut step = None;
@@ -742,12 +921,19 @@ impl MicoApp {
             }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 step = None;
-                self.ws.arrange = false;
+                self.ws.drag = None;
             }
         });
         if let Some((dx, dy, resize)) = step {
-            let min = self.min_of(&id);
-            self.try_place(&id, nudge(cur, dx, dy, resize, min));
+            let min = self.min_of(id);
+            let mut target = nudge(cur, dx, dy, resize, min);
+            if !resize
+                && let Some(other) = blocker(self.layout(), id, target)
+                && let Some(p) = self.layout().get(other)
+            {
+                target = p.cell;
+            }
+            self.try_place(id, target, !resize);
         }
     }
 
@@ -758,7 +944,19 @@ impl MicoApp {
         if drag.target == drag.origin {
             return;
         }
-        let ok = fits(self.layout(), &drag.section, drag.target);
+        let (w, h) = self.min_of(&drag.section);
+        let next = (drag.target.w >= w && drag.target.h >= h)
+            .then(|| {
+                reflow(
+                    self.layout(),
+                    &drag.section,
+                    drag.target,
+                    drag.mode == DragMode::Move,
+                    |id| self.min_of(id),
+                )
+            })
+            .flatten();
+        let ok = next.is_some();
         let color = if ok { theme::ACCENT } else { theme::LIVE };
         let r = grid.rect(drag.target);
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -772,11 +970,31 @@ impl MicoApp {
             Stroke::new(2.0, color),
             egui::StrokeKind::Inside,
         );
+        if let Some(next) = next {
+            for p in next
+                .sections
+                .iter()
+                .filter(|p| !p.hidden && p.section != drag.section)
+            {
+                if self
+                    .layout()
+                    .get(&p.section)
+                    .is_some_and(|before| before.cell != p.cell)
+                {
+                    painter.rect_stroke(
+                        grid.rect(p.cell),
+                        8.0,
+                        Stroke::new(1.0, theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
         let c = drag.target;
         let text = if ok {
             format!("{} × {}", c.w, c.h)
         } else {
-            "Occupied".to_string()
+            "Needs more room".to_string()
         };
         painter.text(
             r.center(),
