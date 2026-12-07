@@ -6,7 +6,7 @@
 //! without touching the shell:
 //!
 //! ```ignore
-//! app.sections.register(SectionId::Soundboard, SectionSpec::new("Soundboard", (4, 4), (7, 12), my_draw));
+//! app.sections.register(SectionId::Soundboard, SectionSpec::new("Soundboard", (4, 7), (7, 12), my_draw));
 //! app.sections.register_plugin(SectionSpec::new("Plugin", (3, 3), (5, 3), my_plugin_draw));
 //! ```
 //!
@@ -70,7 +70,7 @@ impl Default for SectionRegistry {
         );
         r.register(
             SectionId::Soundboard,
-            SectionSpec::new("Soundboard", (4, 4), (7, 12), draw_soundboard),
+            SectionSpec::new("Soundboard", (4, 7), (7, 12), draw_soundboard),
         );
         r.register(
             SectionId::NowPlaying,

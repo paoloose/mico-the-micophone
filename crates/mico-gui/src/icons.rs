@@ -21,29 +21,14 @@ macro_rules! icons {
 }
 
 icons! {
-    Workspace => "squares-four",
-    Routing => "graph",
-    Plus => "plus",
-    Import => "folder-open",
-    Stop => "stop",
-    Play => "play",
-    Pause => "pause",
-    Repeat => "repeat",
-    Headphones => "headphones",
-    Mic => "microphone",
-    MicOff => "microphone-slash",
-    Undo => "arrow-counter-clockwise",
-    Redo => "arrow-clockwise",
-    Plug => "plug",
-    Power => "power",
-    Detach => "arrow-square-out",
-    Search => "magnifying-glass",
-    Close => "x",
-    Dock => "arrows-in",
-    Fit => "corners-in",
-    Output => "speaker-high",
-    Signal => "waveform",
-    Trash => "trash",
+    Workspace => "squares-four", Routing => "graph", More => "dots-three",
+    Grip => "dots-six-vertical", Plus => "plus", Import => "folder-open",
+    Stop => "stop", Play => "play", Pause => "pause", Repeat => "repeat",
+    Headphones => "headphones", Mic => "microphone", MicOff => "microphone-slash",
+    Undo => "arrow-counter-clockwise", Redo => "arrow-clockwise", Plug => "plug",
+    Power => "power", Detach => "arrow-square-out", Search => "magnifying-glass",
+    Close => "x", Dock => "arrows-in", Fit => "corners-in", Output => "speaker-high",
+    Signal => "waveform", Trash => "trash",
 }
 
 impl Icon {

@@ -323,15 +323,15 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
     let cell = |h: &Harness<'static, MicoApp>| h.state().layout().get(&section).unwrap().cell;
     let old = cell(&h);
     settle(&mut h);
-    h.get_by_label("INPUT SENSITIVITY").click();
+    h.get_by_label("Input Sensitivity").click();
     h.run_steps(2);
     assert_eq!(h.state().ws.focus.as_ref(), Some(&section));
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
     h.run_steps(2);
     let resized = cell(&h);
     assert_eq!(resized.w + 1, old.w);
-    let from = h.get_by_label("INPUT SENSITIVITY").rect().center();
-    let to = h.get_by_label("NOW PLAYING").rect().center();
+    let from = h.get_by_label("Input Sensitivity").rect().center();
+    let to = h.get_by_label("Now Playing").rect().center();
     h.hover_at(from);
     h.step();
     h.drag_at(from);

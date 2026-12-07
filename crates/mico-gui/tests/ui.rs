@@ -463,7 +463,7 @@ fn add_section_opens_the_plugin_picker() {
 fn default_layout_shows_the_four_sections() {
     let mock = Mock::default();
     let h = loaded(&mock, 0);
-    for title in ["MICROPHONE", "OUTPUT", "SOUNDBOARD", "NOW PLAYING"] {
+    for title in ["Microphone", "Output", "Soundboard", "Now Playing"] {
         h.get_by_label(title);
     }
     assert!(!h.state().ws.stacked, "1280×800 shows the grid");
@@ -481,7 +481,7 @@ fn section_headers_move_and_resize_without_a_mode_and_persist() {
     mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
     let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
     let mut h = harness_with(app, LAPTOP);
-    h.get_by_label("MICROPHONE").click();
+    h.get_by_label("Microphone").click();
     h.run_steps(2);
     assert_eq!(h.state().ws.focus, Some(SectionId::Microphone));
     let original = Layout::default();
@@ -498,7 +498,7 @@ fn section_headers_move_and_resize_without_a_mode_and_persist() {
         previous_mic
     );
     // Enlarge the top-left section into occupied rows. The output should make room.
-    h.get_by_label("SOUNDBOARD").click();
+    h.get_by_label("Soundboard").click();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
     h.run_steps(2);
@@ -523,8 +523,8 @@ fn section_headers_move_and_resize_without_a_mode_and_persist() {
 fn dragging_a_section_title_swaps_two_occupied_slots() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
-    let from = h.get_by_label("MICROPHONE").rect().center();
-    let to = h.get_by_label("SOUNDBOARD").rect().center();
+    let from = h.get_by_label("Microphone").rect().center();
+    let to = h.get_by_label("Soundboard").rect().center();
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -549,6 +549,50 @@ fn dragging_a_section_title_swaps_two_occupied_slots() {
 }
 
 #[test]
+fn escape_cancels_a_section_drag_without_changing_layout() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    let from = h.get_by_label("Microphone").rect().right_center() - egui::vec2(8.0, 0.0);
+    let to = h.get_by_label("Soundboard").rect().center();
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(to);
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(h.state().layout(), &Layout::default());
+    assert!(mock.sent().is_empty());
+}
+
+#[test]
+fn narrow_section_menu_reorders_without_changing_panel_sizes() {
+    let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
+    let mut h = harness_with(
+        MicoApp::new(Box::new(mock.clone())),
+        egui::vec2(480.0, 800.0),
+    );
+    let original = h.state().layout().clone();
+    h.get_by_label("Microphone actions").click();
+    h.run_steps(2);
+    h.get_by_label("Move later").click();
+    h.run_steps(2);
+    let layout = h.state().layout();
+    let order = layout.reading_order();
+    assert_eq!(order[0].section, SectionId::Soundboard);
+    assert_eq!(order[1].section, SectionId::Microphone);
+    for section in order {
+        let before = original.get(&section.section).unwrap().cell;
+        assert_eq!((section.cell.w, section.cell.h), (before.w, before.h));
+    }
+    assert!(mock.sent().is_empty());
+}
+
+#[test]
 fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("desktop.toml");
@@ -560,7 +604,7 @@ fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
     let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
     let mut h = harness_with(app, egui::Vec2::new(600.0, 800.0));
     assert!(h.state().ws.stacked);
-    for title in ["MICROPHONE", "OUTPUT", "SOUNDBOARD", "NOW PLAYING"] {
+    for title in ["Microphone", "Output", "Soundboard", "Now Playing"] {
         h.get_by_label(title);
     }
     // Scrolling the narrow workspace does not rewrite the saved wide layout.
@@ -599,8 +643,8 @@ fn two_plugin_instances_have_independent_sections() {
     }
     // in chain order, top-down
     assert!(b.cell.y < c.cell.y);
-    h.get_by_label("INPUT SENSITIVITY");
-    h.get_by_label("INPUT SENSITIVITY 2");
+    h.get_by_label("Input Sensitivity");
+    h.get_by_label("Input Sensitivity 2");
     let mut values: Vec<f64> = h
         .query_all(thresholds())
         .map(|n| n.accesskit_node().numeric_value().unwrap())
@@ -658,7 +702,7 @@ fn section_actions_hide_bypass_and_remove_are_distinct() {
     actions(&mut h, "Input Sensitivity", "Hide section");
     assert_eq!(mock.sent().len(), before, "{:?}", &mock.sent()[before..]);
     assert!(h.state().layout().get(&plugin("B")).unwrap().hidden);
-    assert!(h.query_by_label("INPUT SENSITIVITY").is_none());
+    assert!(h.query_by_label("Input Sensitivity").is_none());
     // and back from Add section
     h.get_by_label("Add section").click();
     h.run_steps(2);
@@ -694,7 +738,7 @@ fn section_actions_hide_bypass_and_remove_are_distinct() {
     }));
     h.run_steps(2);
     assert!(h.state().layout().get(&plugin("C")).is_none());
-    assert!(h.query_by_label("INPUT SENSITIVITY 2").is_none());
+    assert!(h.query_by_label("Input Sensitivity 2").is_none());
 }
 
 #[test]
@@ -707,7 +751,7 @@ fn a_plugin_opens_in_its_own_window() {
     h.get_by_label("Open in window").click();
     h.run_steps(3);
     assert!(h.state().fx.inspectors.contains("C"));
-    assert!(h.query_by_label("INPUT SENSITIVITY 2").is_none());
+    assert!(h.query_by_label("Input Sensitivity 2 actions").is_none());
     assert_eq!(h.query_all(thresholds()).count(), 2);
     h.get_by_label("Close").click();
     h.run_steps(2);

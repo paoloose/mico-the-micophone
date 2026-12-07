@@ -5,15 +5,16 @@ use std::path::PathBuf;
 use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::app::MicoApp;
-use crate::desktop::{COLUMNS, Cell, Desktop, Layout, Placement, ROWS, SectionId};
-use crate::theme;
+use crate::desktop::{COLUMNS, Cell, Desktop, Layout, MAX_ROWS, Placement, ROWS, SectionId};
+use crate::{icons::Icon, theme};
 
 /// Space between sections, in points.
-pub const GAP: f32 = 10.0;
+pub const GAP: f32 = 8.0;
 /// Below this Workspace width the sections stack in reading order.
 pub const STACK_BELOW: f32 = 820.0;
 /// Height of a section header.
-const HEADER_H: f32 = 34.0;
+const HEADER_H: f32 = 36.0;
+const ROW_PITCH: f32 = 38.0;
 
 /// Workspace state kept by the window.
 #[derive(Debug, Default)]
@@ -42,6 +43,8 @@ struct Drag {
     mode: DragMode,
     origin: Cell,
     target: Cell,
+    swap: bool,
+    press: Pos2,
 }
 
 /// Pixel geometry of the grid inside the Workspace area.
@@ -52,13 +55,10 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(area: Rect) -> Self {
+    pub fn new(area: Rect, row_pitch: f32) -> Self {
         Self {
             area,
-            cell: Vec2::new(
-                (area.width() + GAP) / COLUMNS as f32,
-                (area.height() + GAP) / ROWS as f32,
-            ),
+            cell: Vec2::new((area.width() + GAP) / COLUMNS as f32, row_pitch),
         }
     }
 
@@ -117,115 +117,47 @@ fn reflow(
         }
         return Some(next);
     }
-    let mut displaced = Vec::new();
-    for (i, p) in next.sections.iter_mut().enumerate() {
-        if &p.section == id {
-            p.cell = target;
-            p.hidden = false;
-        } else if !p.hidden && p.cell.overlaps(&target) {
-            p.hidden = true;
-            displaced.push(i);
-        }
-    }
-    displaced.sort_by_key(|&i| {
-        let (w, h) = min_of(&next.sections[i].section);
-        std::cmp::Reverse(w * h)
-    });
-    for i in displaced {
-        let p = &next.sections[i];
-        let (min_w, min_h) = min_of(&p.section);
-        let mut best = None;
-        for w in min_w..=p.cell.w.max(min_w) {
-            for h in min_h..=p.cell.h.max(min_h) {
-                for y in 0..=ROWS - h {
-                    for x in 0..=COLUMNS - w {
-                        let cell = Cell::new(x, y, w, h);
-                        let distance = p.cell.x.abs_diff(x) + p.cell.y.abs_diff(y);
-                        let area = w * h;
-                        let score = distance * 4 + (p.cell.w * p.cell.h).saturating_sub(area);
-                        if best.is_none_or(|(key, _)| (score, distance) < key)
-                            && fits(&next, &p.section, cell)
-                        {
-                            best = Some(((score, distance), cell));
-                        }
-                    }
-                }
+    let mut order: Vec<_> = next
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.hidden && &p.section != id)
+        .map(|(index, p)| (p.cell.y, p.cell.x, index))
+        .collect();
+    order.sort_unstable();
+    let mut occupied = vec![target];
+    for (_, _, index) in order {
+        let p = &mut next.sections[index];
+        while let Some(bottom) = occupied
+            .iter()
+            .filter(|c| c.overlaps(&p.cell))
+            .map(|c| c.y + c.h)
+            .max()
+        {
+            if bottom > MAX_ROWS - p.cell.h {
+                return None;
             }
+            p.cell.y = bottom;
         }
-        next.sections[i].cell = best?.1;
-        next.sections[i].hidden = false;
+        occupied.push(p.cell);
     }
+    next.sections.iter_mut().find(|p| &p.section == id)?.cell = target;
     Some(next)
 }
 
-fn fill_vacancy(layout: &mut Layout, vacant: Cell) -> bool {
-    // Extend the neighbors along a shared edge. This is only used in the rendered
-    // layout, so docking a window restores the section to its original slot.
-    let adjacent = |c: Cell, side| {
-        (match side {
-            0 => c.y + c.h == vacant.y,
-            1 => c.y == vacant.y + vacant.h,
-            2 => c.x + c.w == vacant.x,
-            _ => c.x == vacant.x + vacant.w,
-        }) && if side < 2 {
-            c.x >= vacant.x && c.x + c.w <= vacant.x + vacant.w
-        } else {
-            c.y >= vacant.y && c.y + c.h <= vacant.y + vacant.h
-        }
-    };
-    let Some(side) = (0..4).find(|&side| {
-        let horizontal = side >= 2;
-        let (start, count) = if horizontal {
-            (vacant.y, vacant.h)
-        } else {
-            (vacant.x, vacant.w)
-        };
-        (start..start + count).all(|line| {
-            layout.sections.iter().any(|p| {
-                let (start, count) = if horizontal {
-                    (p.cell.y, p.cell.h)
-                } else {
-                    (p.cell.x, p.cell.w)
-                };
-                !p.hidden && adjacent(p.cell, side) && (start..start + count).contains(&line)
-            })
-        })
-    }) else {
-        return false;
-    };
-    for p in &mut layout.sections {
-        if !p.hidden && adjacent(p.cell, side) {
-            match side {
-                0 => p.cell.h += vacant.h,
-                1 => {
-                    p.cell.y = vacant.y;
-                    p.cell.h += vacant.h;
-                }
-                2 => p.cell.w += vacant.w,
-                _ => {
-                    p.cell.x = vacant.x;
-                    p.cell.w += vacant.w;
-                }
-            }
-        }
-    }
-    true
-}
-
-/// Moves (`resize == false`) or resizes a cell by whole cells, keeping it in the grid and at
 /// least `min` big.
 pub fn nudge(c: Cell, dx: i32, dy: i32, resize: bool, min: (u16, u16)) -> Cell {
     let clamp = |v: i32, lo: u16, hi: u16| v.clamp(lo as i32, hi.max(lo) as i32) as u16;
     if resize {
         Cell {
             w: clamp(c.w as i32 + dx, min.0, COLUMNS - c.x),
-            h: clamp(c.h as i32 + dy, min.1, ROWS - c.y),
+            h: clamp(c.h as i32 + dy, min.1, MAX_ROWS - c.y),
             ..c
         }
     } else {
         Cell {
             x: clamp(c.x as i32 + dx, 0, COLUMNS - c.w),
-            y: clamp(c.y as i32 + dy, 0, ROWS - c.h),
+            y: clamp(c.y as i32 + dy, 0, MAX_ROWS - c.h),
             ..c
         }
     }
@@ -235,7 +167,7 @@ pub fn nudge(c: Cell, dx: i32, dy: i32, resize: bool, min: (u16, u16)) -> Cell {
 /// a section that can spare them. Plugin sections stay together: a section that already has a
 /// plugin section right below it gives first; otherwise the one with the most rows to spare
 /// (Microphone wins ties). Returns the freed cell, already removed from the donor.
-pub fn carve(
+fn carve(
     layout: &mut Layout,
     need: (u16, u16),
     min_of: impl Fn(&SectionId) -> (u16, u16),
@@ -357,8 +289,7 @@ impl MicoApp {
         self.layout_changed();
     }
 
-    /// Keeps one plugin section per effect: places new ones, drops removed ones (giving their
-    /// rows back to the section above). Saves when something changed, unless `quiet`.
+    /// Keeps one section per effect and saves changes unless `quiet` is set.
     pub(crate) fn sync_plugin_sections(&mut self, quiet: bool) {
         if !self.ws.fx_known {
             return;
@@ -366,73 +297,49 @@ impl MicoApp {
         let ids: Vec<String> = self.fx.effects.iter().map(|e| e.id.clone()).collect();
         let mut changed = false;
         let layout = &mut self.ws.desktop.workspace;
-        let gone: Vec<Placement> = layout
-            .sections
-            .iter()
-            .filter(|p| matches!(&p.section, SectionId::Plugin(id) if !ids.contains(id)))
-            .cloned()
-            .collect();
-        for g in gone {
-            layout.sections.retain(|p| p.section != g.section);
-            if !g.hidden
-                && let Some(above) = layout.sections.iter_mut().find(|p| {
-                    !p.hidden && p.cell.x == g.cell.x && p.cell.w == g.cell.w && {
-                        p.cell.y + p.cell.h == g.cell.y
-                    }
-                })
-            {
-                above.cell.h += g.cell.h;
-            }
-            changed = true;
-        }
-        let plugin = self
+        layout.sections.retain(|p| {
+            let keep = !matches!(&p.section, SectionId::Plugin(id) if !ids.contains(id));
+            changed |= !keep;
+            keep
+        });
+        let spec = self
             .sections
             .spec(&SectionId::Plugin(String::new()))
-            .cloned()
             .expect("plugin template");
-        let mut no_room = Vec::new();
-        // in reverse, so that carving under the microphone keeps the chain order top-down
-        for id in ids.iter().rev() {
-            let sid = SectionId::Plugin(id.clone());
-            if self.ws.desktop.workspace.get(&sid).is_some() {
-                continue;
+        let size = spec.size;
+        let sections = &self.sections;
+        let missing: Vec<_> = ids
+            .into_iter()
+            .map(SectionId::Plugin)
+            .filter(|id| layout.get(id).is_none())
+            .collect();
+        let mut slots = Vec::new();
+        // Reserve the slots first so newly discovered effects follow chain order even
+        // when their sections are placed in different columns.
+        for section in &missing {
+            let free = layout.free_spot(size.0, size.1);
+            let spot = free
+                .filter(|cell| cell.y + cell.h <= layout.rows())
+                .or_else(|| {
+                    carve(layout, size, |id| {
+                        sections.spec(id).map_or((1, 1), |spec| spec.min)
+                    })
+                })
+                .or(free);
+            if let Some(cell) = spot {
+                slots.push(cell);
+                layout.sections.push(Placement {
+                    section: section.clone(),
+                    cell,
+                    hidden: false,
+                });
+                changed = true;
             }
-            let fixed_min: Vec<(SectionId, (u16, u16))> = self
-                .sections
-                .fixed()
-                .map(|(i, s)| (i.clone(), s.min))
-                .collect();
-            let min_of = |s: &SectionId| {
-                fixed_min
-                    .iter()
-                    .find(|(i, _)| i == s)
-                    .map_or(plugin.min, |(_, m)| *m)
-            };
-            let layout = &mut self.ws.desktop.workspace;
-            let spot = layout
-                .free_spot(plugin.size.0, plugin.size.1)
-                .or_else(|| carve(layout, plugin.size, min_of))
-                .or_else(|| layout.free_spot(plugin.min.0, plugin.min.1));
-            let (cell, hidden) = match spot {
-                Some(c) => (c, false),
-                None => {
-                    no_room.push(id.clone());
-                    (Cell::new(0, 0, plugin.size.0, plugin.size.1), true)
-                }
-            };
-            layout.sections.push(Placement {
-                section: sid,
-                cell,
-                hidden,
-            });
-            changed = true;
         }
-        for id in no_room {
-            let title = self.section_title(&SectionId::Plugin(id));
-            self.toast(format!(
-                "No room on the Workspace for {title}. Open its controls in Routing, or resize \
-                 a section and show it from Add section."
-            ));
+        slots.sort_by_key(|cell| (cell.y, cell.x));
+        let first_new = layout.sections.len() - slots.len();
+        for (section, cell) in layout.sections[first_new..].iter_mut().zip(slots) {
+            section.cell = cell;
         }
         if changed && !quiet {
             self.layout_changed();
@@ -474,33 +381,63 @@ impl MicoApp {
             self.stacked_sections(ui);
             return;
         }
-        let mut rendered = self.layout().clone();
-        let mut vacancies = Vec::new();
-        for p in &mut rendered.sections {
-            if !p.hidden && self.detached(&p.section) {
-                p.hidden = true;
-                vacancies.push(p.cell);
-            }
+        if ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.ws.drag = None;
         }
-        if !vacancies
-            .into_iter()
-            .all(|cell| fill_vacancy(&mut rendered, cell))
-        {
-            self.ws.stacked = true;
-            self.stacked_sections(ui);
-            return;
-        }
-        ui.allocate_rect(area, Sense::hover());
-        let grid = Grid::new(area);
-        for p in rendered.sections.iter().filter(|p| !p.hidden) {
-            if self.sections.spec(&p.section).is_none() {
-                continue;
-            }
-            let rect = grid.rect(p.cell);
-            self.section_frame(ui, &p.section, Some((&grid, &rendered, p, rect)));
-            self.resize_handles(ui, &grid, &rendered, p, rect);
-        }
-        self.arrange_preview(ui, &grid);
+        let rendered = self.layout().clone();
+        let pitch = ROW_PITCH.max((area.height() + GAP) / f32::from(ROWS));
+        egui::ScrollArea::vertical()
+            .id_salt("workspace-grid")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let dragging = self.ws.drag.is_some();
+                let rows = if dragging {
+                    rendered.rows().saturating_add(6).min(MAX_ROWS)
+                } else {
+                    rendered.rows()
+                };
+                let size = Vec2::new(ui.available_width(), f32::from(rows) * pitch - GAP);
+                let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+                let grid = Grid::new(area, pitch);
+                if dragging && let Some(pointer) = ui.input(|input| input.pointer.interact_pos()) {
+                    let clip = ui.clip_rect();
+                    let edge = 32.0;
+                    if pointer.x >= clip.left() && pointer.x <= clip.right() {
+                        let delta = if pointer.y < clip.top() + edge {
+                            (clip.top() + edge - pointer.y).clamp(0.0, 18.0)
+                        } else {
+                            -(pointer.y - clip.bottom() + edge).clamp(0.0, 18.0)
+                        };
+                        if delta != 0.0 {
+                            ui.scroll_with_delta_animation(
+                                Vec2::new(0.0, delta),
+                                egui::style::ScrollAnimation::none(),
+                            );
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+                for p in rendered.reading_order() {
+                    if self.sections.spec(&p.section).is_none() {
+                        continue;
+                    }
+                    let rect = grid.rect(p.cell);
+                    if self.detached(&p.section) {
+                        ui.painter().rect_filled(rect, 8.0, theme::CARD);
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{} · open in window", self.section_title(&p.section)),
+                            egui::FontId::proportional(12.0),
+                            theme::DIM,
+                        );
+                        continue;
+                    }
+                    self.section_frame(ui, &p.section, Some((&grid, &rendered, p, rect)));
+                    self.resize_handles(ui, &grid, &rendered, p, rect);
+                }
+                self.arrange_preview(ui, &grid);
+            });
     }
 
     fn stacked_sections(&mut self, ui: &mut Ui) {
@@ -521,6 +458,50 @@ impl MicoApp {
                     ui.add_space(GAP - ui.spacing().item_spacing.y);
                 }
             });
+    }
+
+    fn reorder_section(&mut self, source: &SectionId, target: &SectionId) {
+        if source == target {
+            return;
+        }
+        let mut next = self.layout().clone();
+        let mut order: Vec<_> = next
+            .reading_order()
+            .into_iter()
+            .map(|p| p.section.clone())
+            .collect();
+        let Some(from) = order.iter().position(|id| id == source) else {
+            return;
+        };
+        let Some(to) = order.iter().position(|id| id == target) else {
+            return;
+        };
+        order.remove(from);
+        order.insert(to, source.clone());
+        let mut occupied = Vec::<Cell>::new();
+        let mut start = 0;
+        for id in order {
+            let p = next
+                .sections
+                .iter_mut()
+                .find(|p| p.section == id)
+                .expect("visible section");
+            let mut candidates = start..u32::from(MAX_ROWS - p.cell.h + 1) * u32::from(COLUMNS);
+            let Some((index, cell)) = candidates.find_map(|index| {
+                let x = (index % u32::from(COLUMNS)) as u16;
+                let y = (index / u32::from(COLUMNS)) as u16;
+                let cell = Cell::new(x, y, p.cell.w, p.cell.h);
+                (x + cell.w <= COLUMNS && !occupied.iter().any(|c| c.overlaps(&cell)))
+                    .then_some((index, cell))
+            }) else {
+                return;
+            };
+            occupied.push(cell);
+            p.cell = cell;
+            start = index + 1;
+        }
+        self.ws.desktop.workspace = next;
+        self.layout_changed();
     }
 
     fn detached(&self, id: &SectionId) -> bool {
@@ -554,13 +535,14 @@ impl MicoApp {
             .stroke(stroke)
             .corner_radius(8)
             .inner_margin(egui::Margin {
-                left: 14,
-                right: 14,
-                top: 8,
-                bottom: 12,
+                left: 10,
+                right: 10,
+                top: 5,
+                bottom: 8,
             });
         let mut body = |ui: &mut Ui| {
             let header = self.section_header(ui, id, &title, placement.is_some());
+            ui.separator();
             if let Some((grid, rendered, p, _)) = placement {
                 self.section_gesture(&header, grid, rendered, p, DragMode::Move);
                 if header.clicked() {
@@ -595,10 +577,8 @@ impl MicoApp {
                             Stroke::new(2.0, theme::ACCENT),
                         );
                     }
-                    if let Some(source) = header.dnd_release_payload::<SectionId>()
-                        && let Some(target) = self.layout().get(id).map(|p| p.cell)
-                    {
-                        self.try_place(&source, target, true);
+                    if let Some(source) = header.dnd_release_payload::<SectionId>() {
+                        self.reorder_section(&source, id);
                     }
                     (spec.draw)(self, ui, id);
                 }
@@ -610,7 +590,7 @@ impl MicoApp {
                     .id_salt(("section", id.key()))
                     .max_rect(rect);
                 ui.scope_builder(builder, |ui| {
-                    ui.set_clip_rect(rect.intersect(ui.clip_rect()).expand(1.0));
+                    ui.set_clip_rect(rect.expand(1.0).intersect(ui.clip_rect()));
                     frame.show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         ui.set_max_size(ui.available_size());
@@ -645,17 +625,29 @@ impl MicoApp {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_width(ui.available_width());
-                let label = egui::Label::new(theme::caption(title))
-                    .truncate()
-                    .selectable(false)
-                    .sense(Sense::click_and_drag());
+                let image = Icon::Grip.image(ui, theme::DIM, 14.0);
+                let grip =
+                    egui::Button::image_and_text(image, RichText::new(title).size(13.0).strong())
+                        .truncate()
+                        .frame(false)
+                        .sense(Sense::click_and_drag());
+                let width = (ui.available_width()
+                    - if effect.as_ref().is_some_and(|e| !e.enabled) {
+                        110.0
+                    } else {
+                        36.0
+                    })
+                .max(24.0);
                 let header = ui
-                    .add(label)
+                    .add_sized(
+                        Vec2::new(width.min(title.chars().count() as f32 * 8.0 + 28.0), 28.0),
+                        grip,
+                    )
                     .on_hover_cursor(egui::CursorIcon::Grab)
                     .on_hover_text(if draggable {
                         "Drag to move · Arrow keys move · Shift+arrows resize"
                     } else {
-                        "Drag onto another section title to swap"
+                        "Drag onto another section header to reorder"
                     });
                 if let Some(e) = &effect
                     && !e.enabled
@@ -673,17 +665,28 @@ impl MicoApp {
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = ui
-                        .add(
-                            egui::Button::new(RichText::new("•••").size(9.0).color(theme::DIM))
-                                .frame(false)
-                                .min_size(Vec2::new(26.0, 22.0)),
-                        )
-                        .on_hover_text("Section actions");
-                    let label = format!("{title} actions");
-                    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                    let b = Icon::More.button(ui, &format!("{title} actions"));
                     egui::Popup::menu(&b).show(|ui| {
                         ui.set_min_width(170.0);
+                        let order = self.layout().reading_order();
+                        let index = order.iter().position(|p| &p.section == id);
+                        let earlier = index
+                            .and_then(|i| i.checked_sub(1))
+                            .map(|i| order[i].section.clone());
+                        let later = index
+                            .and_then(|i| order.get(i + 1))
+                            .map(|p| p.section.clone());
+                        for (label, target) in [("Move earlier", earlier), ("Move later", later)] {
+                            if ui
+                                .add_enabled(target.is_some(), egui::Button::new(label))
+                                .clicked()
+                                && let Some(target) = target
+                            {
+                                self.reorder_section(id, &target);
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
                         if let Some(e) = &effect {
                             if ui
                                 .button("Open in window")
@@ -829,40 +832,50 @@ impl MicoApp {
                 mode,
                 origin,
                 target: origin,
+                swap: false,
+                press: resp
+                    .ctx
+                    .input(|input| input.pointer.press_origin())
+                    .unwrap_or(grid.rect(origin).min)
+                    - grid.area.min.to_vec2(),
             });
         }
         let min = self.min_of(&p.section);
+        let specs = &self.sections;
         let Some(drag) = self.ws.drag.as_mut() else {
             return;
         };
         if drag.section != p.section || drag.mode != mode {
             return;
         }
-        if resp.dragged() {
-            let (pointer, pointer_delta) = resp.ctx.input(|i| {
-                let pos = i.pointer.interact_pos();
-                let delta = pos
-                    .zip(i.pointer.press_origin())
-                    .map_or(Vec2::ZERO, |(b, a)| b - a);
-                (pos, delta)
-            });
-            let dx = (pointer_delta.x / grid.cell.x).round() as i32;
-            let dy = (pointer_delta.y / grid.cell.y).round() as i32;
+        if (resp.dragged() || resp.drag_stopped())
+            && let Some(pointer) = resp.ctx.input(|input| input.pointer.interact_pos())
+        {
+            let delta = pointer - grid.area.min.to_vec2() - drag.press;
+            let dx = (delta.x / grid.cell.x).round() as i32;
+            let dy = (delta.y / grid.cell.y).round() as i32;
+            drag.swap = false;
             drag.target = match mode {
                 DragMode::Move => {
                     resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    pointer
-                        .and_then(|pos| {
-                            rendered.sections.iter().find(|other| {
-                                !other.hidden
-                                    && other.section != p.section
-                                    && grid.rect(other.cell).contains(pos)
-                            })
+                    let slot = rendered.reading_order().into_iter().find(|other| {
+                        let r = grid.rect(other.cell);
+                        other.section != p.section
+                            && r.contains(pointer)
+                            && pointer.y < r.top() + HEADER_H + 8.0
+                    });
+                    if let Some(other) = slot
+                        && other.cell.w >= min.0
+                        && other.cell.h >= min.1
+                        && specs.spec(&other.section).is_some_and(|spec| {
+                            drag.origin.w >= spec.min.0 && drag.origin.h >= spec.min.1
                         })
-                        .map_or_else(
-                            || nudge(drag.origin, dx, dy, false, min),
-                            |other| other.cell,
-                        )
+                    {
+                        drag.swap = true;
+                        other.cell
+                    } else {
+                        nudge(drag.origin, dx, dy, false, min)
+                    }
                 }
                 DragMode::Resize { right, bottom } => nudge(
                     drag.origin,
@@ -875,7 +888,7 @@ impl MicoApp {
         }
         if resp.drag_stopped() {
             let drag = self.ws.drag.take().expect("dragging");
-            self.try_place(&drag.section, drag.target, drag.mode == DragMode::Move);
+            self.try_place(&drag.section, drag.target, drag.swap);
         }
     }
 
@@ -941,28 +954,43 @@ impl MicoApp {
         let Some(drag) = &self.ws.drag else {
             return;
         };
-        if drag.target == drag.origin {
-            return;
-        }
         let (w, h) = self.min_of(&drag.section);
         let next = (drag.target.w >= w && drag.target.h >= h)
             .then(|| {
-                reflow(
-                    self.layout(),
-                    &drag.section,
-                    drag.target,
-                    drag.mode == DragMode::Move,
-                    |id| self.min_of(id),
-                )
+                reflow(self.layout(), &drag.section, drag.target, drag.swap, |id| {
+                    self.min_of(id)
+                })
             })
             .flatten();
         let ok = next.is_some();
         let color = if ok { theme::ACCENT } else { theme::LIVE };
         let r = grid.rect(drag.target);
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            Id::unique("arrange-preview"),
-        ));
+        let painter = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                Id::unique("arrange-preview"),
+            ))
+            .with_clip_rect(ui.clip_rect());
+        let clip = ui.clip_rect().intersect(grid.area);
+        for column in 0..=COLUMNS {
+            let x = grid.area.left() + f32::from(column) * grid.cell.x;
+            painter.vline(
+                x,
+                clip.y_range(),
+                Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.19)),
+            );
+        }
+        let first_row = ((clip.top() - grid.area.top()) / grid.cell.y).floor() as u16;
+        let end_row = ((clip.bottom() - grid.area.top()) / grid.cell.y).ceil() as u16;
+        for row in first_row..=end_row {
+            let y = grid.area.top() + f32::from(row) * grid.cell.y;
+            painter.hline(
+                clip.x_range(),
+                y,
+                Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.19)),
+            );
+        }
         painter.rect(
             r,
             8.0,
@@ -1017,8 +1045,8 @@ mod tests {
         assert_eq!(nudge(c, 1, 0, false, (4, 5)), Cell::new(1, 0, 5, 11));
         assert_eq!(nudge(c, -1, 0, true, (4, 5)), Cell::new(0, 0, 4, 11));
         assert_eq!(nudge(c, -2, 0, true, (4, 5)), Cell::new(0, 0, 4, 11));
-        assert_eq!(nudge(c, 0, 20, true, (4, 5)), Cell::new(0, 0, 5, ROWS));
-        assert_eq!(nudge(c, 0, 20, false, (4, 5)), Cell::new(0, 7, 5, 11));
+        assert_eq!(nudge(c, 0, 20, true, (4, 5)), Cell::new(0, 0, 5, 31));
+        assert_eq!(nudge(c, 0, 20, false, (4, 5)), Cell::new(0, 20, 5, 11));
     }
 
     #[test]
@@ -1033,33 +1061,20 @@ mod tests {
     }
 
     #[test]
-    fn plugin_sections_are_carved_together_from_the_roomiest_section() {
-        let mut l = Layout::default();
-        let min = |s: &SectionId| match s {
-            SectionId::Microphone => (4, 5),
-            SectionId::Output => (4, 8),
-            _ => (4, 4),
-        };
-        let place = |l: &mut Layout, id: &str| {
-            let c = carve(l, (5, 3), min).unwrap();
-            l.sections.push(Placement {
-                section: SectionId::Plugin(id.into()),
-                cell: c,
-                hidden: false,
-            });
-            c
-        };
-        // Soundboard (12 rows) spares the most
-        assert_eq!(place(&mut l, "b"), Cell::new(5, 9, 7, 3));
-        // and gives again, above the first plugin
-        assert_eq!(place(&mut l, "a"), Cell::new(5, 6, 7, 3));
-        assert_eq!(l.get(&SectionId::Soundboard).unwrap().cell.h, 6);
-        // then Output (3 rows to spare)
-        assert_eq!(place(&mut l, "c"), Cell::new(0, 15, 5, 3));
-        for (i, a) in l.sections.iter().enumerate() {
-            for b in &l.sections[i + 1..] {
-                assert!(!a.cell.overlaps(&b.cell), "{a:?} / {b:?}");
-            }
-        }
+    fn reflow_preserves_sizes_and_pushes_collisions_in_order() {
+        let layout = Layout::default();
+        let id = SectionId::Microphone;
+        let target = Cell::new(0, 0, 5, 10);
+        let draft = reflow(&layout, &id, target, false, |_| (1, 1)).unwrap();
+        assert_eq!(draft.get(&id).unwrap().cell, target);
+        assert_eq!(
+            draft.get(&SectionId::Output).unwrap().cell,
+            Cell::new(0, 10, 5, 11)
+        );
+        assert_eq!(
+            draft.get(&SectionId::Soundboard),
+            layout.get(&SectionId::Soundboard)
+        );
+        assert_eq!(draft.rows(), 21);
     }
 }
