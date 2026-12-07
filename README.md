@@ -59,7 +59,9 @@ arrows to move or Shift+arrows to resize. Hide a section from its **•••** 
 it from **Add section**. A plugin's **•••** menu can also move it to its own window, bypass
 it, or remove it. Closing its window puts it back in the grid. **Add section → Reset layout**
 restores the default. Layout changes are saved in `desktop.toml` next to `config.toml`.
-In a narrow window the sections stack.
+The workspace scrolls as you add rows, and sections scroll internally when their controls
+need more room. In a narrow window the sections stack. Use **Move earlier** or **Move later**
+in a section’s menu to change its order with the mouse or keyboard.
 
 In **Routing**, drag a cable or click an output and then an input. Select a node for its
 controls and level history, or swap adjacent plugins from the inspector. Use the bottom

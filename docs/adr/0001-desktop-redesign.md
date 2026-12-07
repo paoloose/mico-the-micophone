@@ -15,7 +15,7 @@ The code is the reference; this explains intent and the rules each part must kee
 | Routing graph model, validation, default graph, v0.1 migration, mic-chain edits | `crates/mico-graph` | pure, no I/O; used by daemon, CLI and window |
 | Protocol 1.2: playback instances, transport, routing requests/events, `conflict` / `invalid_graph` errors | `crates/mico-ipc` (`playback.rs`, `routing.rs`, `lib.rs`) | additive; 1.1 clients ignore new events |
 | `routing.toml` (routing version 1), config version 3 | `crates/mico-config/src/routing.rs` | effects leave `config.toml` |
-| `desktop.toml` (desktop version 1): Workspace grid and canvas positions | `crates/mico-gui/src/desktop.rs` | presentation only, written by the window |
+| `desktop.toml` (desktop version 2, reads version 1): Workspace grid and canvas positions | `crates/mico-gui/src/desktop.rs` | presentation only, written by the window |
 | v0.1 profile fixture | `crates/mico-testkit/fixtures/profile-v0.1`, `mico_testkit::fixtures` | tone per clip, two gates (one off), a headphones-only clip |
 | Private desktop sessions | `scripts/desktop-session.sh` | Xvfb + i3, weston nested in Xvfb |
 
@@ -115,12 +115,11 @@ and "hear myself" after the effects as in v0.1. It then saves `routing.toml` and
   **Workspace**, **Routing**, and **Add section**. A footer holds a quiet,
   clickable status (*Ready* / *On air*, with the tooltip "Select Mico Mic in your call
   app"). System decorations; the logo and title are vertically centred.
-- **Grid.** Sections sit on the Workspace grid (`desktop.rs`: 12 × 18 cells spanning the area
-  between toolbar and footer). Drag a section by its title and resize it from its edge.
-  Moves and sizes snap to the grid and show a preview before committing. Arrow keys move
-  and Shift+arrows resize. Layout is saved per profile (`desktop.toml` next to `config.toml`)
-  and can be reset. When the window is narrow, sections stack in reading order and the stored
-  layout is untouched.
+- **Grid.** Sections sit on a scrollable Workspace grid with 12 columns and expandable rows.
+  Drag a section by its grip and resize it from its edge. Moves and sizes snap to the grid,
+  show a preview, and move obstructing sections down while preserving their sizes. Arrow keys
+  move and Shift+arrows resize. Layout is saved per profile and can be reset. Narrow windows
+  stack sections in reading order, with section menu actions for reordering.
 - **Section registry.** Each section declares an id, a title, a minimum size in cells and a
   draw function. Plugin sections are created per plugin node. **Hide section** (layout
   only), **Bypass plugin** (`set_effect_enabled`) and **Remove plugin** (graph edit) are
