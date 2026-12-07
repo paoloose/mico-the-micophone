@@ -11,6 +11,7 @@ pub enum PluginFormat {
     Clap,
     Lv2,
     Ladspa,
+    Vst3,
 }
 
 impl PluginFormat {
@@ -19,6 +20,7 @@ impl PluginFormat {
             PluginFormat::Clap => "clap",
             PluginFormat::Lv2 => "lv2",
             PluginFormat::Ladspa => "ladspa",
+            PluginFormat::Vst3 => "vst3",
         }
     }
 
@@ -27,6 +29,7 @@ impl PluginFormat {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Lv2 => "LV2",
             PluginFormat::Ladspa => "LADSPA",
+            PluginFormat::Vst3 => "VST3",
         }
     }
 }

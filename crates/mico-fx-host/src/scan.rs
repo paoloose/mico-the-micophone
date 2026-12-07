@@ -12,7 +12,7 @@ use mico_bridge::{Catalog, ScanProblem};
 use mico_ipc::{PluginFormat, PluginInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::{clap, ladspa, lv2};
+use crate::{clap, ladspa, lv2, vst3};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -113,24 +113,22 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, keep: &dyn Fn(&Path) -
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
-            if depth > 0 && !p.extension().is_some_and(|e| e == "lv2") {
-                walk(&p, depth - 1, out, keep);
-            }
-        } else if keep(&p) {
+        if keep(&p) {
             out.push(p);
+        } else if p.is_dir() && depth > 0 && !p.extension().is_some_and(|e| e == "lv2") {
+            walk(&p, depth - 1, out, keep);
         }
     }
 }
 
-/// Files that may contain CLAP or LADSPA plugins.
+/// Files and bundles that can be scanned independently.
 pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for d in clap_dirs() {
         let mut files = Vec::new();
         walk(&d, 4, &mut files, &|p| {
-            p.extension().is_some_and(|e| e == "clap")
+            p.is_file() && p.extension().is_some_and(|e| e == "clap")
         });
         for f in files {
             let canon = f.canonicalize().unwrap_or(f.clone());
@@ -142,7 +140,7 @@ pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
     for d in ladspa_dirs() {
         let mut files = Vec::new();
         walk(&d, 0, &mut files, &|p| {
-            p.extension().is_some_and(|e| e == "so")
+            p.is_file() && p.extension().is_some_and(|e| e == "so")
         });
         for f in files {
             let canon = f.canonicalize().unwrap_or(f.clone());
@@ -151,7 +149,36 @@ pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
             }
         }
     }
+    for d in vst3_dirs() {
+        let mut bundles = Vec::new();
+        walk(&d, 4, &mut bundles, &|p| {
+            p.extension().is_some_and(|e| e == "vst3")
+        });
+        for bundle in bundles {
+            let canon = bundle.canonicalize().unwrap_or(bundle.clone());
+            if seen.insert(canon) {
+                out.push((PluginFormat::Vst3, bundle));
+            }
+        }
+    }
     out
+}
+
+fn vst3_dirs() -> Vec<PathBuf> {
+    if only_extra() {
+        return extra_dirs();
+    }
+    let mut dirs = split_env("VST3_PATH");
+    if let Some(home) = home() {
+        dirs.push(home.join(".vst3"));
+    }
+    dirs.extend(
+        ["/usr/lib/vst3", "/usr/local/lib/vst3", "/usr/lib64/vst3"]
+            .into_iter()
+            .map(PathBuf::from),
+    );
+    dirs.extend(extra_dirs());
+    dirs
 }
 
 /// Scans one file in this process (used by the `--scan-file` child).
@@ -160,6 +187,7 @@ pub fn scan_file(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, S
         PluginFormat::Clap => clap::scan_file(path),
         PluginFormat::Ladspa => ladspa::scan_file(path),
         PluginFormat::Lv2 => Err("LV2 is scanned through lilv".into()),
+        PluginFormat::Vst3 => vst3::scan_file(path),
     }
 }
 
@@ -244,7 +272,10 @@ pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
     let mut new = Cache::default();
     for (format, path) in candidates() {
         let key = path.display().to_string();
-        let (mtime, size) = stamp(&path);
+        let binary = (format == PluginFormat::Vst3)
+            .then(|| vst3::binary_path(&path).ok())
+            .flatten();
+        let (mtime, size) = stamp(binary.as_deref().unwrap_or(&path));
         let result = match old.files.get(&key) {
             Some(c) if c.mtime == mtime && c.size == size => c.result.clone(),
             _ => scan_in_child(exe, format, &path),

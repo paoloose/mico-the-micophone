@@ -10,3 +10,25 @@ pub mod ladspa;
 pub mod lv2;
 pub mod offline;
 pub mod scan;
+mod vst3;
+
+/// Writes a one-second stereo diagnostic recording of a VST3 instrument responding to a note.
+pub fn render_vst3_note(
+    bundle: &std::path::Path,
+    reference: &str,
+    pitch: u8,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    let samples = vst3::render_note(bundle, reference, pitch)?;
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: effect::SAMPLE_RATE,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(output, spec).map_err(|err| err.to_string())?;
+    for sample in samples.into_iter().flatten() {
+        writer.write_sample(sample).map_err(|err| err.to_string())?;
+    }
+    writer.finalize().map_err(|err| err.to_string())
+}

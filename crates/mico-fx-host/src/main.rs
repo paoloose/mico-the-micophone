@@ -4,6 +4,7 @@
 //! - `--scan [--cache FILE]`: prints the plugin catalogue as JSON;
 //! - `--process REF PATH IN.wav OUT.wav [--set k=v]… [--block N]`: runs one plugin over a file
 //!   and prints its latency and CPU cost;
+//! - `--render-vst3-note REF BUNDLE NOTE OUT.wav`: checks a native instrument offline.
 //! - `--scan-file FORMAT PATH`: scans one CLAP/LADSPA file (used by `--scan`, one process per
 //!   file so a broken plugin cannot spoil the whole scan).
 
@@ -35,6 +36,7 @@ fn main() -> ExitCode {
             let format = match args.get(1).map(String::as_str) {
                 Some("clap") => PluginFormat::Clap,
                 Some("ladspa") => PluginFormat::Ladspa,
+                Some("vst3") => PluginFormat::Vst3,
                 _ => return usage(),
             };
             let Some(path) = args.get(2) else {
@@ -44,6 +46,29 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string(&r).expect("result serialises"));
             // skip library destructors of the scanned plugin
             std::process::exit(0);
+        }
+        Some("--render-vst3-note") => {
+            let [Some(reference), Some(bundle), Some(pitch), Some(output)] =
+                [1, 2, 3, 4].map(|index| args.get(index))
+            else {
+                return usage();
+            };
+            let Ok(pitch @ 0..=127) = pitch.parse::<u8>() else {
+                return usage();
+            };
+            let result = mico_fx_host::render_vst3_note(
+                std::path::Path::new(bundle),
+                reference,
+                pitch,
+                std::path::Path::new(output),
+            );
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("mico-fx-host: {err}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Some("--process") => {
             let [reference, path, inp, outp] = [1, 2, 3, 4].map(|i| args.get(i).cloned());
@@ -111,8 +136,9 @@ fn main() -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!(
         "mico-fx-host runs effect plugins for the Mico daemon; it is started by micod.\n\
-         usage: mico-fx-host --scan [--cache FILE] | --scan-file clap|ladspa PATH | --version\n\
+         usage: mico-fx-host --scan [--cache FILE] | --scan-file clap|ladspa|vst3 PATH | --version\n\
          \x20      mico-fx-host --process REFERENCE PLUGIN_PATH IN.wav OUT.wav [--set KEY=VALUE]… [--block N]"
     );
+    eprintln!("       mico-fx-host --render-vst3-note REF BUNDLE NOTE OUT.wav");
     ExitCode::from(2)
 }

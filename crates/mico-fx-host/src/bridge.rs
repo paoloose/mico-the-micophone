@@ -33,6 +33,7 @@ pub fn load(
         PluginFormat::Clap => Box::new(clap::ClapEffect::load(Path::new(path), rest, &initial)?),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
         PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
+        PluginFormat::Vst3 => return Err("VST3 playback is not available yet".into()),
     };
     if format != PluginFormat::Clap {
         let keys: Vec<String> = e.info().params.iter().map(|p| p.key.clone()).collect();
