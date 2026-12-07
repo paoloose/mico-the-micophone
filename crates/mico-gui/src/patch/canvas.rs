@@ -258,9 +258,11 @@ impl MicoApp {
             ) else {
                 continue;
             };
+            // what the cable carries: the source's level after the cable's gain
             let level = self
                 .port_level(graph, &l.from, true)
-                .map_or(-90.0, |m| m.rms);
+                .map_or(-90.0, |m| m.rms)
+                + l.gain_db;
             let lively = if level.is_finite() {
                 ((level + 60.0) / 60.0).clamp(0.0, 1.0)
             } else {

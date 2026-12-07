@@ -13,9 +13,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
       and report, reset patch layout. (Devices stay in their modules.)
 - [x] Value bars: double-click or Enter to type a value; Ctrl+click resets.
 - [x] Alt+drag carries copies of the grabbed module or selection.
-- [ ] **Canvas**: minimap;
-      resizable Meter / Note / plugin modules; cable width follows the level; a Meter module
-      with history.
+- [x] Cable width and brightness follow what each cable carries (after its gain).
+- [ ] **Canvas**: minimap; resizable Meter / Note / plugin modules; a Meter module with
+      history.
 - [ ] **Edit conflicts**: when the daemon refuses a stale edit, reload and replay the local
       undo stack instead of dropping it.
 
