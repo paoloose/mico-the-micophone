@@ -91,6 +91,19 @@ fn write_clip(dir: &Path, name: &str, freq: f32, dbfs: f32, secs: f32) -> PathBu
     p
 }
 
+/// The effects bridge ran without underruns, or (on a loaded machine, e.g. the whole test
+/// suite in parallel) missed one block, grew its cushion and holds from there.
+fn assert_cushion_holds(stack: &AudioStack, c: &mut Client, report: &serde_json::Value) {
+    let underruns = report["effects"]["underruns"].as_u64().unwrap();
+    assert!(underruns <= 1, "{:#}", report["effects"]);
+    stack.record("mico_mic", 2.0, false).unwrap();
+    let later = match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report["effects"]["underruns"].as_u64().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(later, underruns, "the cushion held after adapting");
+}
+
 fn import(c: &mut Client, path: &Path, name: &str) {
     c.set_timeout(Some(Duration::from_secs(30))).unwrap();
     match c.request(Request::ImportClip {
@@ -850,7 +863,7 @@ fn rnnoise_lv2_denoises_the_live_mic() {
             "realtime": report["effects"]["realtime"],
         })
     );
-    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+    assert_cushion_holds(&stack, &mut c, &report);
 }
 
 /// LSP Plugins 1.2.37 (a real community CLAP bundle with 198 plugins in one file, loaded
@@ -954,7 +967,7 @@ fn lsp_clap_bundle_is_scanned_and_compresses_the_live_mic() {
             "realtime": report["effects"]["realtime"],
         })
     );
-    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+    assert_cushion_holds(&stack, &mut c, &report);
 }
 
 #[test]
