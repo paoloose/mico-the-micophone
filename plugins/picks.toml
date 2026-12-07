@@ -19,7 +19,7 @@ id = "mico-delay"
 reference = "clap:site.paoloose.apps.mico.delay"
 name = "Mico Delay"
 publisher = "Mico the Micophone"
-description = "Delay a stereo signal, with optional repeats and dry mix."
+description = "Buffer a stereo signal for 10–5000 ms."
 tested_version = "0.1.0"
 bundled = true
 

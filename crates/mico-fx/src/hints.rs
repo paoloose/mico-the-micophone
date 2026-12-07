@@ -23,7 +23,7 @@ fn is_threshold(plugin: &PluginInfo, p: &ParamInfo) -> bool {
 pub fn apply(plugin: &mut PluginInfo) {
     if plugin.reference == MICO_DELAY {
         for p in &mut plugin.params {
-            p.unit = if p.key == "0" { "ms" } else { "%" }.into();
+            p.unit = "ms".into();
         }
         return;
     }

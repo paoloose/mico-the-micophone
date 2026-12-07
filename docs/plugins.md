@@ -15,10 +15,10 @@ because PipeWire uses it); without it, LV2 plugins are listed as unavailable and
 formats keep working.
 
 Mico ships **Input Sensitivity** (a Discord-style voice gate) and **Mico Delay**. Add either
-from **Add section → Plugin…** or insert it on a cable in **Routing**. Mico Delay waits
-250 ms by default before sending the signal, with Mix at 100% and Feedback at 0%.
-Click the **Time** value to type a delay from 10–5000 ms, including decimals, and press Enter.
-Turn down **Mix** to blend in the immediate signal or turn up **Feedback** for repeats.
+from **Add section → Plugin…** or insert it on a cable in **Routing**. Mico Delay buffers
+the audio and plays it once after the set time (250 ms by default). Click **Time** to enter
+10–5000 ms, including decimals. Changing the time clears the previous buffer and starts
+buffering at the new setting.
 
 ## Using effects
 
