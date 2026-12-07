@@ -32,13 +32,18 @@ icons! {
     Headphones => "headphones",
     Mic => "microphone",
     MicOff => "microphone-slash",
+    Undo => "arrow-counter-clockwise",
     Redo => "arrow-clockwise",
+    Plug => "plug",
     Power => "power",
+    Detach => "arrow-square-out",
     Search => "magnifying-glass",
     Close => "x",
     Dock => "arrows-in",
+    Fit => "corners-in",
     Output => "speaker-high",
     Signal => "waveform",
+    Trash => "trash",
 }
 
 impl Icon {

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::icons::Icon;
 use egui::{
     Align2, Color32, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2,
     vec2,
@@ -296,25 +297,25 @@ impl MicoApp {
             .is_some_and(|draft| active.is_none_or(|info| info.graph != *draft));
         ui.horizontal_wrapped(|ui| {
             if self.routing_detached {
-                if ui.small_button("Bring back").clicked() {
+                if Icon::Dock.button(ui, "Bring back").clicked() {
                     self.routing_detached = false;
                     self.view = crate::shell::View::Routing;
                 }
-            } else if ui.small_button("Open in window").clicked() {
+            } else if Icon::Detach.button(ui, "Open in window").clicked() {
                 self.routing_detached = true;
                 self.view = crate::shell::View::Workspace;
             }
-            if ui.add_enabled(!self.patchbay.undo.is_empty() && !self.patchbay.applying, egui::Button::new("Undo")).clicked() {
+            if ui.add_enabled_ui(!self.patchbay.undo.is_empty() && !self.patchbay.applying, |ui| Icon::Undo.button(ui, "Undo")).inner.clicked() {
                 self.patchbay.history(false);
             }
-            if ui.add_enabled(!self.patchbay.redo.is_empty() && !self.patchbay.applying, egui::Button::new("Redo")).clicked() {
+            if ui.add_enabled_ui(!self.patchbay.redo.is_empty() && !self.patchbay.applying, |ui| Icon::Redo.button(ui, "Redo")).inner.clicked() {
                 self.patchbay.history(true);
             }
             ui.checkbox(&mut self.patchbay.live_apply, "Live apply")
                 .on_hover_text("Apply valid changes automatically. Routing that exposes private audio still needs confirmation.");
             ui.add(egui::Slider::new(&mut self.patchbay.zoom, 0.5..=1.75)
                 .custom_formatter(|zoom, _| format!("{:.0}%", zoom * 100.0)).text("Zoom"));
-            if ui.small_button("Reset zoom").clicked() { self.patchbay.zoom = 1.0; }
+            if Icon::Fit.button(ui, "Reset zoom").clicked() { self.patchbay.zoom = 1.0; }
         });
         let mut apply = false;
         ui.horizontal_wrapped(|ui| {
@@ -344,18 +345,19 @@ impl MicoApp {
                     },
                 );
             }
-            if ui.button("Add mix").clicked() {
+            if Icon::Plus.button(ui, "Add mix").clicked() {
                 self.patchbay
                     .edit(|g| g.nodes.push(Node::new(g.new_node_id("mix"), NodeKind::Mix)));
             }
             if ui
-                .add_enabled(
+                .add_enabled_ui(
                     self.patchbay
                         .cable
                         .as_ref()
                         .is_some_and(|id| g.link(id).is_some()),
-                    egui::Button::new("Insert plugin…"),
+                    |ui| Icon::Plug.button(ui, "Insert plugin…"),
                 )
+                .inner
                 .clicked()
             {
                 self.patchbay.insert_on = self.patchbay.cable.clone();
@@ -367,7 +369,10 @@ impl MicoApp {
                         .is_some_and(|n| matches!(n.kind, NodeKind::Mix | NodeKind::Plugin { .. }))
                 });
             if ui
-                .add_enabled(can_remove, egui::Button::new("Disconnect / remove"))
+                .add_enabled_ui(can_remove, |ui| {
+                    Icon::Trash.button(ui, "Disconnect / remove")
+                })
+                .inner
                 .clicked()
             {
                 self.patchbay.remove_selection();
@@ -483,7 +488,6 @@ impl MicoApp {
                 node.label = Some(name);
             }
         }
-        self.cable_toolbar(ui, &g);
         egui::Panel::bottom("routing-shortcuts").exact_size(24.0).show(ui, |ui| {
             ui.label(RichText::new("Delete removes selection  ·  Ctrl+Z undo  ·  Ctrl+Shift+Z / Ctrl+Y redo  ·  Ctrl+scroll zoom").color(theme::DIM).small());
         });
@@ -498,123 +502,163 @@ impl MicoApp {
     }
 
     fn route_inspector(&mut self, ui: &mut Ui, graph: &Graph) {
-        let Some(id) = self.patchbay.node.clone() else {
-            return;
+        let narrow = ui.available_width() < 740.0;
+        let state = ui.scope_id().with("routing-inspector-expanded");
+        let expanded = ui
+            .data(|data| data.get_temp::<bool>(state))
+            .unwrap_or(!narrow);
+        let is_open = !narrow || expanded;
+        let panel = if narrow {
+            let height = if is_open {
+                (ui.available_height() * 0.42).max(32.0)
+            } else {
+                33.0
+            };
+            egui::Panel::bottom("routing-inspector-narrow").exact_size(height)
+        } else {
+            egui::Panel::right("routing-inspector-wide").exact_size(244.0)
         };
-        let Some(node) = graph.node(&id) else {
-            return;
-        };
-        egui::Panel::right("routing-inspector")
-            .exact_size(ui.available_width().clamp(200.0, 840.0) * 0.28 + 55.0)
+        panel
             .frame(
                 egui::Frame::new()
                     .fill(theme::CARD)
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(6)),
             )
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(node.title());
-                    if ui.small_button("Close").clicked() {
-                        self.patchbay.node = None;
-                    }
-                });
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().slider_width = 86.0;
-                    let meter = match node.kind {
-                        NodeKind::Microphone => Some((
-                            self.meters.mic.peak,
-                            self.meters.mic.rms,
-                            "Microphone input",
-                        )),
-                        NodeKind::Soundboard => Some((
-                            self.meters.clips.peak,
-                            self.meters.clips.rms,
-                            "Soundboard level",
-                        )),
-                        NodeKind::MicoMic => Some((
-                            self.meters.output.peak,
-                            self.meters.output.rms,
-                            "Call output",
-                        )),
-                        NodeKind::Headphones => Some((
-                            self.meters.monitor.peak,
-                            self.meters.monitor.rms,
-                            "Headphones output",
-                        )),
-                        NodeKind::Plugin { .. } => self
-                            .meters
-                            .effects
-                            .iter()
-                            .find(|m| m.id == id)
-                            .map(|m| (m.input_peak, m.input_rms, "Plugin input")),
-                        NodeKind::Mix => None,
+                if narrow {
+                    let label = if expanded {
+                        "Hide inspector"
+                    } else {
+                        "Show inspector"
                     };
-                    if let Some((peak, rms, label)) = meter {
-                        ui.label(label);
-                        crate::app::meter(ui, peak, rms, label);
-                        self.patchbay.level_history(ui, &id, rms);
+                    if ui.button(label).clicked() {
+                        ui.data_mut(|data| data.insert_temp(state, !expanded));
                     }
-                    match node.kind {
-                        NodeKind::Plugin { .. } => {
-                            if let Some(effect) = self.fx.effects.iter().find(|fx| fx.id == id) {
-                                let mut enabled = effect.enabled;
-                                if ui.checkbox(&mut enabled, "Plugin enabled").changed() {
-                                    self.set_effect_enabled(&id, enabled);
-                                }
-                                self.plugin_controls(ui, &id);
-                            } else {
-                                ui.label("Apply the draft to tune this plugin.");
+                } else {
+                    ui.strong("Inspector");
+                }
+                if !is_open {
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("routing-inspector-content")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.cable_toolbar(ui, graph);
+                        let Some(id) = self.patchbay.node.clone() else {
+                            return;
+                        };
+                        let Some(node) = graph.node(&id) else { return };
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(node.title()).strong())
+                                    .truncate(),
+                            );
+                            if Icon::Close.button(ui, "Clear node selection").clicked() {
+                                self.patchbay.node = None;
                             }
-                            ui.separator();
-                            let (prev, next) = neighbors(graph, &id);
-                            for (other, label) in [
-                                (prev, "Swap with previous plugin"),
-                                (next, "Swap with next plugin"),
-                            ] {
-                                if let Some(other) = other
-                                    && ui.button(label).on_hover_text(other.title()).clicked()
+                        });
+                        ui.spacing_mut().slider_width = 86.0;
+                        let meter = match node.kind {
+                            NodeKind::Microphone => Some((
+                                self.meters.mic.peak,
+                                self.meters.mic.rms,
+                                "Microphone input",
+                            )),
+                            NodeKind::Soundboard => Some((
+                                self.meters.clips.peak,
+                                self.meters.clips.rms,
+                                "Soundboard level",
+                            )),
+                            NodeKind::MicoMic => Some((
+                                self.meters.output.peak,
+                                self.meters.output.rms,
+                                "Call output",
+                            )),
+                            NodeKind::Headphones => Some((
+                                self.meters.monitor.peak,
+                                self.meters.monitor.rms,
+                                "Headphones output",
+                            )),
+                            NodeKind::Plugin { .. } => self
+                                .meters
+                                .effects
+                                .iter()
+                                .find(|m| m.id == id)
+                                .map(|m| (m.input_peak, m.input_rms, "Plugin input")),
+                            NodeKind::Mix => None,
+                        };
+                        if let Some((peak, rms, label)) = meter {
+                            ui.label(label);
+                            crate::app::meter(ui, peak, rms, label);
+                            self.patchbay.level_history(ui, &id, rms);
+                        }
+                        match node.kind {
+                            NodeKind::Plugin { .. } => {
+                                if let Some(effect) = self.fx.effects.iter().find(|fx| fx.id == id)
                                 {
-                                    self.patchbay
-                                        .edit(|graph| swap_plugins(graph, &id, &other.id));
+                                    let mut enabled = effect.enabled;
+                                    if ui.checkbox(&mut enabled, "Plugin enabled").changed() {
+                                        self.set_effect_enabled(&id, enabled);
+                                    }
+                                    self.plugin_controls(ui, &id);
+                                } else {
+                                    ui.label("Apply the draft to tune this plugin.");
+                                }
+                                ui.separator();
+                                let (prev, next) = neighbors(graph, &id);
+                                for (other, label) in [
+                                    (prev, "Swap with previous plugin"),
+                                    (next, "Swap with next plugin"),
+                                ] {
+                                    if let Some(other) = other
+                                        && ui.button(label).on_hover_text(other.title()).clicked()
+                                    {
+                                        self.patchbay
+                                            .edit(|graph| swap_plugins(graph, &id, &other.id));
+                                    }
+                                }
+                            }
+                            NodeKind::Microphone => self.level_slider(
+                                ui,
+                                mico_ipc::Target::Mic,
+                                "Mic volume",
+                                -60.0..=20.0,
+                            ),
+                            NodeKind::Soundboard => {
+                                self.level_slider(
+                                    ui,
+                                    mico_ipc::Target::ClipsToMic,
+                                    "Call send",
+                                    -60.0..=12.0,
+                                );
+                                self.level_slider(
+                                    ui,
+                                    mico_ipc::Target::ClipsToMonitor,
+                                    "Headphone send",
+                                    -60.0..=12.0,
+                                );
+                            }
+                            NodeKind::MicoMic => self.level_slider(
+                                ui,
+                                mico_ipc::Target::Master,
+                                "Call output",
+                                -60.0..=12.0,
+                            ),
+                            NodeKind::Headphones => self.level_slider(
+                                ui,
+                                mico_ipc::Target::Monitor,
+                                "Headphones output",
+                                -60.0..=12.0,
+                            ),
+                            NodeKind::Mix => {
+                                for cable in graph.links_to(&id) {
+                                    self.cable_gain(ui, cable, &port_title(graph, &cable.from));
                                 }
                             }
                         }
-                        NodeKind::Microphone => {
-                            self.level_slider(ui, mico_ipc::Target::Mic, "Mic volume", -60.0..=20.0)
-                        }
-                        NodeKind::Soundboard => {
-                            self.level_slider(
-                                ui,
-                                mico_ipc::Target::ClipsToMic,
-                                "Call send",
-                                -60.0..=12.0,
-                            );
-                            self.level_slider(
-                                ui,
-                                mico_ipc::Target::ClipsToMonitor,
-                                "Headphone send",
-                                -60.0..=12.0,
-                            );
-                        }
-                        NodeKind::MicoMic => self.level_slider(
-                            ui,
-                            mico_ipc::Target::Master,
-                            "Call output",
-                            -60.0..=12.0,
-                        ),
-                        NodeKind::Headphones => self.level_slider(
-                            ui,
-                            mico_ipc::Target::Monitor,
-                            "Headphones output",
-                            -60.0..=12.0,
-                        ),
-                        NodeKind::Mix => {
-                            for cable in graph.links_to(&id) {
-                                self.cable_gain(ui, cable, &port_title(graph, &cable.from));
-                            }
-                        }
-                    }
-                });
+                    });
             });
     }
 
@@ -641,10 +685,12 @@ impl MicoApp {
     }
 
     fn cable_toolbar(&mut self, ui: &mut Ui, g: &Graph) {
-        ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
             let port_menu = |ui: &mut Ui, selected: &mut Option<Endpoint>, output: bool| {
                 let caption = if output { "Source" } else { "Destination" };
-                egui::ComboBox::from_label(caption)
+                egui::ComboBox::from_id_salt(caption)
+                    .width(ui.available_width().min(220.0))
+                    .truncate()
                     .selected_text(
                         selected
                             .as_ref()
@@ -673,6 +719,8 @@ impl MicoApp {
                 self.patchbay.connect(from.clone(), to.clone());
             }
             egui::ComboBox::from_label("Cable")
+                .width((ui.available_width() - 42.0).clamp(80.0, 170.0))
+                .truncate()
                 .selected_text(self.patchbay.cable.as_deref().unwrap_or("Select cable"))
                 .show_ui(ui, |ui| {
                     for l in &g.links {
@@ -743,7 +791,7 @@ impl MicoApp {
                 } else if l.from.port == "headphones" {
                     theme::WARN.gamma_multiply(0.74)
                 } else {
-                    Color32::from_rgb(104, 153, 209)
+                    theme::ACCENT.gamma_multiply(0.65)
                 };
                 let points = cable_points(a, b);
                 if let Some(at) = click {
