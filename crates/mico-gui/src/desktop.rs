@@ -1,14 +1,7 @@
 //! `desktop.toml`: presentation only, written by the window and never read by the daemon.
 //!
-//! - **Workspace layout**: where each section sits on a grid of [`COLUMNS`] × [`ROWS`] cells
-//!   that always spans the area between the toolbar and the footer (so the default layout
-//!   needs no window scrolling). Sections are the fixed ones ([`SectionId::Microphone`],
-//!   [`SectionId::Output`], [`SectionId::Soundboard`], [`SectionId::NowPlaying`]) and one per
-//!   plugin instance ([`SectionId::Plugin`], keyed by the graph node / effect id).
-//! - **Routing canvas**: node positions, independent of wiring and of the Workspace layout.
-//!
-//! When the window is too narrow for the grid, sections are stacked in reading order without
-//! changing the stored layout, so the desktop arrangement comes back when it widens.
+//! Workspace positions use a 12-column grid that grows vertically. Narrow windows
+//! present the same sections in reading order. Routing coordinates are independent.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,9 +9,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// Version of `desktop.toml`.
-pub const DESKTOP_VERSION: u32 = 1;
+pub const DESKTOP_VERSION: u32 = 2;
 pub const COLUMNS: u16 = 12;
 pub const ROWS: u16 = 18;
+pub const MAX_ROWS: u16 = 4096;
 
 /// A Workspace section.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -82,16 +76,19 @@ impl Cell {
     }
 
     pub fn overlaps(&self, o: &Cell) -> bool {
-        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+        self.x < o.x.saturating_add(o.w)
+            && o.x < self.x.saturating_add(self.w)
+            && self.y < o.y.saturating_add(o.h)
+            && o.y < self.y.saturating_add(self.h)
     }
 
     /// Clamped into the grid, at least 1×1.
     pub fn clamped(self) -> Cell {
         let w = self.w.clamp(1, COLUMNS);
-        let h = self.h.clamp(1, ROWS);
+        let h = self.h.clamp(1, MAX_ROWS);
         Cell {
             x: self.x.min(COLUMNS - w),
-            y: self.y.min(ROWS - h),
+            y: self.y.min(MAX_ROWS - h),
             w,
             h,
         }
@@ -145,9 +142,18 @@ impl Layout {
         v
     }
 
+    pub fn rows(&self) -> u16 {
+        self.reading_order()
+            .iter()
+            .map(|p| p.cell.y.saturating_add(p.cell.h))
+            .max()
+            .unwrap_or(0)
+            .clamp(ROWS, MAX_ROWS)
+    }
+
     /// The first free spot for a `w`×`h` section (top-to-bottom, left-to-right), if any.
     pub fn free_spot(&self, w: u16, h: u16) -> Option<Cell> {
-        (0..=ROWS.saturating_sub(h))
+        (0..=self.rows().min(MAX_ROWS.saturating_sub(h)))
             .flat_map(|y| (0..=COLUMNS.saturating_sub(w)).map(move |x| Cell::new(x, y, w, h)))
             .find(|c| {
                 !self
@@ -193,7 +199,13 @@ impl Desktop {
             return Desktop::default();
         };
         match toml::from_str::<Desktop>(&text) {
-            Ok(d) if d.desktop_version <= DESKTOP_VERSION => d,
+            Ok(mut d) if d.desktop_version <= DESKTOP_VERSION => {
+                for placement in &mut d.workspace.sections {
+                    placement.cell = placement.cell.clamped();
+                }
+                d.desktop_version = DESKTOP_VERSION;
+                d
+            }
             _ => Desktop::default(),
         }
     }
@@ -224,7 +236,26 @@ mod tests {
             }
         }
         assert_eq!(area, COLUMNS * ROWS);
-        assert_eq!(l.free_spot(1, 1), None);
+        assert_eq!(l.free_spot(1, 1), Some(Cell::new(0, ROWS, 1, 1)));
+    }
+
+    #[test]
+    fn loads_v1_layout_and_saves_expanded_rows_as_v2() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.toml");
+        let original = Desktop {
+            desktop_version: 1,
+            routing: BTreeMap::from([("mic".into(), NodePos { x: 40.0, y: 70.0 })]),
+            ..Desktop::default()
+        };
+        original.save(&path).unwrap();
+        let mut desktop = Desktop::load(&path);
+        assert_eq!(desktop.workspace, original.workspace);
+        assert_eq!(desktop.routing, original.routing);
+        desktop.workspace.sections[0].cell.y = ROWS + 2;
+        desktop.save(&path).unwrap();
+        assert_eq!(desktop.desktop_version, 2);
+        assert_eq!(Desktop::load(&path), desktop);
     }
 
     #[test]
