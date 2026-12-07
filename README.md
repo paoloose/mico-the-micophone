@@ -77,6 +77,7 @@ to disconnect it. Click a cable to select it and set its gain. Every change appl
 | Pan | middle-drag, or hold **Space** and drag |
 | Zoom | **Ctrl**+scroll |
 | Show everything | **Home** |
+| Go somewhere | click or drag on the minimap (bottom right, while modules are out of view) |
 | Select several | drag a box on empty space; **Shift** adds to the selection |
 | Move selected | drag, or arrows (**Shift** for bigger steps) |
 | Duplicate / delete | **Ctrl+D**, or **Alt**+drag to carry a copy / **Delete** |

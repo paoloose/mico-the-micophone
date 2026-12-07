@@ -184,6 +184,9 @@ impl MicoApp {
             self.patch.wire = None;
         }
         let _ = background;
+        if let Some(center) = self.minimap(ui, &graph, canvas_rect, view) {
+            view = view.translate(center - view.center());
+        }
         if view != self.patch.view {
             self.patch.view = view;
             if ui.input(|i| !i.pointer.any_down()) {
@@ -194,6 +197,71 @@ impl MicoApp {
         // keep the module rectangles of nodes that still exist
         self.patch.rects.retain(|id, _| graph.node(id).is_some());
         self.patch_help(ui, canvas_rect);
+    }
+
+    /// A map of the whole patch in the corner, shown while some module is out of view.
+    /// Click or drag on it to look there. Returns the canvas point to center the view on.
+    fn minimap(&self, ui: &mut Ui, graph: &Graph, canvas: Rect, view: Rect) -> Option<Pos2> {
+        let modules: Vec<(Rect, Color32)> = self
+            .patch
+            .rects
+            .iter()
+            .filter_map(|(id, r)| {
+                let node = graph.node(id)?;
+                Some((*r, theme::Category::from(node.kind.group()).color()))
+            })
+            .collect();
+        if modules.iter().all(|(r, _)| view.contains_rect(*r)) {
+            return None;
+        }
+        let world = modules
+            .iter()
+            .fold(view, |acc, (r, _)| acc.union(*r))
+            .expand(40.0);
+        let size =
+            vec2(180.0, 180.0 * world.height() / world.width().max(1.0)).min(vec2(180.0, 120.0));
+        let scale = (size.x / world.width()).min(size.y / world.height());
+        let map = Rect::from_min_size(
+            canvas.right_bottom() - size - vec2(12.0, 12.0),
+            world.size() * scale,
+        );
+        let to_map = |p: Pos2| map.min + (p - world.min) * scale;
+        // its own layer, above the modules
+        egui::Area::new(ui.scope_id().with("minimap"))
+            .fixed_pos(map.min)
+            .show(ui.ctx(), |ui| {
+                let (_, r) = ui.allocate_exact_size(map.size(), Sense::click_and_drag());
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Minimap"));
+                let p = ui.painter();
+                p.rect_filled(
+                    map.expand(4.0),
+                    theme::RADIUS,
+                    theme::BG.gamma_multiply(0.92),
+                );
+                p.rect_stroke(
+                    map.expand(4.0),
+                    theme::RADIUS,
+                    Stroke::new(1.0, theme::LINE),
+                    egui::StrokeKind::Inside,
+                );
+                for (rect, color) in &modules {
+                    p.rect_filled(
+                        Rect::from_min_max(to_map(rect.min), to_map(rect.max)),
+                        1.0,
+                        color.gamma_multiply(0.8),
+                    );
+                }
+                p.rect_stroke(
+                    Rect::from_min_max(to_map(view.min), to_map(view.max)).intersect(map),
+                    1.0,
+                    Stroke::new(1.0, theme::ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+                ((r.clicked() || r.dragged()).then(|| r.interact_pointer_pos()))
+                    .flatten()
+                    .map(|at| world.min + (at - map.min) / scale)
+            })
+            .inner
     }
 
     fn patch_help(&self, ui: &Ui, canvas: Rect) {

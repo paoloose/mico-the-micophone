@@ -15,7 +15,8 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] Alt+drag carries copies of the grabbed module or selection.
 - [x] Cable width and brightness follow what each cable carries (after its gain).
 - [x] The Meter module shows the last few seconds of level (RMS and peak).
-- [ ] **Canvas**: minimap; resizable Meter / Note / plugin modules.
+- [x] A minimap in the corner while modules are out of view; click or drag it to look there.
+- [ ] **Canvas**: resizable Meter / Note / plugin modules.
 - [ ] **Edit conflicts**: when the daemon refuses a stale edit, reload and replay the local
       undo stack instead of dropping it.
 
