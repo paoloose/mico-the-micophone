@@ -86,9 +86,32 @@ mico fx test                        # hold the mic open and print levels until C
 
 Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
 
+## Using Vital as a voice vocoder
+
+Install the native Linux Vital VST3 bundle in `~/.vst3/Vital.vst3`. Mico also scans
+`/usr/local/lib/vst3`, `/usr/lib/vst3`, `/usr/lib64/vst3`, and paths in `VST3_PATH`
+or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one mono or stereo output
+and up to one mono or stereo audio input. The native editor uses X11 or XWayland.
+
+1. Open **Add section → Plugin…**, search for **Vital**, and select it. Use **Rescan**
+   if you installed the bundle while Mico was open.
+2. In the Vital section, choose **Set up voice vocoder**. Routing opens with the new
+   **Vocoder** selected. The mic feeds **Voice**, Vital feeds **Carrier**, and the
+   vocoded output goes to the headphones mix.
+3. Choose a **Carrier note**, click **Play**, and use **Test mic** to hear the patch
+   before a call. **Open editor** opens the same Vital instance. Try a different
+   preset or edit the sound while your voice is routed through the vocoder.
+   Click **Release** to stop the held note.
+4. Use **Replace dry mic in call**, then **Apply**, to send the vocoded signal through
+   **Mico Mic**. For a custom graph, connect **Vocoder → Call mix** yourself and
+   remove any dry mic cable you want to replace.
+
+You can also add and patch a **Vocoder** manually in Routing. Its voice and carrier
+inputs must both receive audio. Save presets inside the plugin for reuse.
+
 ## Adding an external plugin
 
-1. **Get a Linux x86_64 build** in CLAP, LV2 or LADSPA (VST2/VST3 are not supported). Your
+1. **Get a Linux x86_64 build** in CLAP, LV2 or LADSPA for an effect. Your
    distribution's package is easiest; otherwise the author's release archive.
 2. **Put it in your user folder** (or install the package):
    - CLAP: the `.clap` file in `~/.clap/`

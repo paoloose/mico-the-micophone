@@ -31,6 +31,8 @@ pub struct EffectsState {
     /// Effects whose controls are open in their own window.
     pub inspectors: BTreeSet<String>,
     last_sent: HashMap<(String, String), Instant>,
+    instrument_notes: HashMap<String, u8>,
+    instrument_pitches: HashMap<String, u8>,
 }
 
 /// A level bar with a draggable threshold, like Discord's input sensitivity: the live level is
@@ -333,7 +335,7 @@ impl MicoApp {
                 "Adds after {}, before Mico Mic",
                 self.section_title(&crate::desktop::SectionId::Plugin(e.id.clone()))
             ),
-            None => "Adds after your microphone, before Mico Mic".to_string(),
+            None => "Effects go on your mic. Instruments play in headphones.".to_string(),
         }
     }
 
@@ -372,15 +374,100 @@ impl MicoApp {
         if let Some((s, c)) = status_line(&e) {
             ui.label(RichText::new(s).size(11.0).color(c));
         }
-        if e.params.is_empty() {
+        if e.native_editor && ui.button("Open editor").clicked() {
+            self.link.send(Request::OpenPluginEditor {
+                effect: e.id.clone(),
+            });
+        }
+        if e.note_input {
+            self.instrument_controls(ui, &e);
+        }
+        if e.params.is_empty() && !e.native_editor {
             ui.label(RichText::new("This plugin has no controls.").color(theme::DIM));
         }
         ui.push_id(("fx-controls", &e.id), |ui| {
-            for k in 0..e.params.len() {
-                if i < self.fx.effects.len() {
-                    self.param_row(ui, i, k);
+            let mut rows = |ui: &mut Ui| {
+                for k in 0..e.params.len() {
+                    if i < self.fx.effects.len() {
+                        self.param_row(ui, i, k);
+                    }
                 }
+            };
+            if e.native_editor && !e.params.is_empty() {
+                ui.collapsing("Plugin parameters", rows);
+            } else {
+                rows(ui);
             }
+        });
+    }
+
+    fn instrument_controls(&mut self, ui: &mut Ui, effect: &EffectInfo) {
+        let running = effect.enabled && effect.status == EffectStatus::Running;
+        if !running {
+            self.fx.instrument_notes.remove(&effect.id);
+        }
+        let has_vocoder = self.patchbay.graph().is_some_and(|graph| {
+            graph.links_from(&effect.id).any(|link| {
+                link.to.port == "carrier"
+                    && graph
+                        .node(&link.to.node)
+                        .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
+            })
+        });
+        if !has_vocoder && ui.button("Set up voice vocoder").clicked() {
+            self.patchbay.select_vocoder_for = Some(effect.id.clone());
+            self.link.send(Request::AddVoiceVocoder {
+                effect: effect.id.clone(),
+            });
+            self.view = crate::shell::View::Routing;
+        }
+        ui.add_enabled_ui(running, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Carrier note");
+                let pitch = self
+                    .fx
+                    .instrument_pitches
+                    .entry(effect.id.clone())
+                    .or_insert(48);
+                let previous = self.fx.instrument_notes.get(&effect.id).copied();
+                let note_changed =
+                    ui.add(egui::DragValue::new(pitch).range(0..=127).custom_formatter(
+                        |value, _| {
+                            let names = [
+                                "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
+                            ];
+                            let note = value as usize;
+                            format!("{}{}", names[note % 12], note as i32 / 12 - 1)
+                        },
+                    ))
+                    .on_hover_text("Drag or use the arrow keys to choose a chromatic note")
+                    .changed();
+                let play = ui
+                    .button(if previous.is_some() {
+                        "Release"
+                    } else {
+                        "Play"
+                    })
+                    .clicked();
+                if (play || note_changed)
+                    && let Some(previous) = previous
+                {
+                    self.fx.instrument_notes.remove(&effect.id);
+                    self.link.send(Request::InstrumentNote {
+                        effect: effect.id.clone(),
+                        pitch: previous,
+                        velocity: 0,
+                    });
+                }
+                if (play && previous.is_none()) || (note_changed && previous.is_some() && !play) {
+                    self.fx.instrument_notes.insert(effect.id.clone(), *pitch);
+                    self.link.send(Request::InstrumentNote {
+                        effect: effect.id.clone(),
+                        pitch: *pitch,
+                        velocity: 100,
+                    });
+                }
+            });
         });
     }
 
@@ -467,9 +554,12 @@ impl MicoApp {
                         .width(87.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.fx.format, None, "All formats");
-                            for format in
-                                [PluginFormat::Clap, PluginFormat::Lv2, PluginFormat::Ladspa]
-                            {
+                            for format in [
+                                PluginFormat::Clap,
+                                PluginFormat::Lv2,
+                                PluginFormat::Ladspa,
+                                PluginFormat::Vst3,
+                            ] {
                                 ui.selectable_value(
                                     &mut self.fx.format,
                                     Some(format),
@@ -529,7 +619,12 @@ impl MicoApp {
                         pick_row(ui, list, pick, &mut chosen, &mut install_url);
                     }
                     let mut shown_installed = false;
-                    for fmt in [PluginFormat::Clap, PluginFormat::Lv2, PluginFormat::Ladspa] {
+                    for fmt in [
+                        PluginFormat::Clap,
+                        PluginFormat::Lv2,
+                        PluginFormat::Ladspa,
+                        PluginFormat::Vst3,
+                    ] {
                         if self.fx.format.is_some_and(|filter| filter != fmt) {
                             continue;
                         }
@@ -537,6 +632,7 @@ impl MicoApp {
                             .plugins
                             .iter()
                             .filter(|p| p.format == fmt)
+                            .filter(|p| self.patchbay.insert_on.is_none() || p.audio_inputs > 0)
                             .filter(|p| !pick_refs.contains(p.reference.as_str()))
                             .filter(|p| matches(&p.name))
                             .collect();
@@ -553,11 +649,17 @@ impl MicoApp {
                         for p in items {
                             match &p.unsupported {
                                 None => {
-                                    let r =
-                                        ui.add(egui::Button::new(&p.name).frame(false).right_text(
-                                            RichText::new(&p.vendor).color(theme::DIM),
-                                        ))
-                                        .on_hover_text(&p.reference);
+                                    let r = ui
+                                        .add(
+                                            egui::Button::new(&p.name).frame(false).right_text(
+                                                RichText::new(&p.vendor).color(theme::DIM),
+                                            ),
+                                        )
+                                        .on_hover_text(if p.note_input && p.audio_inputs == 0 {
+                                            "Add instrument and monitor it in headphones"
+                                        } else {
+                                            &p.reference
+                                        });
                                     if r.clicked() {
                                         chosen = Some(Request::AddEffect {
                                             plugin: p.reference.clone(),

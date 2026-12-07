@@ -1151,6 +1151,7 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
             "board-gate",
             mico_graph::NodeKind::Plugin {
                 plugin: plugin.into(),
+                source: None,
                 enabled: true,
                 params: Default::default(),
             },
@@ -1229,4 +1230,109 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
         panic!("expected routing snapshot");
     };
     assert_eq!(active.graph, applied.graph);
+}
+
+#[test]
+#[ignore = "requires a native Vital VST3 bundle in MICO_TEST_VITAL_VST3"]
+fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
+    let bundle =
+        PathBuf::from(std::env::var_os("MICO_TEST_VITAL_VST3").expect("set Vital.vst3 path"));
+    let stack = stack().expect("private PipeWire tools are required");
+    build_effects();
+    let _mic = stack
+        .fake_mic("test_mic", &sine(145.0, MIC_DB, 48_000))
+        .unwrap();
+    let path = bundle.parent().unwrap().to_str().unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[("MICO_PLUGIN_PATH", path), ("MICO_PLUGIN_PATH_ONLY", "1")],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, "vst3:56535456697461766974616c00000000");
+    let Response::Effect(vital) = c
+        .request(Request::AddEffect {
+            plugin: "Vital".into(),
+        })
+        .unwrap()
+    else {
+        panic!("could not add Vital: {}", d.log())
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            effect(&mut c, &vital.id).status == mico_ipc::EffectStatus::Running
+        }),
+        "Vital did not start: {}",
+        d.log()
+    );
+    assert!(matches!(
+        c.request(Request::AddVoiceVocoder {
+            effect: vital.id.clone()
+        })
+        .unwrap(),
+        Response::Ok
+    ));
+    let Response::Graph(mut info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let vocoder = info
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == mico_graph::NodeKind::Vocoder)
+        .unwrap();
+    assert!(
+        info.graph
+            .links_to(&vocoder.id)
+            .any(|link| link.from.node == vital.id && link.to.port == "carrier")
+    );
+    assert!(
+        info.graph
+            .links_to(&vocoder.id)
+            .any(|link| link.from.node == mico_graph::MIC && link.to.port == "voice")
+    );
+    let revision = info.graph.revision;
+    let dry = info
+        .graph
+        .links
+        .iter_mut()
+        .find(|link| link.id == "mic-call")
+        .unwrap();
+    dry.from = mico_graph::Endpoint::new(&vocoder.id, "out");
+    assert!(matches!(
+        c.request(Request::ApplyGraph {
+            graph: info.graph,
+            base_revision: revision,
+            accept_warnings: false,
+        })
+        .unwrap(),
+        Response::Graph(_)
+    ));
+    let note = |velocity| Request::InstrumentNote {
+        effect: vital.id.clone(),
+        pitch: 48,
+        velocity,
+    };
+    let silent = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(
+        peak(&silent[0][48_000..]) < 0.001,
+        "voice leaked without a carrier"
+    );
+    assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
+    let sounding = stack.record("mico_mic", 2.0, false).unwrap();
+    let signal = &sounding[0][48_000..];
+    assert!(peak(signal) > 0.005, "vocoder stayed silent: {}", d.log());
+    assert!(
+        tone_db(signal, 145.0) < MIC_DB - 20.0,
+        "dry microphone leaked into the call"
+    );
+    assert!(matches!(c.request(note(0)).unwrap(), Response::Ok));
+    let released = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(
+        peak(&released[0][48_000..]) < 0.001,
+        "carrier note did not release"
+    );
 }

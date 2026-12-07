@@ -97,6 +97,10 @@ pub struct PluginInfo {
     pub vendor: String,
     /// File or bundle the plugin comes from.
     pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_editor: bool,
     pub audio_inputs: u32,
     pub audio_outputs: u32,
     pub params: Vec<ParamInfo>,
@@ -194,6 +198,10 @@ pub enum EffectStatus {
 /// One effect on the microphone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectInfo {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note_input: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_editor: bool,
     /// Stable id of this instance.
     pub id: String,
     pub plugin: String,

@@ -883,7 +883,10 @@ impl Controller {
             | Request::RemoveEffect { .. }
             | Request::MoveEffect { .. }
             | Request::SetEffectEnabled { .. }
-            | Request::SetEffectParam { .. } => Some(self.routing_request(rid, &req)),
+            | Request::SetEffectParam { .. }
+            | Request::AddVoiceVocoder { .. }
+            | Request::OpenPluginEditor { .. }
+            | Request::InstrumentNote { .. } => Some(self.routing_request(rid, &req)),
             Request::SetLogLevel { filter } => match crate::set_log_level(&filter) {
                 Ok(()) => ok(Response::Ok),
                 Err(e) => Some(ServerEnvelope::err(rid, ErrorCode::BadRequest, e)),

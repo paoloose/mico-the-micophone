@@ -625,6 +625,20 @@ fn run(cli: Cli) -> Res<()> {
                     let value = parse_value(&value)?;
                     req(&mut c, Request::SetEffectParam { effect, key, value })?
                 }
+                FxCmd::Editor { effect } => req(&mut c, Request::OpenPluginEditor { effect })?,
+                FxCmd::Note {
+                    effect,
+                    pitch,
+                    velocity,
+                } => req(
+                    &mut c,
+                    Request::InstrumentNote {
+                        effect,
+                        pitch,
+                        velocity,
+                    },
+                )?,
+                FxCmd::Vocoder { effect } => req(&mut c, Request::AddVoiceVocoder { effect })?,
                 FxCmd::Move { effect, position } => req(
                     &mut c,
                     Request::MoveEffect {
@@ -856,6 +870,7 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 mico_fx::new_id(),
                 mico_graph::NodeKind::Plugin {
                     plugin: reference,
+                    source: None,
                     enabled: true,
                     params: Default::default(),
                 },

@@ -51,6 +51,7 @@ pub const HEAR_MYSELF: &str = "hear-myself";
 
 pub const MAX_PLUGINS: usize = 16;
 pub const MAX_MIXES: usize = 16;
+pub const MAX_VOCODERS: usize = 8;
 pub const MAX_APPLICATIONS: usize = 16;
 pub const MAX_LINKS: usize = 96;
 /// Gains on links are clamped to this range (dB); -inf (`null` in JSON) is silence.
@@ -71,6 +72,9 @@ pub enum NodeKind {
     Plugin {
         /// Plugin reference (`clap:…`, `lv2:…`, `ladspa:…`).
         plugin: String,
+        /// Persisted port layout so an unavailable plugin keeps its routing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<bool>,
         /// Off = bypassed (audio passes through unprocessed).
         #[serde(default = "yes")]
         enabled: bool,
@@ -78,6 +82,8 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         params: BTreeMap<String, f32>,
     },
+    /// Shapes its stereo carrier by the frequency envelopes of its voice input.
+    Vocoder,
     /// Sums any number of links into `in`; output `out`.
     Mix,
     /// What apps hear as Mico Mic: master level, then the safety limiter. Input `in`.
@@ -98,8 +104,19 @@ impl NodeKind {
             NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
             NodeKind::Mix => "Mix",
+            NodeKind::Vocoder => "Vocoder",
             NodeKind::MicoMic => "Mico Mic",
             NodeKind::Headphones => "Headphones",
+        }
+    }
+
+    pub fn is_plugin_source(&self) -> bool {
+        match self {
+            Self::Plugin { source, plugin, .. } => {
+                // Graphs saved by the first VST3 build only contain instruments.
+                source.unwrap_or_else(|| plugin.starts_with("vst3:"))
+            }
+            _ => false,
         }
     }
 
@@ -117,7 +134,18 @@ impl NodeKind {
         };
         match self {
             NodeKind::Microphone | NodeKind::Soundboard | NodeKind::Application { .. } => &[],
+            NodeKind::Plugin { .. } if self.is_plugin_source() => &[],
             NodeKind::Mix => &[MIX_IN],
+            NodeKind::Vocoder => &[
+                PortSpec {
+                    name: "voice",
+                    ..IN
+                },
+                PortSpec {
+                    name: "carrier",
+                    ..IN
+                },
+            ],
             NodeKind::Plugin { .. } | NodeKind::MicoMic | NodeKind::Headphones => &[IN],
         }
     }
@@ -147,7 +175,10 @@ impl NodeKind {
                     multi: true,
                 },
             ],
-            NodeKind::Plugin { .. } | NodeKind::Mix | NodeKind::Application { .. } => &[OUT],
+            NodeKind::Plugin { .. }
+            | NodeKind::Mix
+            | NodeKind::Vocoder
+            | NodeKind::Application { .. } => &[OUT],
             NodeKind::MicoMic | NodeKind::Headphones => &[],
         }
     }
@@ -628,6 +659,19 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
             format!("{mixes} mixes; Mico runs at most {MAX_MIXES}"),
         ));
     }
+    let vocoders = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Vocoder)
+        .count();
+    if vocoders > MAX_VOCODERS {
+        out.push(err(
+            C::TooLarge,
+            None,
+            None,
+            format!("Mico runs at most {MAX_VOCODERS} vocoders"),
+        ));
+    }
     if applications > MAX_APPLICATIONS {
         out.push(err(
             C::TooLarge,
@@ -835,6 +879,7 @@ pub fn from_legacy(effects: &[LegacyEffect]) -> Graph {
             &e.id,
             NodeKind::Plugin {
                 plugin: e.plugin.clone(),
+                source: None,
                 enabled: e.enabled,
                 params: e.params.clone(),
             },

@@ -24,6 +24,7 @@ use mico_graph::{BOARD, CALL, Endpoint, Graph, HEADPHONES, Link, LinkLevel, MIC,
 use crate::MAX_BLOCK;
 use crate::dsp::db_to_lin;
 use crate::dsp::meter::{MeterBank, MeterId, MeterWriter};
+use crate::dsp::vocoder::Vocoder;
 use crate::fx::{AudioBlock, ProcessContext, Processor};
 
 /// Lane slots of the engine (one per serial run of plugins; the graph allows 16 plugins).
@@ -146,6 +147,12 @@ enum Step {
         input: Option<Input>,
         out: usize,
     },
+    Vocoder {
+        inputs: [Option<Input>; 2],
+        buffers: [usize; 2],
+        out: usize,
+        state: usize,
+    },
     /// Sums `inputs[from..to]`.
     Mix {
         from: usize,
@@ -236,6 +243,7 @@ pub struct CompiledGraph {
     port_writers: Vec<MeterWriter>,
     port_buffers: Vec<usize>,
     inputs: Vec<Input>,
+    vocoders: Vec<Vocoder>,
     call_in: Option<Input>,
     headphones_in: Option<Input>,
     bufs: Vec<[Vec<f32>; 2]>,
@@ -301,6 +309,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     let mut mix_meters = Vec::new();
     let mut input_meters = Vec::new();
     let mut inputs = Vec::new();
+    let mut vocoders = Vec::new();
     let mut delays = Vec::new();
     let mut delay_bytes = 0;
     let mut lane_mask = 0u32;
@@ -326,6 +335,23 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
         gain: gain_of(l),
         hear_myself: l.level == Some(LinkLevel::MicToMonitor),
         delay: None,
+    };
+
+    let mut align = |input: &mut Input, maximum: u64, title: &str| -> Result<(), String> {
+        if maximum > 0 {
+            let bytes = (maximum as usize + MAX_BLOCK)
+                .next_power_of_two()
+                .saturating_mul(2 * size_of::<f32>());
+            if bytes > MAX_DELAY_BYTES - delay_bytes {
+                return Err(format!(
+                    "'{title}' exceeds the graph's delay memory budget; simplify its delayed inputs"
+                ));
+            }
+            delay_bytes += bytes;
+            input.delay = Some(delays.len());
+            delays.push(Delay::new(maximum as usize));
+        }
+        Ok(())
     };
 
     for i in order {
@@ -378,6 +404,39 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 out_buf.insert(run.last().expect("non-empty run"), out);
                 steps.push(Step::Lane { slot, input, out });
             }
+            NodeKind::Vocoder => {
+                let ports = ["voice", "carrier"];
+                let mut inputs = ports.map(|port| {
+                    g.links_to(&node.id)
+                        .find(|link| link.to.port == port)
+                        .map(|link| input_of(link, &out_buf))
+                });
+                let maximum = inputs
+                    .iter()
+                    .flatten()
+                    .map(|i| max_lat[i.src])
+                    .max()
+                    .unwrap_or(0);
+                for input in inputs.iter_mut().flatten() {
+                    align(input, maximum, node.title())?;
+                }
+                let buffers = [nbufs, nbufs + 1];
+                let out = nbufs + 2;
+                nbufs += 3;
+                for (port, buffer) in ports.into_iter().zip(buffers).chain([("out", out)]) {
+                    port_meters.push((Endpoint::new(&node.id, port), MeterBank::default()));
+                    port_buffers.push(buffer);
+                    max_lat.push(maximum);
+                }
+                out_buf.insert(&node.id, out);
+                steps.push(Step::Vocoder {
+                    inputs,
+                    buffers,
+                    out,
+                    state: vocoders.len(),
+                });
+                vocoders.push(Vocoder::new());
+            }
             NodeKind::Mix => {
                 let from = inputs.len();
                 let mut mix_max = 0;
@@ -388,20 +447,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                     input_meters.push((l.id.clone(), MeterBank::default()));
                 }
                 for inp in &mut inputs[from..] {
-                    if mix_max > 0 {
-                        let bytes = (mix_max as usize + MAX_BLOCK)
-                            .next_power_of_two()
-                            .saturating_mul(2 * size_of::<f32>());
-                        if bytes > MAX_DELAY_BYTES - delay_bytes {
-                            return Err(format!(
-                                "'{}' exceeds the graph's delay memory budget; simplify its delayed inputs",
-                                node.title()
-                            ));
-                        }
-                        delay_bytes += bytes;
-                        inp.delay = Some(delays.len());
-                        delays.push(Delay::new(mix_max as usize));
-                    }
+                    align(inp, mix_max, node.title())?;
                 }
                 let out = nbufs;
                 nbufs += 1;
@@ -449,6 +495,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
             ports: port_meters,
         }),
         inputs,
+        vocoders,
         call_in,
         headphones_in,
         bufs: (0..nbufs).map(|_| buf()).collect(),
@@ -590,6 +637,35 @@ impl CompiledGraph {
                         }
                     };
                     self.lat[out] = in_lat + lane_lat;
+                }
+                Step::Vocoder {
+                    inputs,
+                    buffers,
+                    out,
+                    state,
+                } => {
+                    let target = inputs
+                        .iter()
+                        .flatten()
+                        .map(|i| self.lat[i.src])
+                        .max()
+                        .unwrap_or(0);
+                    for (input, buffer) in inputs.into_iter().zip(buffers) {
+                        let delay = input.map_or(0, |i| target - self.lat[i.src]);
+                        self.feed(input, delay as usize, src, n);
+                        let [left, right] = &mut self.bufs[buffer];
+                        left[..n].copy_from_slice(&self.tmp[0][..n]);
+                        right[..n].copy_from_slice(&self.tmp[1][..n]);
+                    }
+                    let [voice, carrier] = buffers;
+                    for frame in 0..n {
+                        let voice = (self.bufs[voice][0][frame] + self.bufs[voice][1][frame]) * 0.5;
+                        let carrier = [self.bufs[carrier][0][frame], self.bufs[carrier][1][frame]];
+                        let [left, right] = self.vocoders[state].sample(voice, carrier);
+                        self.bufs[out][0][frame] = left;
+                        self.bufs[out][1][frame] = right;
+                    }
+                    self.lat[out] = target;
                 }
                 Step::Mix {
                     from,

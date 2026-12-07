@@ -99,6 +99,9 @@ crashing plugin never takes Mico Mic down: your voice keeps flowing unprocessed 
 effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to install and how it
 works.
 
+You can also add the native Linux **Vital VST3** instrument and use it as the carrier
+for a **voice vocoder** in Routing. See [Using Vital as a voice vocoder](docs/plugins.md#using-vital-as-a-voice-vocoder).
+
 ### The command line (`mico`)
 
 ```sh

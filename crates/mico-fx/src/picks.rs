@@ -197,6 +197,8 @@ mod tests {
                 name: pick.name.clone(),
                 vendor: pick.publisher.clone(),
                 path: String::new(),
+                note_input: false,
+                native_editor: false,
                 audio_inputs: 1,
                 audio_outputs: 1,
                 params: vec![],

@@ -54,6 +54,8 @@ pub struct BridgeStats {
     pub wet: AtomicBool,
     /// The engine ran this lane recently (it is part of the active graph).
     pub active: AtomicBool,
+    /// A source plugin can produce audio without any samples at the input.
+    pub source: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -226,7 +228,8 @@ impl Processor for BridgeLane {
         let start = self.record([&*l, &*r], n);
 
         // idle: a second of exact silence means the mic is closed or muted
-        if l.iter().chain(r.iter()).all(|&x| x == 0.0) {
+        if !self.stats.source.load(Ordering::Relaxed) && l.iter().chain(r.iter()).all(|&x| x == 0.0)
+        {
             self.silent += n as u64;
         } else {
             self.silent = 0;

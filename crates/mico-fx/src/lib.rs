@@ -331,6 +331,18 @@ impl Fx {
         let mut order: Vec<usize> = (0..MAX_LANES).collect();
         order.sort_by_key(|&k| self.lanes[k].len() >= old[k].len());
         for k in order {
+            let source = self.lanes[k].first().is_some_and(|id| {
+                self.effects.iter().any(|effect| {
+                    effect.spec.id == *id
+                        && self
+                            .catalog
+                            .find(&effect.spec.plugin)
+                            .is_some_and(|info| info.audio_inputs == 0 && info.note_input)
+                })
+            });
+            self.stats[k]
+                .source
+                .store(source, std::sync::atomic::Ordering::Relaxed);
             if self.lanes[k] != old[k] {
                 let plugins = self.lanes[k].clone();
                 self.send(ToHost::Lane { lane: k, plugins });
@@ -561,6 +573,34 @@ impl Fx {
         Ok(())
     }
 
+    pub fn open_editor(&mut self, id: &str) -> Result<(), String> {
+        let effect = &self.effects[self.index_of(id)?];
+        if !effect.info.as_ref().is_some_and(|info| info.native_editor) {
+            return Err("this plugin has no available native editor".into());
+        }
+        self.send(ToHost::OpenEditor { id: id.into() });
+        Ok(())
+    }
+
+    pub fn instrument_note(&mut self, id: &str, pitch: u8, velocity: u8) -> Result<(), String> {
+        let e = &self.effects[self.index_of(id)?];
+        if pitch > 127 || velocity > 127 {
+            return Err("MIDI note and velocity must be between 0 and 127".into());
+        }
+        if !e.info.as_ref().is_some_and(|info| info.note_input) {
+            return Err("this plugin is not a VST3 instrument".into());
+        }
+        if !e.spec.enabled || !matches!(e.status, mico_ipc::EffectStatus::Running) {
+            return Err("the instrument is not running".into());
+        }
+        self.send(ToHost::Note {
+            id: id.into(),
+            pitch,
+            velocity,
+        });
+        Ok(())
+    }
+
     /// The effect list as clients see it.
     pub fn info(&self) -> Vec<EffectInfo> {
         self.effects
@@ -585,6 +625,8 @@ impl Fx {
                     name: info
                         .as_ref()
                         .map_or_else(|| e.spec.plugin.clone(), |i| i.name.clone()),
+                    note_input: info.as_ref().is_some_and(|info| info.note_input),
+                    native_editor: info.as_ref().is_some_and(|info| info.native_editor),
                     enabled: e.spec.enabled,
                     status: e.status.clone(),
                     meters: info.as_ref().map(|i| i.meters.clone()).unwrap_or_default(),
@@ -866,7 +908,8 @@ impl Fx {
                     tracing::info!("effects host runs without real-time priority");
                 }
             }
-            FromHost::Loading { .. } | FromHost::Log { .. } => {}
+            FromHost::Loading { .. } => {}
+            FromHost::Log { message } => tracing::warn!("{message}"),
             // the lane's latency moves the graph's delay compensation
             FromHost::Latency { .. } => self.changed = true,
             FromHost::Added {

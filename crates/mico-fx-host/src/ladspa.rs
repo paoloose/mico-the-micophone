@@ -223,6 +223,8 @@ fn info_of(d: &Descriptor, path: &Path, p: &Ports) -> PluginInfo {
         name: cstr(d.name),
         vendor: cstr(d.maker),
         path: path.display().to_string(),
+        note_input: false,
+        native_editor: false,
         audio_inputs: p.audio_in as u32,
         audio_outputs: p.audio_out as u32,
         params: p.params.clone(),

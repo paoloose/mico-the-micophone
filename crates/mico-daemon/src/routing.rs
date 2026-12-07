@@ -23,7 +23,8 @@ use mico_core::engine::EngineController;
 use mico_core::engine::graph::{self, LanePlan, MAX_LANES};
 use mico_fx::{EffectSpec, Fx};
 use mico_graph::{
-    Application, BOARD, ChainError, Endpoint, Graph, Node, NodeKind, Problem, ProblemCode, Severity,
+    Application, BOARD, ChainError, Endpoint, Graph, HEADPHONES_MIX, Link, MIC, Node, NodeKind,
+    Problem, ProblemCode, Severity,
 };
 use mico_ipc::{ErrorCode, GraphInfo, Request, Response, ServerEnvelope};
 
@@ -80,6 +81,7 @@ pub fn specs(g: &Graph) -> Vec<EffectSpec> {
                 plugin,
                 enabled,
                 params,
+                ..
             } => Some(EffectSpec {
                 id: n.id.clone(),
                 plugin: plugin.clone(),
@@ -445,10 +447,11 @@ impl Routing {
         // plugins named by a unique name or suffix become references
         if let Some(fx) = fx.as_deref() {
             for n in &mut g.nodes {
-                if let NodeKind::Plugin { plugin, .. } = &mut n.kind
-                    && fx.catalog().find(plugin).is_none()
+                if let NodeKind::Plugin { plugin, source, .. } = &mut n.kind
                     && let Some(info) = fx.resolve(plugin)
                 {
+                    *source = (info.format == mico_ipc::PluginFormat::Vst3)
+                        .then_some(info.audio_inputs == 0);
                     *plugin = info.reference;
                 }
             }
@@ -462,11 +465,13 @@ impl Routing {
                         plugin,
                         enabled,
                         params,
+                        ..
                     },
                     NodeKind::Plugin {
                         plugin: previous,
                         enabled: active_enabled,
                         params: active_params,
+                        ..
                     },
                 ) = (&mut node.kind, &active.kind)
                 && plugin == previous
@@ -596,15 +601,86 @@ impl Routing {
         let node = Node::new(
             &spec.id,
             NodeKind::Plugin {
+                source: fx
+                    .catalog()
+                    .find(&spec.plugin)
+                    .filter(|info| info.format == mico_ipc::PluginFormat::Vst3)
+                    .map(|info| info.audio_inputs == 0),
                 plugin: spec.plugin,
                 enabled: spec.enabled,
                 params: spec.params,
             },
         );
         let mut g = self.graph.clone();
-        mico_graph::chain_insert(&mut g, usize::MAX, node).map_err(chain_refusal)?;
+        if node.kind.inputs().is_empty() {
+            if g.node(HEADPHONES_MIX).is_some() {
+                let link = format!("{id}-preview");
+                g.links
+                    .push(Link::new(&link, (&id, "out"), (HEADPHONES_MIX, "in")));
+            }
+            g.nodes.push(node);
+        } else {
+            mico_graph::chain_insert(&mut g, usize::MAX, node).map_err(chain_refusal)?;
+        }
         self.commit(g, engine, Some(fx))?;
         Ok(id)
+    }
+
+    /// Builds a two-source patch and previews it in headphones.
+    fn add_voice_vocoder(
+        &mut self,
+        id: &str,
+        engine: &mut EngineController,
+        fx: &mut Fx,
+    ) -> Result<(), Refusal> {
+        let mut graph = self.graph.clone();
+        let instrument = graph
+            .node(id)
+            .is_some_and(|node| node.kind.is_plugin_source());
+        if !instrument {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                "choose a VST3 instrument as carrier",
+            ));
+        }
+        if graph.links_from(id).any(|link| {
+            link.to.port == "carrier"
+                && graph
+                    .node(&link.to.node)
+                    .is_some_and(|node| node.kind == NodeKind::Vocoder)
+        }) {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                "this instrument already feeds a vocoder",
+            ));
+        }
+        let vocoder = graph.new_node_id("vocoder");
+        let voice = mico_graph::mic_chain(&graph)
+            .ok()
+            .and_then(|chain| chain.last().cloned())
+            .unwrap_or_else(|| MIC.into());
+        graph.nodes.push(Node::new(&vocoder, NodeKind::Vocoder));
+        graph.links.retain(|link| {
+            link.id != format!("{id}-preview")
+                || link.from != Endpoint::new(id, "out")
+                || link.to != Endpoint::new(HEADPHONES_MIX, "in")
+        });
+        for (suffix, from, to) in [
+            (
+                "voice",
+                (voice.as_str(), "out"),
+                (vocoder.as_str(), "voice"),
+            ),
+            ("carrier", (id, "out"), (vocoder.as_str(), "carrier")),
+            ("monitor", (vocoder.as_str(), "out"), (HEADPHONES_MIX, "in")),
+        ] {
+            if graph.node(to.0).is_some() {
+                graph
+                    .links
+                    .push(Link::new(&format!("{vocoder}-{suffix}"), from, to));
+            }
+        }
+        self.commit(graph, engine, Some(fx))
     }
 
     /// `remove_effect`: takes a plugin out, joining its neighbours.
@@ -732,7 +808,10 @@ pub fn request(
         | Request::RemoveEffect { .. }
         | Request::MoveEffect { .. }
         | Request::SetEffectEnabled { .. }
-        | Request::SetEffectParam { .. } => {
+        | Request::SetEffectParam { .. }
+        | Request::AddVoiceVocoder { .. }
+        | Request::OpenPluginEditor { .. }
+        | Request::InstrumentNote { .. } => {
             let Some(fx) = fx else {
                 return Some((
                     ServerEnvelope::err(
@@ -794,6 +873,27 @@ fn effect_request(
             routing.live_changed(&id, engine, fx);
             Ok(id)
         }
+        Request::OpenPluginEditor { effect } => {
+            let id = find(fx, effect)?;
+            fx.open_editor(&id)
+                .map_err(|e| refuse(ErrorCode::BadRequest, e))?;
+            Ok(String::new())
+        }
+        Request::InstrumentNote {
+            effect,
+            pitch,
+            velocity,
+        } => {
+            let id = find(fx, effect)?;
+            fx.instrument_note(&id, *pitch, *velocity)
+                .map_err(|e| refuse(ErrorCode::BadRequest, e))?;
+            Ok(String::new())
+        }
+        Request::AddVoiceVocoder { effect } => {
+            let id = find(fx, effect)?;
+            routing.add_voice_vocoder(&id, engine, fx)?;
+            Ok(String::new())
+        }
         Request::SetEffectParam { effect, key, value } => {
             let id = find(fx, effect)?;
             fx.set_param(&id, key, *value)
@@ -815,6 +915,7 @@ mod tests {
             id,
             NodeKind::Plugin {
                 plugin: format!("clap:{id}"),
+                source: None,
                 enabled: true,
                 params: Default::default(),
             },

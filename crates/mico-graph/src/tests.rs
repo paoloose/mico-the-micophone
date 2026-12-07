@@ -5,6 +5,7 @@ fn plugin(id: &str) -> Node {
         id,
         NodeKind::Plugin {
             plugin: format!("clap:test.{id}"),
+            source: None,
             enabled: true,
             params: BTreeMap::new(),
         },

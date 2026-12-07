@@ -72,6 +72,7 @@ impl Fake {
                     effect.id,
                     mico_graph::NodeKind::Plugin {
                         plugin: effect.plugin,
+                        source: None,
                         enabled: effect.enabled,
                         params: Default::default(),
                     },
@@ -166,6 +167,8 @@ fn plugin_list() -> mico_ipc::PluginList {
         name: name.into(),
         vendor: vendor.into(),
         path: String::new(),
+        note_input: false,
+        native_editor: false,
         audio_inputs: 1,
         audio_outputs: 1,
         params: vec![],
@@ -232,6 +235,8 @@ fn input_sensitivity(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
     let mut thr = param("0", "Threshold", -80.0, 0.0, "dB", ParamKind::Float);
     thr.widget = Some(Widget::Threshold);
     EffectInfo {
+        note_input: false,
+        native_editor: false,
         id: id.into(),
         plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
         name: "Input Sensitivity".into(),

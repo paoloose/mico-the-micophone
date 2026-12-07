@@ -328,6 +328,18 @@ pub enum Request {
         key: String,
         value: f32,
     },
+    /// Velocity zero releases a note on the selected instrument.
+    InstrumentNote {
+        effect: String,
+        pitch: u8,
+        velocity: u8,
+    },
+    OpenPluginEditor {
+        effect: String,
+    },
+    AddVoiceVocoder {
+        effect: String,
+    },
     /// Keeps the real mic open (and lets you hear it through the effects) while this client is
     /// connected, e.g. to tune Input Sensitivity before a call.
     HoldMic {

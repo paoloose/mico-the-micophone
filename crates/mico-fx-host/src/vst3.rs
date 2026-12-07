@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use libloading::os::unix::Library;
 use mico_ipc::{PluginFormat, PluginInfo};
 use vst3::ComPtr;
-use vst3::Steinberg::{IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, kResultOk};
+use vst3::Steinberg::{
+    IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, TUID, kResultOk,
+};
 
 type ModuleEntry = unsafe extern "C" fn(*mut c_void) -> bool;
 type ModuleExit = unsafe extern "C" fn() -> bool;
@@ -88,10 +90,26 @@ fn text(bytes: &[std::ffi::c_char]) -> String {
 
 pub fn scan_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
     let module = Module::open(path)?;
-    // SAFETY: The factory is released before the module and all SDK outputs
-    // point to initialized, writable storage.
+    // SAFETY: The factory does not outlive the loaded module.
+    let factory = unsafe { module.factory()? };
+    let mut plugins = Vec::new();
+    for (mut info, id) in classes(&factory, path) {
+        match processor::probe(&factory, &id) {
+            Ok(layout) => {
+                info.audio_inputs = layout.inputs;
+                info.audio_outputs = layout.outputs;
+                info.note_input = layout.notes;
+            }
+            Err(error) => info.unsupported = Some(error),
+        }
+        plugins.push(info);
+    }
+    Ok(plugins)
+}
+
+fn classes(factory: &ComPtr<IPluginFactory>, path: &Path) -> Vec<(PluginInfo, TUID)> {
+    // SAFETY: The borrowed factory is live and the SDK outputs point to writable storage.
     unsafe {
-        let factory = module.factory()?;
         let mut info: PFactoryInfo = std::mem::zeroed();
         let vendor = if factory.getFactoryInfo(&mut info) == kResultOk {
             text(&info.vendor)
@@ -111,23 +129,31 @@ pub fn scan_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
             for byte in class.cid {
                 write!(reference, "{:02x}", byte as u8).expect("writes to a string");
             }
-            plugins.push(PluginInfo {
-                reference,
-                format: PluginFormat::Vst3,
-                name: text(&class.name),
-                vendor: vendor.clone(),
-                path: path.to_string_lossy().into_owned(),
-                audio_inputs: 0,
-                audio_outputs: 0,
-                params: Vec::new(),
-                meters: Vec::new(),
-                unsupported: Some("VST3 playback is not available yet".into()),
-            });
+            plugins.push((
+                PluginInfo {
+                    reference,
+                    format: PluginFormat::Vst3,
+                    name: text(&class.name),
+                    vendor: vendor.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                    note_input: false,
+                    native_editor: false,
+                    audio_inputs: 0,
+                    audio_outputs: 0,
+                    params: Vec::new(),
+                    meters: Vec::new(),
+                    unsupported: None,
+                },
+                class.cid,
+            ));
         }
-        Ok(plugins)
+        plugins
     }
 }
 
-mod instrument;
+mod controller;
+mod editor;
+mod processor;
 
-pub use instrument::render_note;
+pub(crate) use processor::Vst3Plugin;
+pub use processor::render_note;

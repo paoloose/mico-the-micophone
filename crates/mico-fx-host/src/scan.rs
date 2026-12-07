@@ -193,6 +193,8 @@ pub fn scan_file(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, S
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {
+    #[serde(default)]
+    vst3_version: u32,
     files: BTreeMap<String, CachedFile>,
 }
 
@@ -269,7 +271,10 @@ pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let mut new = Cache::default();
+    let mut new = Cache {
+        vst3_version: 2,
+        ..Cache::default()
+    };
     for (format, path) in candidates() {
         let key = path.display().to_string();
         let binary = (format == PluginFormat::Vst3)
@@ -277,7 +282,13 @@ pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
             .flatten();
         let (mtime, size) = stamp(binary.as_deref().unwrap_or(&path));
         let result = match old.files.get(&key) {
-            Some(c) if c.mtime == mtime && c.size == size => c.result.clone(),
+            Some(c)
+                if c.mtime == mtime
+                    && c.size == size
+                    && (format != PluginFormat::Vst3 || old.vst3_version == new.vst3_version) =>
+            {
+                c.result.clone()
+            }
             _ => scan_in_child(exe, format, &path),
         };
         match &result {

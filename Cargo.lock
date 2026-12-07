@@ -2310,6 +2310,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vst3",
+ "x11-dl",
 ]
 
 [[package]]

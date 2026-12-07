@@ -33,7 +33,7 @@ pub fn load(
         PluginFormat::Clap => Box::new(clap::ClapEffect::load(Path::new(path), rest, &initial)?),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
         PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
-        PluginFormat::Vst3 => return Err("VST3 playback is not available yet".into()),
+        PluginFormat::Vst3 => Box::new(crate::vst3::Vst3Plugin::load(Path::new(path), reference)?),
     };
     if format != PluginFormat::Clap {
         let keys: Vec<String> = e.info().params.iter().map(|p| p.key.clone()).collect();
@@ -278,11 +278,11 @@ pub fn run() -> Result<(), String> {
                     let loaded = load(&plugin, &path, &params);
                     region.set_current(None);
                     match loaded {
-                        Ok(effect) => {
+                        Ok(mut effect) => {
                             let info = effect.info().clone();
                             let values = effect.values();
                             let latency = effect.latency();
-                            let main = effect.main_thread_handle();
+                            let main = effect.take_main_thread_handle();
                             let slot = Slot::new(tel, effect, enabled);
                             if edit_tx.push(Edit::Insert { slot }).is_err() {
                                 free_tel.push(tel);
@@ -372,6 +372,37 @@ pub fn run() -> Result<(), String> {
                             param,
                             value,
                         });
+                    }
+                }
+                ToHost::Note {
+                    id,
+                    pitch,
+                    velocity,
+                } => {
+                    if let Some(e) = entries.get(&id)
+                        && e.enabled
+                        && !e.removed
+                        && edit_tx
+                            .push(Edit::Note {
+                                tel: e.tel,
+                                pitch,
+                                velocity,
+                            })
+                            .is_err()
+                    {
+                        return Err("effects host note queue full".into());
+                    }
+                }
+                ToHost::OpenEditor { id } => {
+                    region.set_current(entries.get(&id).map(|e| e.tel));
+                    let result = entries
+                        .get_mut(&id)
+                        .and_then(|e| e.main.as_mut())
+                        .ok_or_else(|| "the plugin has no native editor".to_string())
+                        .and_then(|main| main.open_editor());
+                    region.set_current(None);
+                    if let Err(message) = result {
+                        send(&mut writer, &FromHost::Log { message });
                     }
                 }
                 ToHost::Shutdown => break,

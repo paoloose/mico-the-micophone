@@ -277,6 +277,16 @@ pub enum FxCmd {
         #[arg(allow_hyphen_values = true)]
         value: String,
     },
+    /// Open the editor for a hosted plugin.
+    Editor { effect: String },
+    /// Play a MIDI note (velocity 0 releases it).
+    Note {
+        effect: String,
+        pitch: u8,
+        velocity: u8,
+    },
+    /// Patch the microphone and instrument into a vocoder and preview it in headphones.
+    Vocoder { effect: String },
     /// Move an effect to a position (1 = first).
     Move { effect: String, position: usize },
     /// Keep the mic open and show the level at each effect until Ctrl+C.

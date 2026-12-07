@@ -26,7 +26,7 @@ fn header_color(kind: &NodeKind) -> Color32 {
 fn removable(kind: &NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Application { .. } | NodeKind::Plugin { .. } | NodeKind::Mix
+        NodeKind::Application { .. } | NodeKind::Plugin { .. } | NodeKind::Mix | NodeKind::Vocoder
     )
 }
 
@@ -76,6 +76,8 @@ pub(crate) struct Patchbay {
     history_node: Option<String>,
     sampled_at: Option<Instant>,
     pub insert_on: Option<String>,
+    pub(crate) select_vocoder_for: Option<String>,
+    reveal_inspector: bool,
 }
 
 impl Default for Patchbay {
@@ -99,6 +101,8 @@ impl Default for Patchbay {
             history_node: None,
             sampled_at: None,
             insert_on: None,
+            select_vocoder_for: None,
+            reveal_inspector: false,
         }
     }
 }
@@ -120,6 +124,24 @@ impl Patchbay {
             self.undo.clear();
             self.redo.clear();
         }
+        let selected = self.select_vocoder_for.as_deref().and_then(|carrier| {
+            graph
+                .graph
+                .links_from(carrier)
+                .find(|link| {
+                    link.to.port == "carrier"
+                        && graph
+                            .graph
+                            .node(&link.to.node)
+                            .is_some_and(|node| node.kind == NodeKind::Vocoder)
+                })
+                .map(|link| link.to.node.clone())
+        });
+        if let Some(id) = selected {
+            self.node = Some(id);
+            self.select_vocoder_for = None;
+            self.reveal_inspector = true;
+        }
         self.live = Some(graph);
     }
 
@@ -132,7 +154,7 @@ impl Patchbay {
         self.changed_at = None;
     }
 
-    fn graph(&self) -> Option<&Graph> {
+    pub(crate) fn graph(&self) -> Option<&Graph> {
         self.draft
             .as_ref()
             .or_else(|| self.live.as_ref().map(|state| &state.graph))
@@ -203,6 +225,7 @@ impl Patchbay {
             g.new_node_id("plugin"),
             NodeKind::Plugin {
                 plugin,
+                source: Some(false),
                 enabled: true,
                 params,
             },
@@ -394,6 +417,12 @@ impl MicoApp {
             if Icon::Plus.button(ui, "Add mix").clicked() {
                 self.patchbay
                     .edit(|g| g.nodes.push(Node::new(g.new_node_id("mix"), NodeKind::Mix)));
+            }
+            if ui.button("Add vocoder").clicked() {
+                self.patchbay.edit(|g| {
+                    g.nodes
+                        .push(Node::new(g.new_node_id("vocoder"), NodeKind::Vocoder))
+                });
             }
             self.application_menu(ui, &g);
             if ui
@@ -633,6 +662,9 @@ impl MicoApp {
     fn route_inspector(&mut self, ui: &mut Ui, graph: &Graph) {
         let narrow = ui.available_width() < 740.0;
         let state = ui.scope_id().with("routing-inspector-expanded");
+        if std::mem::take(&mut self.patchbay.reveal_inspector) {
+            ui.data_mut(|data| data.insert_temp(state, true));
+        }
         let expanded = ui
             .data(|data| data.get_temp::<bool>(state))
             .unwrap_or(!narrow);
@@ -817,6 +849,40 @@ impl MicoApp {
                                 "Headphones output",
                                 -60.0..=12.0,
                             ),
+                            NodeKind::Vocoder => {
+                                self.mic_test_button(ui);
+                                if let Some(carrier) =
+                                    graph.links_to(&id).find(|link| link.to.port == "carrier")
+                                    && self
+                                        .fx
+                                        .effects
+                                        .iter()
+                                        .any(|effect| effect.id == carrier.from.node)
+                                {
+                                    self.plugin_controls(ui, &carrier.from.node);
+                                }
+                                let call_mix = mico_graph::CALL_MIX;
+                                let voice =
+                                    graph.links_to(&id).find(|link| link.to.port == "voice");
+                                let dry = voice.and_then(|voice| {
+                                    graph.links_to(call_mix).find(|link| {
+                                        link.from == voice.from && link.to.port == "in"
+                                    })
+                                });
+                                if let Some(dry) = dry
+                                    && graph.links_to(&id).any(|link| link.to.port == "carrier")
+                                    && ui.button("Replace dry mic in call").clicked()
+                                {
+                                    let cable = dry.id.clone();
+                                    self.patchbay.edit(|graph| {
+                                        if let Some(link) =
+                                            graph.links.iter_mut().find(|link| link.id == cable)
+                                        {
+                                            link.from = Endpoint::new(&id, "out");
+                                        }
+                                    });
+                                }
+                            }
                             NodeKind::Mix => {
                                 ui.separator();
                                 ui.strong("Inputs");
@@ -862,6 +928,9 @@ impl MicoApp {
                     (NodeKind::Application { .. }, _) => "Application output",
                     (NodeKind::Plugin { .. }, "in") => "Plugin input",
                     (NodeKind::Plugin { .. }, _) => "Plugin output",
+                    (NodeKind::Vocoder, "voice") => "Voice input",
+                    (NodeKind::Vocoder, "carrier") => "Carrier input",
+                    (NodeKind::Vocoder, _) => "Vocoded output",
                     (NodeKind::Mix, "in") => "Summed input",
                     (NodeKind::Mix, _) => "Summed output",
                     (NodeKind::MicoMic, _) => "Mico Mic input",
@@ -1507,6 +1576,7 @@ mod tests {
                 id,
                 NodeKind::Plugin {
                     plugin: format!("clap:{id}"),
+                    source: None,
                     enabled,
                     params: BTreeMap::from([("0".into(), index as f32)]),
                 },

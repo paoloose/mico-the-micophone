@@ -146,6 +146,8 @@ fn gate(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
     let mut thr = p("0", "Threshold", -80.0, 0.0, ParamKind::Float);
     thr.widget = Some(Widget::Threshold);
     EffectInfo {
+        note_input: false,
+        native_editor: false,
         id: id.into(),
         plugin: "clap:site.paoloose.apps.mico.input-sensitivity".into(),
         name: "Input Sensitivity".into(),

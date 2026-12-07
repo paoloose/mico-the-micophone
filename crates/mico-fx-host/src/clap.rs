@@ -397,6 +397,8 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
             name: cstr(d.name),
             vendor: cstr(d.vendor),
             path: path.display().to_string(),
+            note_input: false,
+            native_editor: false,
             audio_inputs: ins,
             audio_outputs: outs,
             params,
@@ -433,6 +435,8 @@ pub fn scan_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
                 name: cstr(unsafe { (*d).name }),
                 vendor: cstr(unsafe { (*d).vendor }),
                 path: path.display().to_string(),
+                note_input: false,
+                native_editor: false,
                 audio_inputs: 0,
                 audio_outputs: 0,
                 params: vec![],
@@ -686,7 +690,7 @@ impl Effect for ClapEffect {
         }
     }
 
-    fn main_thread_handle(&self) -> Option<Box<dyn MainThreadHandle>> {
+    fn take_main_thread_handle(&mut self) -> Option<Box<dyn MainThreadHandle>> {
         Some(Box::new(ClapMain {
             plugin: self.inst.plugin,
             state: &*self.inst.state,

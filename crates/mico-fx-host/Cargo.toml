@@ -23,6 +23,7 @@ clap-sys = { workspace = true }
 libloading = { workspace = true }
 hound.workspace = true
 vst3 = "0.3.0"
+x11-dl = "2.21.0"
 
 [dev-dependencies]
 tempfile.workspace = true

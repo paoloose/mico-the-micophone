@@ -30,19 +30,27 @@ pub trait Effect: Send {
         self.process_stereo([input, input], [output, &mut right], meters);
     }
 
+    /// Note on/off at the next block boundary. Velocity zero releases the note.
+    fn play_note(&mut self, _pitch: u8, _velocity: u8) {}
+
+    fn release_notes(&mut self) {}
+
     /// Called on the audio thread before the effect leaves it (CLAP `stop_processing`).
     fn stop(&mut self) {}
 
     /// Main-thread housekeeping requested by the plugin (CLAP `on_main_thread`). Must be safe
     /// to call while the audio thread processes the same instance, as the format allows.
-    fn main_thread_handle(&self) -> Option<Box<dyn MainThreadHandle>> {
+    fn take_main_thread_handle(&mut self) -> Option<Box<dyn MainThreadHandle>> {
         None
     }
 }
 
 /// A main-thread view of a plugin that lives on the audio thread.
-pub trait MainThreadHandle: Send {
+pub trait MainThreadHandle {
     fn idle(&mut self);
+    fn open_editor(&mut self) -> Result<(), String> {
+        Err("the plugin has no native editor".into())
+    }
 }
 
 /// Stereo ↔ plugin channel adaptation. A mono plugin gets the average of left and right and

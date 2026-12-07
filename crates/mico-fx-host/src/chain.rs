@@ -83,6 +83,11 @@ pub enum Edit {
         tel: usize,
         on: bool,
     },
+    Note {
+        tel: usize,
+        pitch: u8,
+        velocity: u8,
+    },
     Set {
         tel: usize,
         param: usize,
@@ -314,7 +319,22 @@ impl Lanes {
             }
             Edit::Enable { tel, on } => {
                 if let Some(s) = self.find_mut(tel) {
+                    if s.enabled && !on {
+                        s.effect.release_notes();
+                    }
                     s.enabled = on;
+                }
+            }
+            Edit::Note {
+                tel,
+                pitch,
+                velocity,
+            } => {
+                if let Some(s) = self.find_mut(tel)
+                    && s.enabled
+                    && !s.removing
+                {
+                    s.effect.play_note(pitch, velocity);
                 }
             }
             Edit::Set { tel, param, value } => {
@@ -400,6 +420,8 @@ mod tests {
                 name: "gain".into(),
                 vendor: String::new(),
                 path: String::new(),
+                note_input: false,
+                native_editor: false,
                 audio_inputs: 2,
                 audio_outputs: 2,
                 params: vec![],

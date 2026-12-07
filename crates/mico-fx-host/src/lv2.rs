@@ -809,6 +809,8 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 name,
                 vendor,
                 path,
+                note_input: false,
+                native_editor: false,
                 audio_inputs: ins,
                 audio_outputs: outs,
                 params,

@@ -372,3 +372,67 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
         "disconnected output still carries mic at {rewired:.1} dB"
     );
 }
+
+#[test]
+#[ignore = "requires a native Vital VST3 bundle in MICO_TEST_VITAL_VST3"]
+fn adds_vital_and_sets_up_the_voice_vocoder_from_the_picker() {
+    let bundle = std::path::PathBuf::from(
+        std::env::var_os("MICO_TEST_VITAL_VST3").expect("set the path to Vital.vst3"),
+    );
+    let stack = AudioStack::start(StackOptions::default()).expect("private PipeWire");
+    let _mic = stack
+        .fake_mic("test_mic", &sine(145.0, -12.0, 48_000))
+        .unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &bins::micod(),
+            CONFIG,
+            &[
+                (
+                    "MICO_PLUGIN_PATH",
+                    bundle.parent().unwrap().to_str().unwrap(),
+                ),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    let mut h = window(&d.socket);
+    run_until(&mut h, 10, "connected", |h| {
+        h.query_by_label("Ready").is_some()
+    });
+    search_picker(&mut h, "Vital");
+    let vital = By::new()
+        .role(egui::accesskit::Role::Button)
+        .predicate(|n| {
+            n.label()
+                .is_some_and(|label| label.trim_start().starts_with("Vital"))
+        });
+    run_until(&mut h, 20, "Vital in the picker", |h| {
+        h.query(vital.clone()).is_some()
+    });
+    settle(&mut h);
+    h.get(vital).click();
+    run_until(&mut h, 10, "Vital controls", |h| {
+        h.query_by_label("Set up voice vocoder").is_some()
+    });
+    settle(&mut h);
+    h.get_by_label("Set up voice vocoder").click();
+    run_until(&mut h, 10, "vocoder inspector", |h| {
+        h.query_by_label("Replace dry mic in call").is_some()
+    });
+    settle(&mut h);
+    h.get_by_label("Replace dry mic in call").click();
+    settle(&mut h);
+    h.get_by_label("Apply").click();
+
+    let mut c = Client::connect(&d.socket, "vital-gui-test").unwrap();
+    run_until(&mut h, 10, "vocoded call routing applied", |_| {
+        let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+            return false;
+        };
+        info.graph
+            .link("mic-call")
+            .and_then(|link| info.graph.node(&link.from.node))
+            .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
+    });
+}
