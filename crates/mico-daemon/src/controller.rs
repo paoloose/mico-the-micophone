@@ -1049,6 +1049,7 @@ impl Controller {
     fn fx_tick(&mut self) {
         if let Some(fx) = self.fx.as_mut() {
             fx.poll();
+            let editor_errors = fx.take_editor_errors();
             let changed = fx.take_changed();
             if changed || self.routing.sync_pending() {
                 self.routing.sync(&mut self.engine, Some(fx));
@@ -1061,6 +1062,9 @@ impl Controller {
                 self.broadcast(Topic::State, Event::Effects { effects });
                 self.broadcast(Topic::State, Event::Graph(graph));
                 self.state_dirty = true;
+            }
+            for (plugin, error) in editor_errors {
+                self.broadcast(Topic::State, Event::PluginEditorFailed { plugin, error });
             }
         }
         self.routing.tick(false);

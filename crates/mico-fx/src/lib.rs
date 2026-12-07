@@ -53,6 +53,8 @@ struct Effect {
     slot: Option<usize>,
     status: EffectStatus,
     loading: bool,
+    /// Control values already sent with the in-flight Add request.
+    sent_params: BTreeMap<String, f32>,
     crashes: Vec<Instant>,
 }
 
@@ -93,6 +95,7 @@ pub struct Fx {
     changed: bool,
     log_file: Option<PathBuf>,
     plugin_state_dir: Option<PathBuf>,
+    editor_errors: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for Fx {
@@ -129,6 +132,7 @@ impl Fx {
             changed: true,
             log_file: None,
             plugin_state_dir: None,
+            editor_errors: Vec::new(),
         })
     }
 
@@ -228,6 +232,7 @@ impl Fx {
             slot: None,
             status: EffectStatus::Starting,
             loading: false,
+            sent_params: BTreeMap::new(),
             crashes: Vec::new(),
         }
     }
@@ -447,12 +452,13 @@ impl Fx {
     }
 
     /// The `add` message for effect `i`, unless it cannot be loaded.
-    fn add_msg(&self, i: usize) -> Option<ToHost> {
-        let e = &self.effects[i];
+    fn add_msg(&mut self, i: usize) -> Option<ToHost> {
+        let e = &mut self.effects[i];
         if e.failed() {
             return None;
         }
         let path = self.catalog.find(&e.spec.plugin)?.path.clone();
+        e.sent_params.clone_from(&e.spec.params);
         Some(ToHost::Add {
             id: e.spec.id.clone(),
             plugin: e.spec.plugin.clone(),
@@ -577,6 +583,10 @@ impl Fx {
         });
         self.changed = true;
         Ok(())
+    }
+
+    pub fn take_editor_errors(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.editor_errors)
     }
 
     pub fn open_editor(&mut self, id: &str) -> Result<(), String> {
@@ -923,12 +933,24 @@ impl Fx {
             FromHost::Log { message } => tracing::warn!("{message}"),
             // the lane's latency moves the graph's delay compensation
             FromHost::Latency { .. } => self.changed = true,
+            FromHost::EditorFailed { id, error } => {
+                if let Some(info) = self
+                    .effects
+                    .iter()
+                    .find(|e| e.spec.id == id)
+                    .and_then(|effect| effect.info.as_ref())
+                {
+                    tracing::warn!(plugin = %info.name, %error, "could not open plugin editor");
+                    self.editor_errors.push((info.name.clone(), error));
+                }
+            }
             FromHost::Added {
                 id,
                 slot,
                 mut info,
                 values,
                 latency,
+                restored_state,
             } => {
                 hints::apply(&mut info);
                 if let Some(e) = self.effects.iter_mut().find(|e| e.spec.id == id) {
@@ -936,13 +958,17 @@ impl Fx {
                     e.latency = latency;
                     e.slot = Some(slot);
                     e.values = values;
+                    let sent_params = std::mem::take(&mut e.sent_params);
                     let pending: Vec<_> = info
                         .params
                         .iter()
                         .zip(&mut e.values)
                         .filter_map(|(param, current)| {
                             let &requested = e.spec.params.get(&param.key)?;
-                            if *current == requested {
+                            if *current == requested
+                                || (restored_state
+                                    && sent_params.get(&param.key) == Some(&requested))
+                            {
                                 return None;
                             }
                             *current = requested;
@@ -991,5 +1017,48 @@ impl Fx {
 impl Drop for Fx {
     fn drop(&mut self) {
         self.stop_host();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_state_keeps_editor_values_and_replays_edits_made_during_load() {
+        let info: PluginInfo = serde_json::from_value(serde_json::json!({
+            "reference": "vst3:test",
+            "format": "vst3",
+            "name": "Test",
+            "path": "/test.vst3",
+            "audio_inputs": 2,
+            "audio_outputs": 2,
+            "params": [
+                {"key": "1", "name": "Cutoff", "min": 0.0, "max": 1.0, "default": 0.5},
+                {"key": "2", "name": "Resonance", "min": 0.0, "max": 1.0, "default": 0.5}
+            ]
+        }))
+        .unwrap();
+        let mut fx = Fx::new(PathBuf::new(), None).unwrap();
+        fx.catalog.plugins.push(info.clone());
+        fx.effects.push(Fx::new_effect(EffectSpec {
+            id: "synth".into(),
+            plugin: info.reference.clone(),
+            enabled: true,
+            params: BTreeMap::from([("1".into(), 0.2), ("2".into(), 0.3)]),
+        }));
+        assert!(fx.add_msg(0).is_some());
+        fx.effects[0].spec.params.insert("2".into(), 0.7);
+
+        fx.on_message(FromHost::Added {
+            id: "synth".into(),
+            slot: 0,
+            info,
+            values: vec![0.8, 0.9],
+            latency: 0,
+            restored_state: true,
+        });
+
+        assert_eq!(fx.effects[0].values, vec![0.8, 0.7]);
     }
 }

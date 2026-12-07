@@ -1236,6 +1236,8 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
 #[test]
 #[ignore = "requires a native Vital VST3 bundle in MICO_TEST_VITAL_VST3"]
 fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
+    use mico_ipc::{Event, Topic};
+
     let bundle =
         PathBuf::from(std::env::var_os("MICO_TEST_VITAL_VST3").expect("set Vital.vst3 path"));
     let stack = stack().expect("private PipeWire tools are required");
@@ -1248,7 +1250,11 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .spawn_micod_with(
             &micod_bin(),
             &config(""),
-            &[("MICO_PLUGIN_PATH", path), ("MICO_PLUGIN_PATH_ONLY", "1")],
+            &[
+                ("MICO_PLUGIN_PATH", path),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+                ("DISPLAY", ""),
+            ],
         )
         .unwrap();
     assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
@@ -1268,6 +1274,27 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         }),
         "Vital did not start: {}",
         d.log()
+    );
+    c.request(Request::Subscribe {
+        topics: vec![Topic::State],
+    })
+    .unwrap();
+    assert!(matches!(
+        c.request(Request::OpenPluginEditor {
+            effect: vital.id.clone(),
+        })
+        .unwrap(),
+        Response::Ok
+    ));
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                c.next_event(Some(Duration::from_millis(100))).unwrap(),
+                Some(Event::PluginEditorFailed { plugin, error })
+                    if plugin == "Vital" && error.contains("X11")
+            )
+        }),
+        "the editor failure did not reach the client"
     );
     assert!(matches!(
         c.request(Request::AddVoiceVocoder {

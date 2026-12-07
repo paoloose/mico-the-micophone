@@ -116,6 +116,12 @@ pub enum FromHost {
         /// Current values of all params, in `info.params` order.
         values: Vec<f32>,
         latency: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restored_state: bool,
+    },
+    EditorFailed {
+        id: String,
+        error: String,
     },
     Failed {
         id: String,

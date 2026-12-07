@@ -306,6 +306,9 @@ impl MicoApp {
                     self.fx.effects = effects;
                     self.ws.fx_known = true;
                 }
+                Incoming::Event(Event::PluginEditorFailed { plugin, error }) => {
+                    self.toast(format!("Could not open {plugin}: {error}"));
+                }
                 Incoming::Event(Event::PluginsScanned) => {
                     if self.fx.picker_open {
                         self.link.send(Request::ListPlugins);

@@ -26,7 +26,7 @@ pub fn load(
     path: &str,
     params: &BTreeMap<String, f32>,
 ) -> Result<Box<dyn Effect>, String> {
-    load_instance(reference, path, params, None)
+    load_instance(reference, path, params, None).map(|(effect, _)| effect)
 }
 
 fn load_instance(
@@ -34,12 +34,13 @@ fn load_instance(
     path: &str,
     params: &BTreeMap<String, f32>,
     state: Option<std::path::PathBuf>,
-) -> Result<Box<dyn Effect>, String> {
+) -> Result<(Box<dyn Effect>, bool), String> {
     let (format, rest) =
         split_reference(reference).ok_or_else(|| format!("bad plugin reference '{reference}'"))?;
     if format == PluginFormat::Vst3 {
         let mut plugin = crate::vst3::Vst3Plugin::load(Path::new(path), reference, state)?;
-        if !plugin.restored_state() {
+        let restored_state = plugin.restored_state();
+        if !restored_state {
             for (index, key) in plugin
                 .info()
                 .params
@@ -54,7 +55,7 @@ fn load_instance(
                 }
             }
         }
-        return Ok(Box::new(plugin));
+        return Ok((Box::new(plugin), restored_state));
     }
     let initial: HashMap<String, f32> = params.iter().map(|(k, v)| (k.clone(), *v)).collect();
     let mut e: Box<dyn Effect> = match format {
@@ -71,7 +72,7 @@ fn load_instance(
             }
         }
     }
-    Ok(e)
+    Ok((e, false))
 }
 
 /// Real-time priority asked for (rtkit's usual maximum is 20).
@@ -321,7 +322,7 @@ pub fn run() -> Result<(), String> {
                     let loaded = load_instance(&plugin, &path, &params, state);
                     region.set_current(None);
                     match loaded {
-                        Ok(mut effect) => {
+                        Ok((mut effect, restored_state)) => {
                             let info = effect.info().clone();
                             let values = effect.values();
                             let latency = effect.latency();
@@ -358,6 +359,7 @@ pub fn run() -> Result<(), String> {
                                     info,
                                     values,
                                     latency,
+                                    restored_state,
                                 },
                             );
                         }
@@ -447,8 +449,8 @@ pub fn run() -> Result<(), String> {
                         .ok_or_else(|| "the plugin has no native editor".to_string())
                         .and_then(|main| main.open_editor());
                     region.set_current(None);
-                    if let Err(message) = result {
-                        send(&mut writer, &FromHost::Log { message });
+                    if let Err(error) = result {
+                        send(&mut writer, &FromHost::EditorFailed { id, error });
                     }
                 }
                 ToHost::Shutdown => break,

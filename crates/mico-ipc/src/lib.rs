@@ -627,6 +627,10 @@ pub enum Event {
     Effects {
         effects: Vec<EffectInfo>,
     },
+    PluginEditorFailed {
+        plugin: String,
+        error: String,
+    },
     /// A plugin scan finished (ask `list_plugins` for the result).
     PluginsScanned,
     /// Every playback instance, after any start, end or change.
