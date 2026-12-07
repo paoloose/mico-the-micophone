@@ -1,6 +1,8 @@
 //! End to end: the real window (driven through AccessKit, like a user or a screen reader)
 //! talking to the real `micod` on a private PipeWire, with real plugins. What the window does
 //! is checked where it matters: in the daemon's state and in the audio that reaches Mico Mic.
+//! Controls on the Patch canvas are activated through their accessibility actions (the canvas
+//! zooms, and egui reports their positions before its transform).
 //!
 //! Skipped when the PipeWire tools are missing. The LSP part needs
 //! `sh scripts/fetch-test-plugins.sh`.
@@ -9,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::{By, Queryable};
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use mico_gui::{MicoApp, SocketLink};
 use mico_ipc::{Client, EffectStatus, Request, Response};
 use mico_testkit::signal::{sine, tone_db};
@@ -21,7 +23,7 @@ const CONFIG: &str = "config_version = 1\n[audio]\nmic = \"test_mic\"\nmonitor =
 fn window(socket: &Path) -> Harness<'static, MicoApp> {
     let app = MicoApp::new(Box::new(SocketLink::new(socket.to_path_buf())));
     Harness::builder()
-        .with_size(egui::Vec2::new(720.0, 1400.0))
+        .with_size(egui::Vec2::new(1280.0, 900.0))
         .build_ui_state(|ui, app: &mut MicoApp| app.draw(ui), app)
 }
 
@@ -56,26 +58,31 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// Opens the plugin picker and types into its search box.
-fn search_picker(h: &mut Harness<'static, MicoApp>, query: &str) {
+/// Opens the add menu and types into its search box.
+fn search_add_menu(h: &mut Harness<'static, MicoApp>, query: &str) {
     settle(h);
-    h.get_by_label("Add section").click();
-    settle(h);
-    h.get_by_label("Plugin…").click();
-    run_until(h, 5, "the picker", |h| {
-        h.query_by_label("Search plugins").is_some()
+    show_tab(h, "Patch");
+    h.get_by_label("Add").click();
+    run_until(h, 5, "the add menu", |h| {
+        h.query_by_label("Search modules").is_some()
     });
     settle(h);
-    let search = h.get_by_label("Search plugins");
-    search.click();
-    search.type_text(query);
+    h.get_by_label("Search modules").type_text(query);
+    settle(h);
 }
 
-fn add_button(name: &str) -> By<'static> {
-    let label = format!("{name} Add");
+/// A row of the add menu whose name starts with `name`.
+fn menu_entry(name: &str) -> By<'static> {
+    let name = name.to_string();
     By::new()
         .role(egui::accesskit::Role::Button)
-        .predicate(move |n| n.label().as_deref() == Some(label.as_str()))
+        .predicate(move |n| n.label().is_some_and(|l| l.starts_with(&name)))
+}
+
+fn show_tab(h: &mut Harness<'static, MicoApp>, name: &str) {
+    h.get(By::new().role(egui::accesskit::Role::Tab).label(name))
+        .click();
+    settle(h);
 }
 
 /// Lets the window catch up with what the daemon sent, as a person looks at the screen before
@@ -96,8 +103,15 @@ fn effects(c: &mut Client) -> Vec<mico_ipc::EffectInfo> {
     }
 }
 
+fn graph(c: &mut Client) -> mico_graph::Graph {
+    match c.request(Request::GetGraph).unwrap() {
+        Response::Graph(info) => info.graph,
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
-fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
+fn the_window_imports_and_plays_a_clip_and_patches_real_effects() {
     if !AudioStack::available(StackOptions::default().kind) {
         eprintln!("PipeWire tools not available; skipping");
         return;
@@ -119,7 +133,7 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
     let mut h = window(&d.socket);
     run_until(&mut h, 10, "connected", |h| {
-        h.query_by_label("Ready").is_some()
+        h.query_by_label("Ready").is_some() && h.query_by_label("Microphone module").is_some()
     });
 
     // --- import a clip by dropping a file on the window, then play it from its pad
@@ -128,6 +142,7 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(Dropped(wav.clone())));
+    show_tab(&mut h, "Soundboard");
     run_until(&mut h, 15, "the beep pad", |h| {
         h.state()
             .clips
@@ -136,7 +151,10 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
             && h.query_by_label("beep").is_some()
     });
     settle(&mut h);
-    h.get_by_label("beep").click();
+    let pad = By::new()
+        .role(egui::Role::Button)
+        .predicate(|n| n.label().as_deref() == Some("beep"));
+    h.get(pad.clone()).click();
     let mut c = Client::connect(&d.socket, "e2e").unwrap();
     let playing = |c: &mut Client| match c.request(Request::ListPlaybacks).unwrap() {
         Response::Playbacks { playbacks } => playbacks,
@@ -144,12 +162,8 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     };
     run_until(&mut h, 2, "first pad play", |_| playing(&mut c).len() == 1);
     let first = playing(&mut c)[0].id;
-    h.get(
-        By::new()
-            .role(egui::Role::Button)
-            .predicate(|n| n.label().as_deref() == Some("beep")),
-    )
-    .click();
+    settle(&mut h);
+    h.get(pad).click();
     run_until(&mut h, 2, "both pad instances", |_| {
         let voices = playing(&mut c);
         voices.len() == 2 && voices.iter().any(|v| v.id == first)
@@ -162,42 +176,57 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
         d.log()
     );
 
-    // --- add Mico's own Input Sensitivity through the picker, searching like a user would
+    // --- add Mico's Input Sensitivity with a preset from the add menu, then put it on the
+    // microphone's cable from its module menu
     let gate = "clap:site.paoloose.apps.mico.input-sensitivity";
-    assert!(
-        c.request(Request::AddEffectWithPreset {
-            plugin: gate.into(),
-            preset: "unknown".into(),
-        })
-        .is_err()
-    );
     assert!(effects(&mut c).is_empty());
-    search_picker(&mut h, "sensitivity");
-    run_until(&mut h, 10, "preset menu", |h| {
-        h.query_by_label("Presets").is_some()
+    search_add_menu(&mut h, "automatic threshold");
+    run_until(&mut h, 10, "the preset in the add menu", |h| {
+        h.query(menu_entry("Input Sensitivity · Automatic threshold"))
+            .is_some()
     });
-    settle(&mut h);
-    h.get_by_label("Presets").click();
-    run_until(&mut h, 5, "automatic preset", |h| {
-        h.query_by_label("Automatic threshold").is_some()
-    });
-    h.get_by_label("Automatic threshold").click();
+    h.key_press(egui::Key::Enter);
     run_until(&mut h, 10, "Input Sensitivity running", |_| {
         effects(&mut c).iter().any(|e| {
             e.plugin == gate && e.status == EffectStatus::Running && e.values.get(1) == Some(&1.0)
         })
     });
-    run_until(&mut h, 5, "its card", |h| {
-        h.query_all_by_label("Threshold").count() > 0
+    let id = effects(&mut c)[0].id.clone();
+    assert!(
+        graph(&mut c)
+            .links
+            .iter()
+            .all(|l| l.from.node != id && l.to.node != id),
+        "added unconnected"
+    );
+    run_until(&mut h, 5, "its module", |h| {
+        h.query_by_label("Input Sensitivity actions").is_some()
+    });
+    settle(&mut h);
+    h.get_by_label("Input Sensitivity actions")
+        .click_accesskit();
+    settle(&mut h);
+    h.get_by_label("Put on a cable").click();
+    settle(&mut h);
+    h.get_by_label("Microphone to Mico Mic").click();
+    run_until(&mut h, 5, "the gate on the mic's cable", |_| {
+        let g = graph(&mut c);
+        g.reaches(&mico_graph::Endpoint::new("mic", "out"), &id)
+            && g.reaches(&mico_graph::Endpoint::new(&id, "out"), mico_graph::CALL)
+            && mico_graph::mic_chain(&g).is_ok_and(|chain| chain == [id.clone()])
     });
 
     // --- a real community plugin from a big bundle: LSP Compressor Mono
-    search_picker(&mut h, "compressor mono");
+    search_add_menu(&mut h, "compressor mono");
     run_until(&mut h, 10, "the install link for a missing effect", |h| {
-        h.query_by_label("How to install").is_some()
+        h.query(menu_entry("Compressor Mono")).is_some_and(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.contains("how to install"))
+        })
     });
-    let add = add_button("Compressor Mono");
-    assert!(h.query(add.clone()).is_none());
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
     if let Some(lsp) = lsp {
         let cli = bins::mico_bin_dir().join("mico");
         let result = stack
@@ -211,18 +240,21 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+        search_add_menu(&mut h, "compressor mono");
         run_until(&mut h, 20, "the installed compressor", |h| {
-            h.query(add.clone()).is_some()
+            h.query(menu_entry("Compressor Mono")).is_some_and(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| !l.contains("how to install"))
+            })
         });
-        settle(&mut h);
-        assert_eq!(h.query_all(add.clone()).count(), 1);
-        h.get(add).click();
+        h.key_press(egui::Key::Enter);
         run_until(&mut h, 15, "Compressor Mono running", |_| {
             effects(&mut c)
                 .iter()
                 .any(|e| e.name == "Compressor Mono" && e.status == EffectStatus::Running)
         });
-        run_until(&mut h, 5, "its controls", |h| {
+        run_until(&mut h, 5, "its controls in its module", |h| {
             h.query_all_by_label("Ratio").count() > 0
         });
     }
@@ -233,10 +265,6 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
     assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
     if test_lsp {
         let cli = bins::mico_bin_dir().join("mico");
-        search_picker(&mut h, "compressor mono");
-        run_until(&mut h, 5, "catalog before removal", |h| {
-            h.query(add_button("Compressor Mono")).is_some()
-        });
         let result = stack
             .cmd(&cli)
             .args(["plugin", "remove", "lsp-plugins.clap"])
@@ -247,24 +275,20 @@ fn the_window_imports_and_plays_a_clip_and_adds_real_effects() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        run_until(&mut h, 10, "hot removal", |h| {
+        run_until(&mut h, 10, "hot removal", |_| {
             let active = effects(&mut c);
-            h.query_by_label("How to install").is_some()
-                && active.iter().any(|effect| {
-                    effect.plugin == "clap:in.lsp-plug.compressor_mono"
-                        && effect.status == EffectStatus::Missing
-                })
-                && active
-                    .iter()
-                    .any(|effect| effect.plugin == gate && effect.status == EffectStatus::Running)
+            active.iter().any(|effect| {
+                effect.plugin == "clap:in.lsp-plug.compressor_mono"
+                    && effect.status == EffectStatus::Missing
+            }) && active
+                .iter()
+                .any(|effect| effect.plugin == gate && effect.status == EffectStatus::Running)
         });
     }
 }
 
 #[test]
-fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
-    use mico_gui::desktop::SectionId;
-
+fn moving_modules_keeps_the_sound_and_live_edits_change_it() {
     if !AudioStack::available(StackOptions::default().kind) {
         eprintln!("PipeWire tools not available; skipping");
         return;
@@ -276,9 +300,8 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
     let d = stack
         .spawn_micod_with(&bins::micod(), CONFIG, &[("MICO_PLUGIN_PATH_ONLY", "1")])
         .unwrap();
-    let mut c = Client::connect(&d.socket, "workspace-routing-e2e").unwrap();
+    let mut c = Client::connect(&d.socket, "patch-e2e").unwrap();
     let mut h = window(&d.socket);
-    h.set_size(egui::Vec2::new(1280.0, 800.0));
     run_until(&mut h, 10, "connected", |h| {
         h.query_by_label("Ready").is_some()
     });
@@ -297,18 +320,15 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
             other => panic!("cannot add Input Sensitivity: {other:?}\n{}", d.log()),
         }
     };
-    run_until(&mut h, 10, "gate running", |h| {
+    run_until(&mut h, 10, "gate module", |h| {
         h.state()
             .fx
             .effects
             .iter()
             .any(|e| e.id == id && e.status == EffectStatus::Running)
+            && h.query_by_label("Input Sensitivity module").is_some()
     });
-    let before = |c: &mut Client| match c.request(Request::GetGraph).unwrap() {
-        Response::Graph(info) => info.graph,
-        other => panic!("{other:?}"),
-    };
-    let active = before(&mut c);
+    let active = graph(&mut c);
     let record = || {
         let samples = stack.record("mico_mic", 0.8, false).unwrap();
         let samples = &samples[0];
@@ -319,63 +339,60 @@ fn workspace_arrangement_preserves_audio_and_routing_edits_change_it() {
         original > -18.0,
         "expected audible mic, got {original:.1} dB"
     );
-    let section = SectionId::Plugin(id);
-    let cell = |h: &Harness<'static, MicoApp>| h.state().layout().get(&section).unwrap().cell;
-    let old = cell(&h);
+
+    // move the module with the keyboard: presentation only
     settle(&mut h);
-    h.get_by_label("Input Sensitivity").click();
-    h.run_steps(2);
-    assert_eq!(h.state().ws.focus.as_ref(), Some(&section));
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
-    h.run_steps(2);
-    let resized = cell(&h);
-    assert_eq!(resized.w + 1, old.w);
-    let from = h.get_by_label("Input Sensitivity").rect().center();
-    let to = h.get_by_label("Now Playing").rect().center();
-    h.hover_at(from);
-    h.step();
-    h.drag_at(from);
-    h.step();
-    h.hover_at(from.lerp(to, 0.5));
-    h.run_steps(2);
-    h.hover_at(to);
-    h.run_steps(2);
-    h.drop_at(to);
-    h.run_steps(2);
-    assert_ne!(cell(&h).y, resized.y);
-    assert_eq!(before(&mut c), active);
+    h.get_by_label("Input Sensitivity module").click_accesskit();
+    settle(&mut h);
+    let at = |h: &Harness<'static, MicoApp>| h.state().patch_position(&id);
+    let old = at(&h);
+    h.key_press(egui::Key::ArrowRight);
+    h.key_press(egui::Key::ArrowDown);
+    settle(&mut h);
+    let moved = at(&h);
+    assert_eq!(moved - old, egui::vec2(10.0, 10.0));
+    assert_eq!(graph(&mut c), active);
     let rearranged = record();
     assert!(
         (rearranged - original).abs() < 1.0,
-        "moving the plugin changed the mic from {original:.1} to {rearranged:.1} dB"
+        "moving the module changed the mic from {original:.1} to {rearranged:.1} dB"
     );
-    settle(&mut h);
-    h.get_by_label("Routing").click();
-    run_until(&mut h, 5, "routing canvas", |h| {
-        h.query_by_label("Active routing").is_some()
+
+    // turn the microphone off with its light: live, no new revision
+    h.get_by_label("Microphone on").click_accesskit();
+    run_until(&mut h, 5, "microphone off", |_| {
+        graph(&mut c).node("mic").is_some_and(|n| !n.enabled)
     });
-    h.get_by_label("Cable").click();
-    h.run_steps(3);
-    h.get_by_label("Call mix · Output to Mico Mic · Input")
-        .click();
-    h.run_steps(3);
-    h.get_by_label("Disconnect / remove").click();
-    h.run_steps(3);
-    assert_eq!(before(&mut c), active, "the draft changed live routing");
-    h.get_by_label("Apply").click();
-    run_until(&mut h, 5, "routing applied", |_| {
-        before(&mut c).link("call-out").is_none()
+    assert_eq!(graph(&mut c).revision, active.revision);
+    let muted = record();
+    assert!(
+        muted < -60.0,
+        "a disabled microphone still sounds at {muted:.1} dB"
+    );
+    h.get_by_label("Undo").click();
+    run_until(&mut h, 5, "microphone on again", |_| {
+        graph(&mut c).node("mic").is_some_and(|n| n.enabled)
+    });
+
+    // disconnect the gate from its module menu: the mic no longer reaches Mico Mic
+    settle(&mut h);
+    h.get_by_label("Input Sensitivity actions")
+        .click_accesskit();
+    settle(&mut h);
+    h.get_by_label("Disconnect").click();
+    run_until(&mut h, 5, "gate disconnected", |_| {
+        !graph(&mut c).reaches(&mico_graph::Endpoint::new("mic", "out"), mico_graph::CALL)
     });
     let rewired = record();
     assert!(
         rewired < -60.0,
-        "disconnected output still carries mic at {rewired:.1} dB"
+        "a disconnected mic still reaches Mico Mic at {rewired:.1} dB"
     );
 }
 
 #[test]
 #[ignore = "requires a native Vital VST3 bundle in MICO_TEST_VITAL_VST3"]
-fn adds_vital_and_sets_up_the_voice_vocoder_from_the_picker() {
+fn adds_vital_and_sets_up_the_voice_vocoder() {
     let bundle = std::path::PathBuf::from(
         std::env::var_os("MICO_TEST_VITAL_VST3").expect("set the path to Vital.vst3"),
     );
@@ -400,39 +417,22 @@ fn adds_vital_and_sets_up_the_voice_vocoder_from_the_picker() {
     run_until(&mut h, 10, "connected", |h| {
         h.query_by_label("Ready").is_some()
     });
-    search_picker(&mut h, "Vital");
-    let vital = By::new()
-        .role(egui::accesskit::Role::Button)
-        .predicate(|n| {
-            n.label()
-                .is_some_and(|label| label.trim_start().starts_with("Vital"))
-        });
-    run_until(&mut h, 20, "Vital in the picker", |h| {
-        h.query(vital.clone()).is_some()
+    search_add_menu(&mut h, "Vital");
+    run_until(&mut h, 20, "Vital in the add menu", |h| {
+        h.query(menu_entry("Vital")).is_some()
     });
-    settle(&mut h);
-    h.get(vital).click();
+    h.key_press(egui::Key::Enter);
     run_until(&mut h, 10, "Vital controls", |h| {
         h.query_by_label("Set up voice vocoder").is_some()
     });
     settle(&mut h);
-    h.get_by_label("Set up voice vocoder").click();
-    run_until(&mut h, 10, "vocoder inspector", |h| {
-        h.query_by_label("Replace dry mic in call").is_some()
-    });
-    settle(&mut h);
-    h.get_by_label("Replace dry mic in call").click();
-    settle(&mut h);
-    h.get_by_label("Apply").click();
-
+    h.get_by_label("Set up voice vocoder").click_accesskit();
     let mut c = Client::connect(&d.socket, "vital-gui-test").unwrap();
-    run_until(&mut h, 10, "vocoded call routing applied", |_| {
-        let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
-            return false;
-        };
-        info.graph
-            .link("mic-call")
-            .and_then(|link| info.graph.node(&link.from.node))
-            .is_some_and(|node| matches!(node.kind, mico_graph::NodeKind::Vocoder { .. }))
+    run_until(&mut h, 10, "the vocoder patch", |_| {
+        let g = graph(&mut c);
+        g.nodes.iter().any(|n| {
+            matches!(n.kind, mico_graph::NodeKind::Vocoder { .. })
+                && g.links_to(&n.id).any(|l| l.to.port == "carrier")
+        })
     });
 }

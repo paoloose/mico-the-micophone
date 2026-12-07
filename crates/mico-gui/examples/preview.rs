@@ -1,12 +1,13 @@
 //! The window with made-up data and no daemon, for working on the look:
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
-//! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
-//! picker open), `session` (Session details), `inspector` (the first
-//! plugin in its own window), `routing` (Routing view, with an application source), `detached` (Routing in its own window),
-//! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
-//! playing), two Input Sensitivity instances with different thresholds (the second
-//! bypassed). The layout is kept in memory only. Nothing here touches the sound server.
+//! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
+//! application source on the Patch), `spawn` (the add menu open), `board` (the Soundboard
+//! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
+//! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
+//! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
+//! instances with different thresholds (the second bypassed). Edits on the Patch apply to a
+//! fake daemon in memory; nothing here touches the sound server.
 
 use std::time::Instant;
 
@@ -22,6 +23,8 @@ struct Fake {
     sent_initial: bool,
     on: bool,
     replies: Vec<Incoming>,
+    /// The patch as edited in this preview.
+    patch: Option<mico_ipc::GraphInfo>,
 }
 
 fn dev(name: &str, desc: &str, class: &str, api: &str) -> Device {
@@ -64,6 +67,13 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
 }
 
 impl Fake {
+    fn current(&mut self) -> mico_ipc::GraphInfo {
+        if self.patch.is_none() {
+            self.patch = Some(self.graph());
+        }
+        self.patch.clone().expect("just set")
+    }
+
     fn graph(&self) -> mico_ipc::GraphInfo {
         let mut graph = mico_graph::default_graph();
         if !self.has("nofx") {
@@ -80,7 +90,7 @@ impl Fake {
             name: "Browser".into(),
             title: Some("Music tab".into()),
         }];
-        if self.has("routing") || self.has("detached") {
+        if self.has("apps") {
             graph.nodes.push(mico_graph::Node::new(
                 "browser",
                 mico_graph::NodeKind::Application {
@@ -260,9 +270,33 @@ impl DaemonLink for Fake {
             Request::ListPlugins => self
                 .replies
                 .push(Incoming::Reply(Response::Plugins(plugin_list()))),
-            Request::GetGraph => self
-                .replies
-                .push(Incoming::Reply(Response::Graph(self.graph()))),
+            Request::GetGraph => {
+                let g = self.current();
+                self.replies.push(Incoming::Reply(Response::Graph(g)))
+            }
+            Request::ApplyGraph { mut graph, .. } => {
+                let mut info = self.current();
+                graph.revision = info.graph.revision + 1;
+                info.graph = graph;
+                self.patch = Some(info.clone());
+                self.replies.push(Incoming::GraphApplied(Ok(info)));
+            }
+            Request::SetNode { node, patch } => {
+                let mut info = self.current();
+                if let Some(n) = info.graph.node_mut(&node) {
+                    if let Some(on) = patch.enabled {
+                        n.enabled = on;
+                    }
+                    if let Some(db) = patch.gain_db {
+                        n.kind.set_gain_db(db);
+                    }
+                    if let Some(label) = patch.label {
+                        n.label = label;
+                    }
+                }
+                self.patch = Some(info.clone());
+                self.replies.push(Incoming::Reply(Response::Graph(info)));
+            }
             Request::Doctor => self
                 .replies
                 .push(Incoming::Reply(Response::Doctor { report: doctor() })),
@@ -292,7 +326,7 @@ impl DaemonLink for Fake {
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
             }));
-            out.push(Incoming::Event(Event::Graph(self.graph())));
+            out.push(Incoming::Event(Event::Graph(self.current())));
             out.push(Incoming::Event(Event::Banks {
                 names: vec!["Cues".into(), "Music".into()],
             }));
@@ -468,22 +502,20 @@ fn main() -> eframe::Result {
                 started: Instant::now(),
                 sent_initial: false,
                 replies: vec![],
+                patch: None,
             }));
             for mode in &modes {
                 match mode.as_str() {
-                    "picker" => {
-                        app.fx.picker_open = true;
+                    "spawn" => {
                         app.fx.plugins = Some(plugin_list());
+                        app.open_add_menu(egui::pos2(520.0, 160.0));
                     }
                     "session" => app.session_open = true,
                     "inspector" => {
                         app.fx.inspectors.insert("B".into());
                     }
-                    "routing" => app.view = mico_gui::shell::View::Routing,
-                    "detached" => {
-                        app.view = mico_gui::shell::View::Routing;
-                        app.routing_detached = true;
-                    }
+                    "board" => app.view = mico_gui::shell::View::Board("board".into()),
+                    "settings" => app.view = mico_gui::shell::View::Settings,
                     _ => {}
                 }
             }

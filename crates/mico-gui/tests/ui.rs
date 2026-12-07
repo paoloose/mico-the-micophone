@@ -1,5 +1,11 @@
 //! UI tests: the window is driven through AccessKit (like a screen reader would) against a
 //! mock daemon connection that records the requests it is asked to send.
+//!
+//! Controls on the Patch canvas are activated through their accessibility actions: the canvas
+//! zooms, and egui reports their positions before its transform.
+//!
+//! The Patch is the default tab: modules with their controls, an on/off light each, the
+//! add menu, cables between ports. Each Soundboard has its own tab with its pads.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -7,11 +13,11 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
-use mico_gui::desktop::{Cell, Desktop, Layout, SectionId};
+use mico_graph::{Endpoint, Graph, Node, NodeKind};
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
-    ClipInfo, Device, EffectInfo, EffectStatus, Event, Level, MuteTarget, ParamInfo, ParamKind,
-    Request, Response, RetriggerName, Status, Switch, Target, Widget,
+    ClipInfo, Device, EffectInfo, EffectStatus, Event, GraphInfo, Level, NodePatch, ParamInfo,
+    ParamKind, Request, Response, RetriggerName, Status, Target, Widget,
 };
 
 #[derive(Clone, Default)]
@@ -173,29 +179,358 @@ fn thresholds() -> By<'static> {
         .role(egui::accesskit::Role::Slider)
 }
 
-fn plugin(id: &str) -> SectionId {
-    SectionId::Plugin(id.into())
+/// The default patch with the two gates on the mic (Gate, then Gate 2, which is off).
+fn patch() -> Graph {
+    let mut g = mico_graph::default_graph();
+    for (i, (id, name, on)) in [("B", "Gate", true), ("C", "Gate 2", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut n = Node::new(
+            id,
+            NodeKind::plugin("clap:site.paoloose.apps.mico.input-sensitivity"),
+        )
+        .labelled(name);
+        n.enabled = on;
+        mico_graph::chain_insert(&mut g, i, n).unwrap();
+    }
+    g
 }
 
-fn loaded(mock: &Mock, consumers: u32) -> Harness<'static, MicoApp> {
+fn graph_info(graph: Graph) -> GraphInfo {
+    GraphInfo {
+        graph,
+        latency_ms: 6.8,
+        problems: vec![],
+        applications: vec![],
+    }
+}
+
+fn loaded_with(
+    mock: &Mock,
+    consumers: u32,
+    graph: Graph,
+    clips: Vec<ClipInfo>,
+) -> Harness<'static, MicoApp> {
     mock.push(Incoming::Event(Event::Status(status(consumers, vec![]))));
-    mock.push(Incoming::Event(Event::Clips {
-        clips: vec![clip("A1", "airhorn"), clip("B2", "bruh")],
-    }));
+    mock.push(Incoming::Event(Event::Clips { clips }));
     mock.push(Incoming::Event(Event::Devices {
         devices: vec![
             dev("alsa_input.snowball", "Blue Snowball", "source", "alsa"),
             dev("bluez_output.q30", "soundcore Q30", "sink", "bluez5"),
         ],
     }));
+    mock.push(Incoming::Event(Event::Graph(graph_info(graph))));
+    with_gates(mock);
     harness(mock)
+}
+
+fn loaded(mock: &Mock, consumers: u32) -> Harness<'static, MicoApp> {
+    loaded_with(
+        mock,
+        consumers,
+        patch(),
+        vec![clip("A1", "airhorn"), clip("B2", "bruh")],
+    )
+}
+
+/// Shows the Soundboard tab called `name`.
+fn tab(h: &mut Harness<'static, MicoApp>, name: &str) {
+    h.get(By::new().role(egui::accesskit::Role::Tab).label(name))
+        .click();
+    h.run_steps(3);
+}
+
+/// The last `apply_graph` sent.
+fn applied(mock: &Mock) -> Graph {
+    mock.sent()
+        .into_iter()
+        .rev()
+        .find_map(|r| match r {
+            Request::ApplyGraph { graph, .. } => Some(graph),
+            _ => None,
+        })
+        .expect("an apply_graph was sent")
+}
+
+/// Answers the last `apply_graph` as the daemon would.
+fn accept(mock: &Mock, h: &mut Harness<'static, MicoApp>) {
+    let mut g = applied(mock);
+    g.revision += 1;
+    mock.push(Incoming::GraphApplied(Ok(graph_info(g))));
+    h.run_steps(3);
+}
+
+fn set_nodes(mock: &Mock) -> Vec<(String, NodePatch)> {
+    mock.sent()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::SetNode { node, patch } => Some((node, patch)),
+            _ => None,
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ patch
+
+#[test]
+fn the_patch_shows_every_node_as_a_module() {
+    let mock = Mock::default();
+    let h = loaded(&mock, 0);
+    for name in [
+        "Microphone",
+        "Gate",
+        "Gate 2",
+        "Soundboard",
+        "Mico Mic",
+        "Headphones",
+    ] {
+        h.get_by_label(&format!("{name} module"));
+    }
+    // plugin controls are inside their modules
+    assert_eq!(h.query_all(thresholds()).count(), 2);
+    // cables end at labelled ports
+    h.get_by_label("Microphone output");
+    h.get_by_label("Mico Mic input");
+}
+
+#[test]
+fn the_light_turns_a_node_off_and_on() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Headphones on").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(
+        set_nodes(&mock),
+        vec![(
+            "headphones".to_string(),
+            NodePatch {
+                enabled: Some(false),
+                ..NodePatch::default()
+            }
+        )]
+    );
+    // the bypassed gate shows as off and turns on
+    let gate2 = h.get_by_label("Gate 2 on");
+    assert_eq!(
+        gate2.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    gate2.click_accesskit();
+    h.run_steps(2);
+    assert!(set_nodes(&mock).contains(&(
+        "C".to_string(),
+        NodePatch {
+            enabled: Some(true),
+            ..NodePatch::default()
+        }
+    )));
+}
+
+#[test]
+fn a_level_changes_live_and_undo_restores_it() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    // the first Level bar is the microphone's
+    // canvas controls are used through their accessibility actions (as a screen reader does)
+    h.get_all_by_label("Level")
+        .next()
+        .unwrap()
+        .increment_accesskit();
+    h.run_steps(2);
+    let sent = set_nodes(&mock);
+    let (node, patch) = sent.last().expect("a level was sent");
+    assert_eq!(node, "mic");
+    assert!(patch.gain_db.unwrap() > 0.5, "{patch:?}");
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert_eq!(
+        set_nodes(&mock).last().unwrap(),
+        &(
+            "mic".to_string(),
+            NodePatch {
+                gain_db: Some(0.0),
+                ..NodePatch::default()
+            }
+        )
+    );
+}
+
+#[test]
+fn the_add_menu_adds_any_module_and_undo_takes_it_away() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    assert!(mock.sent().contains(&Request::ListPlugins));
+    h.get_by_label("Search modules").type_text("gain");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let g = applied(&mock);
+    let gain = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, NodeKind::Gain { .. }))
+        .expect("a Gain node");
+    assert!(g.links_to(&gain.id).next().is_none(), "added unconnected");
+    accept(&mock, &mut h);
+    h.get_by_label("Gain module");
+    // the module has a position (desktop.toml), so it stays where it was added
+    assert!(h.state().desktop.routing.contains_key(&gain.id));
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    assert!(
+        applied(&mock)
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.kind, NodeKind::Gain { .. }))
+    );
+}
+
+#[test]
+fn several_instances_of_one_plugin_are_added_with_their_own_names() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    mock.push(Incoming::Reply(Response::Plugins(mico_ipc::PluginList {
+        plugins: vec![mico_ipc::PluginInfo {
+            reference: "clap:test.delay".into(),
+            format: mico_ipc::PluginFormat::Clap,
+            name: "Delay".into(),
+            vendor: "Test".into(),
+            path: "/x/delay.clap".into(),
+            note_input: false,
+            native_editor: false,
+            audio_inputs: 2,
+            sidechain_inputs: 0,
+            audio_outputs: 2,
+            params: vec![],
+            meters: vec![],
+            unsupported: None,
+        }],
+        ..Default::default()
+    })));
+    for expected in ["Delay", "Delay 2"] {
+        h.get_by_label("Add").click();
+        h.run_steps(3);
+        h.get_by_label("Search modules").type_text("delay");
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let g = applied(&mock);
+        assert!(g.nodes.iter().any(|n| n.title() == expected), "{expected}");
+        accept(&mock, &mut h);
+    }
+}
+
+#[test]
+fn clicking_an_output_then_an_input_connects_them() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Microphone output").click_accesskit();
+    h.run_steps(2);
+    h.get_by_label("Headphones input").click_accesskit();
+    h.run_steps(2);
+    let g = applied(&mock);
+    assert!(g.reaches(&Endpoint::new("mic", "out"), "headphones"));
+    assert!(
+        g.links
+            .iter()
+            .any(|l| l.from == Endpoint::new("mic", "out") && l.to.node == "headphones")
+    );
+}
+
+#[test]
+fn delete_removes_the_selected_module_and_bridges_its_cables() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Gate 2 module").click_accesskit();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    let g = applied(&mock);
+    assert!(g.node("C").is_none());
+    assert!(
+        g.reaches(&Endpoint::new("B", "out"), "call"),
+        "the voice still reaches Mico Mic"
+    );
+    // Mico Mic cannot be deleted
+    let before = mock.sent().len();
+    accept(&mock, &mut h);
+    h.get_by_label("Mico Mic module").click_accesskit();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert!(
+        !mock.sent()[before..]
+            .iter()
+            .any(|r| matches!(r, Request::ApplyGraph { .. })),
+        "{:?}",
+        &mock.sent()[before..]
+    );
+}
+
+#[test]
+fn a_collapsed_module_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("desktop.toml");
+    let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
+    mock.push(Incoming::Event(Event::Graph(graph_info(patch()))));
+    with_gates(&mock);
+    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(path.clone());
+    let mut h = harness_with(app, LAPTOP);
+    h.get_by_label("Collapse Gate").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(
+        h.query_all(thresholds()).count(),
+        1,
+        "its controls are hidden"
+    );
+    let saved = mico_gui::desktop::Desktop::load(&path);
+    assert!(saved.collapsed.contains("B"));
+    h.get_by_label("Expand Gate");
+}
+
+#[test]
+fn a_refused_edit_shows_the_daemon_patch_again() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Gate 2 module").click_accesskit();
+    h.run_steps(2);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    mock.push(Incoming::GraphApplied(Err("the routing changed".into())));
+    h.run_steps(3);
+    assert!(mock.sent().contains(&Request::GetGraph));
+    h.get_by_label("Gate 2 module");
+    h.get_by_label_contains("the routing changed");
+}
+
+// ------------------------------------------------------------------ soundboards
+
+#[test]
+fn each_soundboard_has_a_tab_with_its_own_pads() {
+    let mock = Mock::default();
+    let mut g = patch();
+    g.nodes
+        .push(Node::new("private", NodeKind::soundboard()).labelled("Private"));
+    let mut secret = clip("P1", "whisper");
+    secret.board = "private".into();
+    let mut h = loaded_with(&mock, 0, g, vec![clip("A1", "airhorn"), secret]);
+    tab(&mut h, "Private");
+    h.get_by_label("whisper");
+    assert!(h.query_by_label("airhorn").is_none());
+    tab(&mut h, "Soundboard");
+    h.get_by_label("airhorn");
+    assert!(h.query_by_label("whisper").is_none());
 }
 
 #[test]
 fn empty_library_explains_how_to_add_clips() {
     let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
-    let h = harness(&mock);
+    let mut h = loaded_with(&mock, 0, patch(), vec![]);
+    tab(&mut h, "Soundboard");
     h.get_by_label_contains("No clips yet");
     h.get_by_label("Add clips…");
 }
@@ -204,6 +539,7 @@ fn empty_library_explains_how_to_add_clips() {
 fn clicking_a_pad_plays_the_clip() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
+    tab(&mut h, "Soundboard");
     h.get_by_label("airhorn").click();
     h.run_steps(2);
     assert!(
@@ -221,39 +557,10 @@ fn clicking_a_pad_plays_the_clip() {
 fn stop_all_button_stops_everything() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
+    tab(&mut h, "Soundboard");
     h.get_by_label("Stop all").click();
     h.run_steps(2);
     assert!(mock.sent().contains(&Request::StopAll));
-}
-
-#[test]
-fn mute_button_toggles_the_microphone() {
-    let mock = Mock::default();
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Mute mic").click();
-    h.run_steps(2);
-    assert!(mock.sent().contains(&Request::SetMute {
-        target: MuteTarget::Mic,
-        state: Switch::Toggle
-    }));
-    // the daemon confirms: the button flips to "Unmute"
-    let mut s = status(0, vec![]);
-    s.mic_muted = true;
-    mock.push(Incoming::Event(Event::Status(s)));
-    h.run_steps(2);
-    h.get_by_label("Unmute mic");
-}
-
-#[test]
-fn headphones_checkbox_mutes_the_monitor() {
-    let mock = Mock::default();
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Headphones enabled").click();
-    h.run_steps(2);
-    assert!(mock.sent().contains(&Request::SetMute {
-        target: MuteTarget::Monitor,
-        state: Switch::On
-    }));
 }
 
 #[test]
@@ -265,6 +572,7 @@ fn shows_whether_apps_are_using_the_virtual_mic() {
     let mock = Mock::default();
     let h = loaded(&mock, 2);
     h.get_by_label("On air");
+    h.get_by_label_contains("On air · 2 apps");
 }
 
 #[test]
@@ -275,13 +583,20 @@ fn the_status_opens_session_details() {
     h.run_steps(3);
     h.get_by_label("Session details");
     h.get_by_label("1 app is using Mico Mic");
-    h.get_by_label("Blue Snowball");
     h.get_by_label("6.8 ms engine latency");
-    // the diagnostics moved here
     assert!(mock.sent().contains(&Request::Doctor));
     h.get_by_label("Close").click();
     h.run_steps(2);
     assert!(!h.state().session_open);
+}
+
+#[test]
+fn settings_has_the_session_details() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 1);
+    tab(&mut h, "Settings");
+    h.get_by_label("Session details");
+    assert!(h.query_by_label("Close").is_none(), "a tab, not a window");
 }
 
 #[test]
@@ -306,10 +621,9 @@ fn disconnected_state_is_visible() {
 }
 
 #[test]
-fn current_devices_are_shown() {
+fn current_devices_are_shown_in_their_modules() {
     let mock = Mock::default();
     let h = loaded(&mock, 0);
-    // combo boxes expose the selection as their value
     for name in ["Blue Snowball", "soundcore Q30"] {
         assert!(
             h.query_by_value(name).is_some() || h.query_by_label_contains(name).is_some(),
@@ -332,6 +646,7 @@ fn playing_clips_are_tracked() {
             .unwrap()
             .playing
     );
+    h.get_by_label_contains("1 playing");
     mock.push(Incoming::Event(Event::ClipEnded { clip: "B2".into() }));
     h.run_steps(2);
     assert!(!h.state().clips.iter().any(|c| c.playing));
@@ -341,6 +656,7 @@ fn playing_clips_are_tracked() {
 fn editing_a_clip_sends_an_update() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
+    tab(&mut h, "Soundboard");
     h.get_by_label("bruh").click_secondary();
     h.run_steps(2);
     h.get_by_label("Edit…").click();
@@ -371,7 +687,7 @@ fn editing_a_clip_sends_an_update() {
             assert_eq!(clip, "B2");
             assert_eq!(patch.name.as_deref(), Some("bruh"));
             assert_eq!(patch.emoji, Some(Some("👩🏽‍🎤".into())));
-            assert_eq!(patch.hotkey, Some(Some("Ctrl+Alt+1".into())));
+            assert_eq!(patch.board.as_deref(), Some("board"));
         }
         _ => unreachable!(),
     }
@@ -382,6 +698,7 @@ fn editing_a_clip_sends_an_update() {
 fn removing_a_clip_asks_for_confirmation() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
+    tab(&mut h, "Soundboard");
     h.get_by_label("airhorn").click_secondary();
     h.run_steps(2);
     h.get_by_label("Remove clip…").click();
@@ -428,6 +745,7 @@ fn only_audio_files_are_imported() {
 fn imported_clip_reply_adds_a_pad() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
+    tab(&mut h, "Soundboard");
     mock.push(Incoming::Reply(Response::Clip(clip("C3", "applause"))));
     h.run_steps(2);
     h.get_by_label("applause");
@@ -446,490 +764,13 @@ fn daemon_errors_are_reported() {
 }
 
 #[test]
-fn add_section_opens_the_plugin_picker() {
-    let mock = Mock::default();
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Add section").click();
-    h.run_steps(2);
-    h.get_by_label("Plugin…").click();
-    h.run_steps(2);
-    assert!(
-        mock.sent().contains(&Request::ListPlugins),
-        "{:?}",
-        mock.sent()
-    );
-    assert!(h.state().fx.picker_open, "picker opened");
-}
-
-#[test]
-fn default_layout_shows_the_four_sections() {
-    let mock = Mock::default();
-    let h = loaded(&mock, 0);
-    for title in ["Microphone", "Output", "Soundboard", "Now Playing"] {
-        h.get_by_label(title);
-    }
-    assert!(!h.state().ws.stacked, "1280×800 shows the grid");
-    assert_eq!(h.state().layout(), &Layout::default());
-    // transport and the footer are on screen too
-    h.get_by_label("Stop all");
-    h.get_by_label("Turn off");
-}
-
-#[test]
-fn section_headers_move_and_resize_without_a_mode_and_persist() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("desktop.toml");
-    let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
-    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
-    let mut h = harness_with(app, LAPTOP);
-    h.get_by_label("Microphone").click();
-    h.run_steps(2);
-    assert_eq!(h.state().ws.focus, Some(SectionId::Microphone));
-    let original = Layout::default();
-    let board = original.get(&SectionId::Soundboard).unwrap().cell;
-    let previous_mic = original.get(&SectionId::Microphone).unwrap().cell;
-    h.key_press(egui::Key::ArrowRight);
-    h.run_steps(2);
-    let mic = |h: &Harness<'static, MicoApp>| {
-        h.state().layout().get(&SectionId::Microphone).unwrap().cell
-    };
-    assert_eq!(mic(&h), board);
-    assert_eq!(
-        h.state().layout().get(&SectionId::Soundboard).unwrap().cell,
-        previous_mic
-    );
-    // Enlarge the top-left section into occupied rows. The output should make room.
-    h.get_by_label("Soundboard").click();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
-    h.run_steps(2);
-    let saved = Desktop::load(&file);
-    let resized = saved.workspace.get(&SectionId::Soundboard).unwrap().cell;
-    assert_eq!(resized.h, previous_mic.h + 1);
-    assert!(!resized.overlaps(&saved.workspace.get(&SectionId::Output).unwrap().cell));
-    // a new window starts from the saved layout; Reset layout restores the default
-    drop(h);
-    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
-    let mut h = harness_with(app, LAPTOP);
-    assert_eq!(h.state().layout(), &saved.workspace);
-    h.get_by_label("Add section").click();
-    h.run_steps(2);
-    h.get_by_label("Reset layout").click();
-    h.run_steps(2);
-    assert_eq!(h.state().layout(), &Layout::default());
-    assert_eq!(Desktop::load(&file).workspace, Layout::default());
-}
-
-#[test]
-fn dragging_a_section_title_swaps_two_occupied_slots() {
-    let mock = Mock::default();
-    let mut h = loaded(&mock, 0);
-    let from = h.get_by_label("Microphone").rect().center();
-    let to = h.get_by_label("Soundboard").rect().center();
-    h.hover_at(from);
-    h.run_steps(1);
-    h.drag_at(from);
-    h.run_steps(1);
-    h.hover_at(from.lerp(to, 0.35));
-    h.run_steps(2);
-    h.hover_at(to);
-    h.run_steps(2);
-    h.drop_at(to);
-    h.run_steps(2);
-    let before = Layout::default();
-    let after = h.state().layout();
-    assert_eq!(
-        after.get(&SectionId::Microphone).unwrap().cell,
-        before.get(&SectionId::Soundboard).unwrap().cell,
-    );
-    assert_eq!(
-        after.get(&SectionId::Soundboard).unwrap().cell,
-        before.get(&SectionId::Microphone).unwrap().cell,
-    );
-    assert!(mock.sent().is_empty());
-}
-
-#[test]
-fn escape_cancels_a_section_drag_without_changing_layout() {
-    let mock = Mock::default();
-    let mut h = loaded(&mock, 0);
-    let from = h.get_by_label("Microphone").rect().right_center() - egui::vec2(8.0, 0.0);
-    let to = h.get_by_label("Soundboard").rect().center();
-    h.hover_at(from);
-    h.step();
-    h.drag_at(from);
-    h.step();
-    h.hover_at(to);
-    h.run_steps(2);
-    h.key_press(egui::Key::Escape);
-    h.step();
-    h.drop_at(to);
-    h.run_steps(2);
-    assert_eq!(h.state().layout(), &Layout::default());
-    assert!(mock.sent().is_empty());
-}
-
-#[test]
-fn narrow_section_menu_reorders_without_changing_panel_sizes() {
-    let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
-    let mut h = harness_with(
-        MicoApp::new(Box::new(mock.clone())),
-        egui::vec2(480.0, 800.0),
-    );
-    let original = h.state().layout().clone();
-    h.get_by_label("Microphone actions").click();
-    h.run_steps(2);
-    h.get_by_label("Move later").click();
-    h.run_steps(2);
-    let layout = h.state().layout();
-    let order = layout.reading_order();
-    assert_eq!(order[0].section, SectionId::Soundboard);
-    assert_eq!(order[1].section, SectionId::Microphone);
-    for section in order {
-        let before = original.get(&section.section).unwrap().cell;
-        assert_eq!((section.cell.w, section.cell.h), (before.w, before.h));
-    }
-    assert!(mock.sent().is_empty());
-}
-
-#[test]
-fn a_narrow_window_stacks_sections_and_keeps_the_stored_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("desktop.toml");
-    let mut stored = Desktop::default();
-    stored.workspace.sections[0].cell = Cell::new(0, 0, 4, 7);
-    stored.save(&file).unwrap();
-    let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Status(status(0, vec![]))));
-    let app = MicoApp::new(Box::new(mock.clone())).with_desktop_file(file.clone());
-    let mut h = harness_with(app, egui::Vec2::new(600.0, 800.0));
-    assert!(h.state().ws.stacked);
-    for title in ["Microphone", "Output", "Soundboard", "Now Playing"] {
-        h.get_by_label(title);
-    }
-    // Scrolling the narrow workspace does not rewrite the saved wide layout.
-    h.key_press(egui::Key::ArrowDown);
-    h.run_steps(2);
-    assert_eq!(h.state().layout(), &stored.workspace);
-    assert_eq!(Desktop::load(&file), stored);
-    // widening brings the grid back as stored
-    h.set_size(LAPTOP);
-    h.run_steps(2);
-    assert!(!h.state().ws.stacked);
-    assert_eq!(h.state().layout(), &stored.workspace);
-}
-
-#[test]
-fn two_plugin_instances_have_independent_sections() {
-    let mock = Mock::default();
-    with_gates(&mock);
-    let mut h = loaded(&mock, 0);
-    let (b, c) = {
-        let l = h.state().layout();
-        (
-            l.get(&plugin("B")).expect("B placed").clone(),
-            l.get(&plugin("C")).expect("C placed").clone(),
-        )
-    };
-    assert!(!b.hidden && !c.hidden);
-    assert!(!b.cell.overlaps(&c.cell));
-    for p in &h.state().layout().sections {
-        for q in &h.state().layout().sections {
-            assert!(
-                p.section == q.section || !p.cell.overlaps(&q.cell),
-                "{p:?} / {q:?}"
-            );
-        }
-    }
-    // in chain order, top-down
-    assert!(b.cell.y < c.cell.y);
-    h.get_by_label("Input Sensitivity");
-    h.get_by_label("Input Sensitivity 2");
-    let mut values: Vec<f64> = h
-        .query_all(thresholds())
-        .map(|n| n.accesskit_node().numeric_value().unwrap())
-        .collect();
-    values.sort_by(f64::total_cmp);
-    assert_eq!(values, vec![-50.0, -38.0]);
-    // clicking the second one's threshold changes only that instance
-    let second = h
-        .query_all(thresholds())
-        .find(|n| n.accesskit_node().numeric_value() == Some(-50.0))
-        .unwrap();
-    second.click();
-    h.run_steps(2);
-    let params: Vec<String> = mock
-        .sent()
-        .into_iter()
-        .filter_map(|r| match r {
-            Request::SetEffectParam { effect, .. } => Some(effect),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !params.is_empty() && params.iter().all(|e| e == "C"),
-        "{params:?}"
-    );
-}
-
-#[test]
-fn section_actions_hide_bypass_and_remove_are_distinct() {
-    let mock = Mock::default();
-    with_gates(&mock);
-    let mut h = loaded(&mock, 0);
-    let actions = |h: &mut Harness<'static, MicoApp>, section: &str, item: &str| {
-        h.get_by_label(&format!("{section} actions")).click();
-        h.run_steps(2);
-        h.get_by_label(item).click();
-        h.run_steps(2);
-    };
-
-    // Bypass: only the enabled switch, nothing about the layout
-    actions(&mut h, "Input Sensitivity", "Bypass plugin");
-    assert!(mock.sent().contains(&Request::SetEffectEnabled {
-        effect: "B".into(),
-        on: false
-    }));
-    actions(&mut h, "Input Sensitivity 2", "Turn plugin on");
-    assert!(mock.sent().contains(&Request::SetEffectEnabled {
-        effect: "C".into(),
-        on: true
-    }));
-    assert!(h.state().layout().sections.iter().all(|p| !p.hidden));
-
-    // Hide: layout only, no request
-    let before = mock.sent().len();
-    actions(&mut h, "Input Sensitivity", "Hide section");
-    assert_eq!(mock.sent().len(), before, "{:?}", &mock.sent()[before..]);
-    assert!(h.state().layout().get(&plugin("B")).unwrap().hidden);
-    assert!(h.query_by_label("Input Sensitivity").is_none());
-    // and back from Add section
-    h.get_by_label("Add section").click();
-    h.run_steps(2);
-    h.get_by_label("Show Input Sensitivity").click();
-    h.run_steps(2);
-    assert!(!h.state().layout().get(&plugin("B")).unwrap().hidden);
-
-    // fixed sections hide the same way
-    actions(&mut h, "Now Playing", "Hide section");
-    assert!(
-        h.state()
-            .layout()
-            .get(&SectionId::NowPlaying)
-            .unwrap()
-            .hidden
-    );
-
-    // Remove: the graph edit, and the section goes with it
-    actions(&mut h, "Input Sensitivity 2", "Remove plugin");
-    assert!(
-        mock.sent()
-            .contains(&Request::RemoveEffect { effect: "C".into() })
-    );
-    mock.push(Incoming::Event(Event::Effects {
-        effects: h
-            .state()
-            .fx
-            .effects
-            .iter()
-            .filter(|effect| effect.id != "C")
-            .cloned()
-            .collect(),
-    }));
-    h.run_steps(2);
-    assert!(h.state().layout().get(&plugin("C")).is_none());
-    assert!(h.query_by_label("Input Sensitivity 2").is_none());
-}
-
-#[test]
 fn a_plugin_opens_in_its_own_window() {
     let mock = Mock::default();
-    with_gates(&mock);
     let mut h = loaded(&mock, 0);
-    h.get_by_label("Input Sensitivity 2 actions").click();
+    h.get_by_label("Gate actions").click_accesskit();
     h.run_steps(2);
-    h.get_by_label("Open in window").click();
+    h.get_by_label("Open in a window").click();
     h.run_steps(3);
-    assert!(h.state().fx.inspectors.contains("C"));
-    assert!(h.query_by_label("Input Sensitivity 2 actions").is_none());
-    assert_eq!(h.query_all(thresholds()).count(), 2);
-    h.get_by_label("Close").click();
-    h.run_steps(2);
-    assert!(h.state().fx.inspectors.is_empty());
-}
-
-#[test]
-fn the_picker_shows_where_a_plugin_goes() {
-    let mock = Mock::default();
-    with_gates(&mock);
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Add section").click();
-    h.run_steps(2);
-    h.get_by_label("Plugin…").click();
-    h.run_steps(2);
-    assert!(h.state().fx.picker_open);
-    h.get_by_label("Adds after Input Sensitivity 2, before Mico Mic");
-}
-
-#[test]
-fn routing_view_has_a_slot_and_detaches() {
-    let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
-        graph: mico_graph::default_graph(),
-        latency_ms: 0.0,
-        problems: Vec::new(),
-        applications: Vec::new(),
-    })));
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Routing").click();
-    h.run_steps(2);
-    h.get_by_label("Active routing");
-    h.get_by_label("Open in window").click();
-    h.run_steps(3);
-    assert!(h.state().routing_detached);
-    assert_eq!(h.state().view, mico_gui::shell::View::Workspace);
-    h.get_by_label("Bring back").click();
-    h.run_steps(2);
-    assert!(!h.state().routing_detached);
-}
-
-#[test]
-fn routing_adds_an_output_only_application_and_renames_it() {
-    use mico_graph::{Application, NodeKind};
-
-    let mock = Mock::default();
-    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
-        graph: mico_graph::default_graph(),
-        latency_ms: 0.0,
-        problems: vec![],
-        applications: vec![Application {
-            id: "app:Player".into(),
-            name: "Player".into(),
-            title: None,
-        }],
-    })));
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Routing").click();
-    h.run_steps(2);
-    h.get_by_label("Add application…").click();
-    h.run_steps(2);
-    h.get_by_label("Player").click();
-    h.run_steps(2);
-    h.get_by_label("Apply the draft to capture playback");
-    let name = h.get_by_role(egui::Role::TextInput);
-    name.click();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_role(egui::Role::TextInput)
-        .type_text("Music player");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(2);
-    h.get_by_label("Apply").click();
-    h.run_steps(2);
-    assert!(
-        mock.sent()
-            .iter()
-            .any(|req| matches!(req, Request::ApplyGraph { graph, .. }
-        if graph.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Application { application }
-            if application.id == "app:Player") && node.title() == "Music player"
-                && node.kind.inputs().is_empty() && node.kind.outputs()[0].channels == 2)))
-    );
-}
-
-#[test]
-fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
-    let mock = Mock::default();
-    let graph = mico_graph::default_graph();
-    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
-        graph: graph.clone(),
-        latency_ms: 0.0,
-        problems: Vec::new(),
-        applications: Vec::new(),
-    })));
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Routing").click();
-    h.run_steps(2);
-    h.get_by_label("Add mix").click();
-    h.run_steps(2);
-    h.get_by_label("Editing draft");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-    h.run_steps(2);
-    h.get_by_label("Active routing");
-    h.key_press_modifiers(
-        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-        egui::Key::Z,
-    );
-    h.run_steps(2);
-    h.get_by_label("Editing draft");
-    assert!(
-        !mock
-            .sent()
-            .iter()
-            .any(|r| matches!(r, Request::ApplyGraph { .. }))
-    );
-    h.get_by_label("Apply").click();
-    h.run_steps(2);
-    assert!(mock.sent().iter().any(|r| matches!(r,
-        Request::ApplyGraph { base_revision, graph: draft, accept_warnings: false }
-        if *base_revision == graph.revision && draft.nodes.len() == graph.nodes.len() + 1
-    )));
-    mock.push(Incoming::Reply(Response::Graph(mico_ipc::GraphInfo {
-        graph,
-        latency_ms: 0.0,
-        problems: Vec::new(),
-        applications: Vec::new(),
-    })));
-    mock.push(Incoming::Error("Unrelated request failed".into()));
-    h.run_steps(2);
-    h.get_by_label("Applying changes…");
-
-    mock.push(Incoming::GraphApplied(Err("Routing changed".into())));
-    h.run_steps(2);
-    h.get_by_label("Editing draft");
-    h.get_by_label("Changes are waiting to be applied");
-}
-
-#[test]
-fn reset_routing_stages_defaults_and_requires_apply_even_with_live_apply_enabled() {
-    let mock = Mock::default();
-    let mut graph = mico_graph::default_graph();
-    graph.revision = 17;
-    let default = graph.clone();
-    graph.links[0].gain_db = -12.0;
-    graph
-        .nodes
-        .push(mico_graph::Node::new("extra", mico_graph::NodeKind::Mix));
-    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
-        graph,
-        latency_ms: 0.0,
-        problems: Vec::new(),
-        applications: Vec::new(),
-    })));
-    let mut h = loaded(&mock, 0);
-    h.get_by_label("Routing").click();
-    h.run_steps(2);
-    h.get_by_label("Live apply").click();
-    h.get_by_label("Reset routing").click();
-    h.run_steps(2);
-    h.get_by_label("Editing draft");
-    h.get_by_label("Undo").click();
-    h.run_steps(2);
-    h.get_by_label("Active routing");
-    h.get_by_label("Redo").click();
-    h.run_steps(2);
-    h.get_by_label("Editing draft");
-    assert!(
-        !mock
-            .sent()
-            .iter()
-            .any(|req| matches!(req, Request::ApplyGraph { .. }))
-    );
-
-    h.get_by_label("Apply").click();
-    h.run_steps(2);
-    assert!(mock.sent().iter().any(|req| matches!(
-        req, Request::ApplyGraph { base_revision: 17, graph, accept_warnings: false }
-        if *graph == default
-    )));
+    assert!(h.state().fx.inspectors.contains("B"));
+    assert_eq!(h.query_all(thresholds()).count(), 3);
 }

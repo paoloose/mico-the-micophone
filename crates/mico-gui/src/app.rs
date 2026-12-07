@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, Ui, Vec2};
 use mico_ipc::{
-    ClipInfo, ClipPatch, Device, Event, Meters, MuteTarget, Request, Response, RetriggerName,
-    Status, Switch, Target,
+    ClipInfo, ClipPatch, Device, Event, Meters, Request, Response, RetriggerName, Status,
 };
 
 use crate::link::{DaemonLink, Incoming, LinkState, is_audio, pick_audio_files};
@@ -59,7 +58,7 @@ pub struct MicoApp {
     pub clips: Vec<ClipInfo>,
     board: crate::board::Board,
     pub(crate) now_playing: crate::now_playing::NowPlaying,
-    pub(crate) patchbay: crate::patchbay::Patchbay,
+    pub(crate) patch: crate::patch::Patch,
     pub devices: Vec<Device>,
     pub meters: Meters,
     pub toasts: Vec<(String, Instant)>,
@@ -70,21 +69,16 @@ pub struct MicoApp {
     pub diag: crate::diagnostics::DiagnosticsState,
     /// "Mico Mic is in use" dialog shown when the window is closed during a call.
     pub quit_prompt: bool,
-    /// Workspace or Routing.
+    /// The tab shown.
     pub view: crate::shell::View,
-    /// Layout, Arrange mode and `desktop.toml`.
-    pub ws: crate::workspace::WorkspaceState,
-    /// What can sit on the Workspace.
-    pub sections: crate::sections::SectionRegistry,
+    /// `desktop.toml`: module positions and the canvas view.
+    pub desktop: crate::desktop::Desktop,
+    desktop_path: Option<PathBuf>,
     /// The Session details window is open.
     pub session_open: bool,
-    /// The Routing view is in its own window.
-    pub routing_detached: bool,
     allow_close: bool,
     picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     pub picker_missing: bool,
-    /// Local copies of slider values so dragging feels immediate.
-    levels: std::collections::HashMap<Target, f32>,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -144,14 +138,6 @@ pub fn meter(ui: &mut Ui, peak_db: f32, rms_db: f32, label: &str) {
     resp.on_hover_text(shown);
 }
 
-fn fmt_db(db: f32, min: f32) -> String {
-    if !db.is_finite() || db <= min + 0.05 {
-        "off".into()
-    } else {
-        format!("{db:+.1} dB")
-    }
-}
-
 /// The name of Soundboard `id` in `graph` (its id when it is not in the patch).
 pub(crate) fn board_label(graph: Option<&mico_graph::Graph>, id: &str) -> String {
     graph
@@ -187,7 +173,7 @@ impl MicoApp {
             clips: Vec::new(),
             board: Default::default(),
             now_playing: Default::default(),
-            patchbay: Default::default(),
+            patch: Default::default(),
             devices: Vec::new(),
             meters: Meters::default(),
             toasts: Vec::new(),
@@ -197,24 +183,59 @@ impl MicoApp {
             diag: Default::default(),
             quit_prompt: false,
             view: Default::default(),
-            ws: Default::default(),
-            sections: Default::default(),
+            desktop: Default::default(),
+            desktop_path: None,
             session_open: false,
-            routing_detached: false,
             allow_close: false,
             picker: None,
             picker_missing: false,
-            levels: Default::default(),
             logo: None,
         }
     }
 
-    /// Loads and saves the Workspace layout in `desktop.toml` at `path` (without one, the
-    /// layout lives in memory only).
+    /// Loads and saves module positions in `desktop.toml` at `path` (without one, they live
+    /// in memory only).
     pub fn with_desktop_file(mut self, path: PathBuf) -> Self {
-        self.ws.desktop = crate::desktop::Desktop::load(&path);
-        self.ws.path = Some(path);
+        self.desktop = crate::desktop::Desktop::load(&path);
+        self.patch.collapsed = self.desktop.collapsed.clone();
+        if let Some([a, b, c, d]) = self.desktop.patch_view {
+            self.patch.view = egui::Rect::from_min_max(egui::pos2(a, b), egui::pos2(c, d));
+        }
+        self.desktop_path = Some(path);
         self
+    }
+
+    /// Writes `desktop.toml` (when the window has one).
+    pub(crate) fn save_desktop(&self) {
+        if let Some(path) = &self.desktop_path
+            && let Err(e) = self.desktop.save(path)
+        {
+            eprintln!("mico-gui: {e}");
+        }
+    }
+
+    /// The clips that play out of Soundboard `board` (clips of a board that is no longer in
+    /// the patch play out of the first one).
+    pub(crate) fn board_clips<'a>(&'a self, board: &'a str) -> impl Iterator<Item = &'a ClipInfo> {
+        let boards: Vec<&str> = self
+            .patch
+            .graph()
+            .map(|g| g.boards().map(|b| b.id.as_str()).collect())
+            .unwrap_or_default();
+        let first = boards.first().copied() == Some(board);
+        self.clips
+            .iter()
+            .filter(move |c| c.board == board || (first && !boards.contains(&c.board.as_str())))
+    }
+
+    /// Where module `id` is on the Patch (canvas points), as drawn last frame.
+    pub fn patch_position(&self, id: &str) -> egui::Pos2 {
+        self.patch.positions.get(id).copied().unwrap_or_default()
+    }
+
+    /// Shows Soundboard `id`'s tab.
+    pub(crate) fn open_board(&mut self, id: &str) {
+        self.view = crate::shell::View::Board(id.to_string());
     }
 
     /// Opens the pad editor for a clip.
@@ -251,17 +272,12 @@ impl MicoApp {
     pub fn pump(&mut self) {
         let incoming = self.link.poll();
         if !self.running() {
-            self.patchbay.clear();
+            self.patch.clear();
             self.now_playing.clear();
         }
         for inc in incoming {
             match inc {
-                Incoming::Event(Event::Status(s)) => {
-                    for l in &s.levels {
-                        self.levels.insert(l.target, l.db);
-                    }
-                    self.status = Some(s);
-                }
+                Incoming::Event(Event::Status(s)) => self.status = Some(s),
                 Incoming::Event(Event::Clips { clips }) => {
                     self.board
                         .progress
@@ -279,11 +295,18 @@ impl MicoApp {
                 Incoming::Event(Event::ImportProgress { clip, progress }) => {
                     self.board.progress.insert(clip, progress);
                 }
-                Incoming::Event(Event::Graph(info)) => self.patchbay.snapshot(info, false),
-                Incoming::Reply(Response::Graph(info)) => self.patchbay.snapshot(info, false),
-                Incoming::GraphApplied(Ok(info)) => self.patchbay.snapshot(info, true),
+                Incoming::Event(Event::Graph(info)) | Incoming::Reply(Response::Graph(info)) => {
+                    if let Some(r) = self.patch.snapshot(info, false) {
+                        self.link.send(r);
+                    }
+                }
+                Incoming::GraphApplied(Ok(info)) => {
+                    if let Some(r) = self.patch.snapshot(info, true) {
+                        self.link.send(r);
+                    }
+                }
                 Incoming::GraphApplied(Err(error)) => {
-                    self.patchbay.failed();
+                    self.patch.failed();
                     self.link.send(Request::GetGraph);
                     self.toast(error);
                 }
@@ -302,24 +325,14 @@ impl MicoApp {
                 Incoming::Event(Event::ImportFailed { path, error }) => {
                     self.toast(format!("Could not add {path}: {error}"))
                 }
-                Incoming::Event(Event::Effects { effects }) => {
-                    self.fx.effects = effects;
-                    self.ws.fx_known = true;
-                }
+                Incoming::Event(Event::Effects { effects }) => self.fx.effects = effects,
                 Incoming::Event(Event::PluginEditorFailed { plugin, error }) => {
                     self.toast(format!("Could not open {plugin}: {error}"));
                 }
-                Incoming::Event(Event::PluginsScanned) => {
-                    if self.fx.picker_open {
-                        self.link.send(Request::ListPlugins);
-                    }
-                }
+                Incoming::Event(Event::PluginsScanned) => self.link.send(Request::ListPlugins),
                 Incoming::Event(_) => {}
                 Incoming::Reply(Response::Plugins(l)) => self.fx.plugins = Some(l),
-                Incoming::Reply(Response::Effects { effects }) => {
-                    self.fx.effects = effects;
-                    self.ws.fx_known = true;
-                }
+                Incoming::Reply(Response::Effects { effects }) => self.fx.effects = effects,
                 Incoming::Reply(Response::Effect(e)) => {
                     match self.fx.effects.iter_mut().find(|x| x.id == e.id) {
                         Some(x) => *x = e,
@@ -353,7 +366,6 @@ impl MicoApp {
         self.fx
             .inspectors
             .retain(|id| self.fx.effects.iter().any(|e| &e.id == id));
-        self.sync_plugin_sections(false);
     }
 
     pub fn import(&mut self, files: Vec<PathBuf>) {
@@ -377,68 +389,7 @@ impl MicoApp {
         }
     }
 
-    fn set_level(&mut self, t: Target, db: f32) {
-        self.levels.insert(t, db);
-        self.link.send(Request::SetLevel { target: t, db });
-    }
-
-    fn level(&self, t: Target) -> f32 {
-        self.levels
-            .get(&t)
-            .copied()
-            .or_else(|| self.status.as_ref().map(|s| s.level(t)))
-            .unwrap_or(0.0)
-    }
-
-    /// One fader row: name, slider, value. The slider's minimum means "off" (silence).
-    pub(crate) fn level_slider(
-        &mut self,
-        ui: &mut Ui,
-        t: Target,
-        label: &str,
-        range: std::ops::RangeInclusive<f32>,
-    ) {
-        let min = *range.start();
-        let mut v = self.level(t);
-        if !v.is_finite() || v < min {
-            v = min;
-        }
-        let mut changed = false;
-        let compact = ui.available_width() < 270.0;
-        let caption = RichText::new(label).color(theme::DIM);
-        if compact {
-            ui.label(caption.clone());
-        }
-        ui.horizontal(|ui| {
-            if !compact {
-                field_label(ui, caption);
-            }
-            let value_w = 64.0;
-            ui.spacing_mut().slider_width =
-                (ui.available_width() - value_w - ui.spacing().item_spacing.x).max(60.0);
-            let r = ui.add(
-                egui::Slider::new(&mut v, range.clone())
-                    .show_value(false)
-                    .trailing_fill(true),
-            );
-            let r = r.on_hover_text(format!("{label}: {}", fmt_db(v, min)));
-            changed = r.changed();
-            ui.add_sized(
-                Vec2::new(value_w, 20.0),
-                egui::Label::new(RichText::new(fmt_db(v, min)).monospace().color(theme::TEXT)),
-            );
-        });
-        if changed {
-            let db = if v <= min + 0.05 {
-                f32::NEG_INFINITY
-            } else {
-                v
-            };
-            self.set_level(t, db);
-        }
-    }
-
-    // ------------------------------------------------------------------ sections
+    // ------------------------------------------------------------------ views    // ------------------------------------------------------------------ sections
 
     /// The Mico logo as a texture (loaded once).
     pub(crate) fn logo(&mut self, ctx: &egui::Context) -> egui::load::SizedTexture {
@@ -497,7 +448,7 @@ impl MicoApp {
         });
     }
 
-    fn device_combo(
+    pub(crate) fn device_combo(
         &mut self,
         ui: &mut Ui,
         id: &str,
@@ -545,47 +496,57 @@ impl MicoApp {
         choice
     }
 
-    pub(crate) fn mic_section(&mut self, ui: &mut Ui) {
-        let current = self
-            .status
-            .as_ref()
-            .and_then(|s| s.mic.as_ref().map(|d| d.name.clone()))
-            .unwrap_or_else(|| "default".into());
-        let muted = self.status.as_ref().is_some_and(|s| s.mic_muted);
-        ui.horizontal(|ui| {
-            let (icon, label, color) = if muted {
-                (Icon::MicOff, "Unmute mic", theme::LIVE)
-            } else {
-                (Icon::Mic, "Mute mic", theme::TEXT)
-            };
-            if icon.toggle(ui, label, muted, color).clicked() {
-                self.link.send(Request::SetMute {
-                    target: MuteTarget::Mic,
-                    state: Switch::Toggle,
+    /// A Soundboard's tab: what it is playing on the left, its pads on the right. A fixed
+    /// layout (one column when the window is narrow).
+    pub(crate) fn board_view(&mut self, ui: &mut Ui, board: &str) {
+        let title = self
+            .patch
+            .graph()
+            .and_then(|g| g.node(board))
+            .map_or_else(|| board.to_string(), |n| n.title().to_string());
+        let playing: Vec<ClipInfo> = self.board_clips(board).cloned().collect();
+        let deck = |app: &mut Self, ui: &mut Ui| {
+            theme::card(ui, "Now playing", |ui| {
+                let requests = app.now_playing.draw(ui, &playing);
+                for r in requests {
+                    app.link.send(r);
+                }
+            });
+        };
+        ui.label(RichText::new(&title).size(18.0).strong());
+        ui.add_space(6.0);
+        if ui.available_width() < 760.0 {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                deck(self, ui);
+                ui.add_space(8.0);
+                theme::card(ui, "", |ui| self.pads(ui, board));
+            });
+            return;
+        }
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.horizontal_top(|ui| {
+            let h = ui.available_height();
+            ui.allocate_ui_with_layout(Vec2::new(320.0, h), column, |ui| {
+                ui.set_width(320.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("deck")
+                    .show(ui, |ui| deck(self, ui));
+            });
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), column, |ui| {
+                egui::ScrollArea::vertical().id_salt("pads").show(ui, |ui| {
+                    theme::card(ui, "", |ui| self.pads(ui, board));
                 });
-            }
-            if let Some(dev) = self.device_combo(
-                ui,
-                "mic-device",
-                "source",
-                &current,
-                "Real microphone mixed into Mico Mic",
-            ) {
-                self.link.send(Request::SetMic { device: dev });
-            }
+            });
         });
-        self.level_slider(ui, Target::Mic, "Volume", -60.0..=20.0);
-        ui.horizontal(|ui| {
-            field_label(
-                ui,
-                RichText::new(if muted { "Input (muted)" } else { "Input" }).color(theme::DIM),
-            );
-            meter(ui, self.meters.mic.peak, self.meters.mic.rms, "Microphone");
-        });
-        self.mic_test_button(ui);
     }
 
-    pub(crate) fn pads(&mut self, ui: &mut Ui) {
+    /// Settings: devices, session details and diagnostics.
+    pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
+        ui.set_max_width(720.0);
+        self.session_details(ui, false);
+    }
+
+    pub(crate) fn pads(&mut self, ui: &mut Ui, board: &str) {
         ui.horizontal(|ui| {
             if Icon::Import.button(ui, "Add clips…").clicked() && self.picker.is_none() {
                 let (tx, rx) = mpsc::channel();
@@ -616,7 +577,8 @@ impl MicoApp {
         }
         let mut actions = Vec::new();
         self.board.tabs(ui, &mut actions);
-        if self.clips.is_empty() {
+        let clips: Vec<ClipInfo> = self.board_clips(board).cloned().collect();
+        if clips.is_empty() {
             for request in actions {
                 self.link.send(request);
             }
@@ -637,8 +599,7 @@ impl MicoApp {
                 });
             return;
         }
-        self.board.preparation(ui, &self.clips, &mut actions);
-        let clips = self.clips.clone();
+        self.board.preparation(ui, &clips, &mut actions);
         let visible = self.board.visible(&clips);
         let bank_clips: Vec<_> = clips
             .iter()
@@ -660,7 +621,7 @@ impl MicoApp {
                 let mut tip = format!(
                     "{:.1} s — {}",
                     c.duration_secs,
-                    board_label(self.patchbay.graph(), &c.board)
+                    board_label(self.patch.graph(), &c.board)
                 );
                 if let Some(h) = &c.hotkey {
                     tip.push_str(&format!("\nShortcut: {h}"));
@@ -697,82 +658,6 @@ impl MicoApp {
         for request in actions {
             self.link.send(request);
         }
-    }
-
-    /// Output: clip volume in the call and headphones, hearing yourself, the output levels
-    /// and what the call receives.
-    pub(crate) fn output_section(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        self.output_meter(ui);
-        self.level_slider(ui, Target::ClipsToMic, "Clips in the call", -60.0..=12.0);
-        self.level_slider(
-            ui,
-            Target::ClipsToMonitor,
-            "Clips in headphones",
-            -60.0..=12.0,
-        );
-        self.headphones_device(ui);
-        self.level_slider(ui, Target::MicToMonitor, "Hear myself", -60.0..=6.0);
-        self.level_slider(ui, Target::Master, "Mico Mic output", -60.0..=12.0);
-        self.level_slider(ui, Target::Monitor, "Headphones output", -60.0..=12.0);
-    }
-
-    pub(crate) fn headphones_device(&mut self, ui: &mut Ui) {
-        let hear = !self.status.as_ref().is_some_and(|s| s.monitor_muted);
-        ui.horizontal_wrapped(|ui| {
-            let mut h = hear;
-            if ui.checkbox(&mut h, "Headphones enabled").changed() {
-                self.link.send(Request::SetMute {
-                    target: MuteTarget::Monitor,
-                    state: if h { Switch::Off } else { Switch::On },
-                });
-            }
-            let current = self
-                .status
-                .as_ref()
-                .and_then(|s| s.monitor.as_ref().map(|d| d.name.clone()))
-                .unwrap_or_else(|| "No headphones connected".into());
-            ui.horizontal(|ui| {
-                ui.add(Icon::Headphones.image(ui, theme::DIM, 14.0));
-                if let Some(dev) =
-                    self.device_combo(ui, "monitor-device", "sink", &current, "Headphones device")
-                {
-                    self.link.send(Request::SetMonitor { device: dev });
-                }
-            });
-        });
-    }
-
-    fn output_meter(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.add(Icon::Output.image(ui, theme::DIM, 14.0));
-            field_label(ui, theme::caption("To the call"));
-            let limiting = self.meters.limiter_gr_db < -0.5;
-            if limiting {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("limiting {:.0} dB", self.meters.limiter_gr_db))
-                            .monospace()
-                            .size(11.0)
-                            .color(theme::WARN),
-                    )
-                    .on_hover_text("Your mix is very loud; the limiter keeps it from distorting.");
-                    meter(
-                        ui,
-                        self.meters.output.peak,
-                        self.meters.output.rms,
-                        "Mico Mic output",
-                    );
-                });
-            } else {
-                meter(
-                    ui,
-                    self.meters.output.peak,
-                    self.meters.output.rms,
-                    "Mico Mic output",
-                );
-            }
-        });
     }
 
     /// Closing the window turns Mico off, but asks first when a call is using Mico Mic.
@@ -842,7 +727,7 @@ impl MicoApp {
     /// The pad editor, in its own window.
     pub(crate) fn editor_window(&mut self, ctx: &egui::Context) {
         let boards: Vec<(String, String)> = self
-            .patchbay
+            .patch
             .graph()
             .map(|g| {
                 g.boards()
@@ -1033,10 +918,11 @@ impl MicoApp {
                     .fill(theme::BG)
                     .inner_margin(egui::Margin::same(12)),
             )
-            .show(ui, |ui| match self.view {
-                crate::shell::View::Routing => self.routing_slot(ui),
-                crate::shell::View::Workspace if !running => self.not_running(ui),
-                crate::shell::View::Workspace => self.workspace(ui),
+            .show(ui, |ui| match self.view.clone() {
+                _ if !running => self.not_running(ui),
+                crate::shell::View::Patch => self.patch_view(ui),
+                crate::shell::View::Board(id) => self.board_view(ui, &id),
+                crate::shell::View::Settings => self.settings_view(ui),
             });
         self.secondary_windows(&ctx);
         self.remove_dialog(&ctx);

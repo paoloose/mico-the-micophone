@@ -37,52 +37,69 @@ Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone 
 status at the bottom left shows *Ready* or *On air*. Click it for **Session details**, which
 shows the devices, connection, latency, active consumer count, warnings and diagnostics.
 
-The window is a workspace of sections:
+The window has three tabs: **Patch**, one tab per open **Soundboard**, and **Settings**.
 
-- **Microphone**: choose your input, mute it, set its volume, and check its level with
-  **Test mic**.
-- **Output**: what the call receives (meter), how loud clips are in the call and in your
-  headphones, which headphones, hearing yourself, and the output levels. Use
-  **Clips in headphones** to turn down clips, or **Headphones enabled** to mute the whole output.
-- **Soundboard**: click a pad to play it. Open its actions with right-click or Shift+F10
-  to edit its emoji, color, level, or destination. Organize clips in named banks and drag pads
-  within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
-  or by dropping them onto the window. Repeated presses start independent instances by default.
-  Set **Pressing again** in the pad editor to restart or toggle instead.
-- **Now Playing**: pause, seek, loop, adjust the level, or stop each playing instance.
-  Long files stream from disk, so you can play from two positions in the same file.
-- **Plugins**: one section per active plugin instance, with its controls.
+**Patch** is where sound goes. Every box is a *module*, and cables carry audio from an
+output port (right) to an input port (left). A fresh profile has three cables:
 
-Drag a section by its name or resize it from an edge or corner. Dropping onto another section
-swaps them when they fit, and nearby sections make room for resizing. Focus a title and use
-arrows to move or Shift+arrows to resize. Hide a section from its **•••** menu and restore
-it from **Add section**. A plugin's **•••** menu can also move it to its own window, bypass
-it, or remove it. Closing its window puts it back in the grid. **Add section → Reset layout**
-restores the default. Layout changes are saved in `desktop.toml` next to `config.toml`.
-The workspace scrolls as you add rows, and sections scroll internally when their controls
-need more room. In a narrow window the sections stack. Use **Move earlier** or **Move later**
-in a section’s menu to change its order with the mouse or keyboard.
+```
+Microphone ──▶ Mico Mic
+Soundboard ──▶ Mico Mic
+Soundboard ──▶ Headphones
+```
 
-In **Routing**, drag a cable or click an output and then an input. Select a node for its
-controls and level history, including separate input and output meters for each active plugin.
-Mix nodes show the summed signal after their input gains, with a live meter on the canvas.
-The inspector also meters each incoming cable after its gain.
-Swap adjacent plugins from the inspector. Use the bottom
-shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validated draft.
-**Reset routing** restores the default nodes and cables in a draft and turns off Live apply.
-Use **Apply** to switch to the default graph.
-**Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation
-before a path can send headphones-only audio to the call.
+Everything else is a cable or a module setting, not a separate option:
 
-To share audio from a running app, start playback and choose it under **Add application…**
-in **Routing**. Connect its stereo output to a Mix, plugin, or output and click **Apply**.
-For example, connect it to **Call mix** to share the app alongside your microphone.
-The app keeps playing through its normal output. Its routing node goes silent when playback
-ends and reconnects when the app starts playing again. Mico prefers the saved window or
-stream title when the app publishes one and otherwise picks an available stream from that app.
-Drag a node by its header tab. Select it to edit its name and header color in the inspector.
-The inspector shows the live level and history for every port. You can apply an Application
-node on its own to check its level before connecting it to the call or headphones.
+- *Hear yourself*: connect **Microphone → Headphones**.
+- *Clips only you hear*: add a second **Soundboard** and connect it only to **Headphones**.
+  Pick a clip's board in the pad editor.
+- *Quieter clips in the call*: select the **Soundboard → Mico Mic** cable and drag its gain.
+- *Share an app*: add its **Application** module and connect it to **Mico Mic**.
+
+An output can feed any number of inputs. Mico Mic, Headphones and **Mixer** inputs sum any
+number of cables; other inputs take one. Each module has its controls inside (device, level,
+meter, plugin parameters), a light in its title bar that turns it on or off (off mutes a
+source or output and bypasses an effect), a caret to collapse it, and a **•••** menu to
+rename, duplicate, put it on a cable, disconnect, delete, or open its own view or editor.
+
+**Add** a module from the **Add** button, by right-clicking empty space, or by just typing. The
+list covers inputs, soundboards, every installed plugin (as many instances as you like),
+utilities (**Mixer**, **Gain**, **Pan**, **Meter**, **Note**, **Vocoder**) and outputs. New
+modules arrive unconnected where you clicked. Drop a cable on empty space to add a module
+already connected to it, or drop a module onto a cable to insert it there.
+
+To connect, drag from a port to another or click one and then the other. Right-click a port
+to disconnect it. Click a cable to select it and set its gain. Every change applies live:
+**Ctrl+Z** undoes and **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes.
+
+| On the patch | |
+|---|---|
+| Pan | middle-drag, or hold **Space** and drag |
+| Zoom | **Ctrl**+scroll |
+| Show everything | **Home** |
+| Select several | drag a box on empty space; **Shift** adds to the selection |
+| Move selected | drag, or arrows (**Shift** for bigger steps) |
+| Duplicate / delete | **Ctrl+D** / **Delete** |
+| Value bars | drag (**Shift** for fine steps), double-click to reset, arrows when focused |
+
+Module positions, collapsed modules and the view are saved in `desktop.toml` next to
+`config.toml`.
+
+**Soundboard** tabs open from a Soundboard module (**Open pads**). Click a pad to play it.
+Open its actions with right-click or Shift+F10 to edit its emoji, color, level or board.
+Organize clips in named banks and drag pads within or between banks. Add WAV, MP3, OGG, or
+FLAC files to the active bank with **Add clips…** or by dropping them onto the window.
+Repeated presses start independent instances by default; set **Pressing again** in the pad
+editor to restart or toggle instead. **Now playing** pauses, seeks, loops, sets the level or
+stops each instance. Long files stream from disk, so you can play from two positions in the
+same file.
+
+**Settings** shows the session: devices, connection, latency, consumers, warnings and
+diagnostics.
+
+An **Application** module goes silent when its app stops playing and reconnects when it
+starts again; the app keeps playing through its normal output too. Mico prefers the saved
+window or stream title when the app publishes one.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
@@ -91,7 +108,8 @@ If a call is using Mico Mic when you close the window, Mico asks first and lets 
 
 ### Effects
 
-**Add section → Plugin…** puts a plugin on your voice before it reaches the call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
+**Add** a plugin on the Patch and put it on the **Microphone → Mico Mic** cable (drop it
+on the cable, or **•••** → **Put on a cable**) to process your voice before it reaches the call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
 level bar so your voice is green and the background noise stays yellow (silenced). Press
 **Test mic** to tune it before a call.
 
@@ -102,7 +120,7 @@ effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to ins
 works.
 
 You can also add the native Linux **Vital VST3** instrument and use it as the carrier
-for a **voice vocoder** in Routing. See [Using Vital as a voice vocoder](docs/plugins.md#using-vital-as-a-voice-vocoder).
+for a **voice vocoder** on the Patch. See [Using Vital as a voice vocoder](docs/plugins.md#using-vital-as-a-voice-vocoder).
 
 ### The command line (`mico`)
 

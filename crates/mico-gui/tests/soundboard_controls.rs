@@ -62,8 +62,16 @@ fn clip(bank: &str) -> ClipInfo {
     }
 }
 
+/// The window on the default Soundboard's tab.
 fn workspace(link: &Link) -> Harness<'static, MicoApp> {
-    let app = MicoApp::new(Box::new(link.clone()));
+    link.emit(Event::Graph(mico_ipc::GraphInfo {
+        graph: mico_graph::default_graph(),
+        latency_ms: 0.0,
+        problems: vec![],
+        applications: vec![],
+    }));
+    let mut app = MicoApp::new(Box::new(link.clone()));
+    app.view = mico_gui::shell::View::Board("board".into());
     let mut ui = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut MicoApp| app.draw(ui), app);

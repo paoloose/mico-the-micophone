@@ -83,6 +83,13 @@ pub fn specs(g: &Graph) -> Vec<EffectSpec> {
         .collect()
 }
 
+fn plugin_ref(node: &Node) -> &str {
+    match &node.kind {
+        NodeKind::Plugin { plugin, .. } => plugin,
+        _ => "",
+    }
+}
+
 fn chain_refusal(e: ChainError) -> Refusal {
     let code = match e {
         ChainError::NotInChain(_) => ErrorCode::EffectNotFound,
@@ -581,6 +588,24 @@ impl Routing {
             },
         );
         node.enabled = spec.enabled;
+        // named after the plugin; a second instance gets a number
+        if let Some(name) = fx.catalog().find(plugin_ref(&node)).map(|i| i.name.clone()) {
+            let taken = |n: &str| {
+                self.graph
+                    .nodes
+                    .iter()
+                    .any(|x| x.label.as_deref() == Some(n))
+            };
+            node.label = (1..)
+                .map(|i| {
+                    if i == 1 {
+                        name.clone()
+                    } else {
+                        format!("{name} {i}")
+                    }
+                })
+                .find(|n| !taken(n));
+        }
         let mut g = self.graph.clone();
         if node.kind.inputs().is_empty() {
             // an instrument: heard in your headphones until it is wired elsewhere

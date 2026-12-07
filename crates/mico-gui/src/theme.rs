@@ -80,6 +80,18 @@ impl Category {
     }
 }
 
+impl From<mico_graph::Group> for Category {
+    fn from(g: mico_graph::Group) -> Self {
+        match g {
+            mico_graph::Group::Inputs => Category::Inputs,
+            mico_graph::Group::Sources => Category::Sources,
+            mico_graph::Group::Effects => Category::Effects,
+            mico_graph::Group::Utilities => Category::Utilities,
+            mico_graph::Group::Outputs => Category::Outputs,
+        }
+    }
+}
+
 /// Linear blend from `a` (t = 0) to `b` (t = 1), opaque.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
