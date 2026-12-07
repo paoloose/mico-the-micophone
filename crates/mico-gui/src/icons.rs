@@ -21,6 +21,10 @@ macro_rules! icons {
 }
 
 icons! {
+    Stop => "stop",
+    Play => "play",
+    Pause => "pause",
+    Repeat => "repeat",
     Redo => "arrow-clockwise",
     Search => "magnifying-glass",
     Close => "x",

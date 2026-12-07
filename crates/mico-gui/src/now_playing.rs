@@ -8,7 +8,7 @@ use mico_ipc::{
     ClipInfo, PlaybackId, PlaybackInfo, PlaybackState, Position, Request, RouteName, Transport,
 };
 
-use crate::{app::route_label, theme};
+use crate::{app::route_label, icons::Icon, theme};
 
 struct Row {
     info: PlaybackInfo,
@@ -87,14 +87,21 @@ impl NowPlaying {
                 let r = ui
                     .add_enabled_ui(!stopping, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).strong());
+                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+                                .on_hover_text(name);
                             let state = match row.info.state {
                                 PlaybackState::Playing => "Playing",
                                 PlaybackState::Paused => "Paused",
                                 PlaybackState::Buffering => "Buffering",
                                 PlaybackState::Stopping => "Stopping",
                             };
-                            ui.label(RichText::new(state).color(theme::DIM));
+                            ui.label(RichText::new(state).color(
+                                if row.info.state == PlaybackState::Playing {
+                                    theme::OK
+                                } else {
+                                    theme::DIM
+                                },
+                            ));
                             if row.info.underruns > 0 {
                                 ui.label(
                                     RichText::new(format!(
@@ -129,18 +136,36 @@ impl NowPlaying {
                 }
                 ui.add_enabled_ui(!stopping, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                        let (icon, label) = if paused {
+                            (Icon::Play, "Resume")
+                        } else {
+                            (Icon::Pause, "Pause")
+                        };
+                        if icon.button(ui, label).clicked() {
                             send(if paused {
                                 Transport::Resume
                             } else {
                                 Transport::Pause
                             });
                         }
-                        let mut looping = row.info.looping;
-                        if ui.checkbox(&mut looping, "Loop").changed() {
-                            send(Transport::Loop { on: looping });
+                        if Icon::Repeat
+                            .toggle(
+                                ui,
+                                "Loop",
+                                row.info.looping,
+                                if row.info.looping {
+                                    theme::ACCENT
+                                } else {
+                                    theme::TEXT
+                                },
+                            )
+                            .clicked()
+                        {
+                            send(Transport::Loop {
+                                on: !row.info.looping,
+                            });
                         }
-                        if ui.button("Stop").clicked() {
+                        if Icon::Stop.button(ui, "Stop").clicked() {
                             send(Transport::Stop);
                         }
                         let mut route = row.info.route;
