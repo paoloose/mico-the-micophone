@@ -58,6 +58,32 @@ impl<'a> ValueBar<'a> {
         self
     }
 
+    /// The value as typed: the number without its unit, or `off`.
+    fn number(&self, v: f32) -> String {
+        if self.off_at_min && (!v.is_finite() || v <= self.min + 1e-3) {
+            "off".into()
+        } else if self.unit == "dB" {
+            format!("{v:.1}")
+        } else {
+            format!("{v:.2}")
+        }
+    }
+
+    /// A typed value, with or without its unit; `off` (or `-inf`) for silence.
+    fn parse(&self, text: &str) -> Option<f32> {
+        let t = text.trim().to_lowercase();
+        if self.off_at_min && (t == "off" || t == "-inf") {
+            return Some(self.min);
+        }
+        let t = t
+            .strip_suffix(&self.unit.to_lowercase())
+            .unwrap_or(&t)
+            .trim()
+            .trim_start_matches('+');
+        let x: f32 = t.parse().ok()?;
+        x.is_finite().then(|| x.clamp(self.min, self.max))
+    }
+
     fn text(&self, v: f32) -> String {
         if self.off_at_min && (!v.is_finite() || v <= self.min + 1e-3) {
             return "off".into();
@@ -74,8 +100,8 @@ impl<'a> ValueBar<'a> {
         }
     }
 
-    /// Draws the bar; drag to change (Shift for fine steps), double-click for the default,
-    /// arrow keys when focused. `response.changed()` means the value moved this frame;
+    /// Draws the bar; drag to change (Shift for fine steps), double-click or Enter to type a
+    /// value, Ctrl+click for the default, arrow keys when focused. `response.changed()` means the value moved this frame;
     /// `drag_stopped()` ends a gesture.
     pub(crate) fn show(self, ui: &mut Ui) -> Response {
         let width = ui.available_width().max(60.0);
@@ -92,8 +118,22 @@ impl<'a> ValueBar<'a> {
             let dx = r.drag_delta().x / rect.width() * span * if fine { 0.1 } else { 1.0 };
             v = (v + dx).clamp(self.min, self.max);
         }
-        if r.double_clicked() {
+        // Ctrl+click resets; double-click (or Enter while focused) types a value
+        if r.clicked() && ui.input(|i| i.modifiers.command) {
             v = self.default;
+        }
+        let typing_id = r.id.with("typing");
+        let field_id = r.id.with("field");
+        let mut typing: Option<String> = ui.data(|d| d.get_temp(typing_id));
+        let mut started = false;
+        // the Enter that starts typing must not also reach (and close) the new field
+        if typing.is_none()
+            && (r.double_clicked()
+                || (r.has_focus()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))))
+        {
+            typing = Some(self.number(v));
+            started = true;
         }
         let step = span / 100.0;
         if r.has_focus() {
@@ -133,6 +173,42 @@ impl<'a> ValueBar<'a> {
                 v
             };
             r.mark_changed();
+        }
+        if let Some(mut text) = typing {
+            let field = ui.put(
+                rect,
+                egui::TextEdit::singleline(&mut text)
+                    .id(field_id)
+                    .font(FontId::monospace(11.0))
+                    .hint_text(self.label)
+                    .margin(egui::Margin::symmetric(6, 1)),
+            );
+            let name = format!("{} value", self.label);
+            ui.ctx()
+                .accesskit_node_builder(field.id, |node| node.set_label(name));
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if started {
+                // the click that started typing may also have cleared the focus
+                ui.memory_mut(|m| m.request_focus(field_id));
+                ui.data_mut(|d| d.insert_temp(typing_id, text));
+                ui.ctx().request_repaint();
+            } else if field.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(typing_id));
+                if enter && let Some(x) = self.parse(&text) {
+                    v = x;
+                }
+            } else {
+                ui.data_mut(|d| d.insert_temp(typing_id, text));
+            }
+            if v != before {
+                *self.value = if self.off_at_min && v <= self.min + 1e-3 {
+                    f32::NEG_INFINITY
+                } else {
+                    v
+                };
+                r.mark_changed();
+            }
+            return r;
         }
         let shown = self.text(v);
         let painter = ui.painter_at(rect);
@@ -184,7 +260,8 @@ impl<'a> ValueBar<'a> {
             info
         });
         r.on_hover_text(format!(
-            "{}: {}\nDrag to change, Shift for fine steps, double-click to reset",
+            "{}: {}\nDrag to change (Shift: fine steps), double-click to type a value, \
+             Ctrl+click to reset",
             self.label,
             self.text(v)
         ))

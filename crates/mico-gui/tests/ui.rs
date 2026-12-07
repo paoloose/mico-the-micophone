@@ -820,3 +820,27 @@ fn settings_change_the_mic_rescan_plugins_and_reset_the_layout() {
     h.run_steps(2);
     assert!(h.state().desktop.routing.is_empty());
 }
+
+#[test]
+fn a_value_can_be_typed_into_a_level_bar() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    // the first Level bar is the microphone's
+    h.get_all_by_label("Level").next().unwrap().focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let field = h.get_by_label("Level value");
+    assert!(field.is_focused());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_label("Level value").type_text("-12 dB");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    let sent = set_nodes(&mock);
+    let (node, patch) = sent.last().expect("a level was sent");
+    assert_eq!(node, "mic");
+    assert_eq!(patch.gain_db, Some(-12.0));
+    assert!(h.query_by_label("Level value").is_none(), "typing ended");
+}

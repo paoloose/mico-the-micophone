@@ -340,3 +340,56 @@ fn next_play_level_is_added_to_the_pads_played_next() {
     let db = plays[0].expect("a level offset");
     assert!(db < -1.0 && db > -10.0, "{db}");
 }
+
+#[test]
+fn a_value_bar_takes_a_typed_value_and_resets_with_ctrl_click() {
+    let link = Link::default();
+    link.emit(Event::Clips {
+        clips: vec![clip("")],
+    });
+    let mut ui = workspace(&link);
+    let bar = ui.get_by_label("Next play").rect().center();
+    // both clicks in one frame: a double-click
+    ui.input_mut().events.push(egui::Event::PointerMoved(bar));
+    for pressed in [true, false, true, false] {
+        ui.input_mut().events.push(egui::Event::PointerButton {
+            pos: bar,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    ui.run_steps(2);
+    for n in ui.query_all(By::new().role(Role::TextInput)) {
+        eprintln!(
+            "input {:?} focused {}",
+            egui_kittest::kittest::NodeT::accesskit_node(&n).label(),
+            n.is_focused()
+        );
+    }
+    let field = ui.get_by_label("Next play value");
+    assert!(field.is_focused());
+    ui.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    ui.run_steps(1);
+    ui.get_by_label("Next play value").type_text("-4.5");
+    ui.run_steps(1);
+    ui.key_press(egui::Key::Enter);
+    ui.run_steps(2);
+    ui.get_by_label("Night ambience").click();
+    ui.run_steps(2);
+    ui.get_by_label("Next play")
+        .click_modifiers(Modifiers::COMMAND);
+    ui.run_steps(2);
+    ui.get_by_label("Night ambience").click();
+    ui.run_steps(2);
+    let plays: Vec<_> = link
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|r| match r {
+            Request::Play { gain_db, .. } => Some(*gain_db),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plays, [Some(-4.5), None]);
+}

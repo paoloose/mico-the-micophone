@@ -11,7 +11,8 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] **Settings view**: mic open policy and stereo channel, plugins per format with the
       folders searched and **Rescan**, Mico Picks, session and diagnostics with the log level
       and report, reset patch layout. (Devices stay in their modules.)
-- [ ] **Canvas**: double-click a value bar to type a value; Alt+drag duplicates; minimap;
+- [x] Value bars: double-click or Enter to type a value; Ctrl+click resets.
+- [ ] **Canvas**: Alt+drag duplicates; minimap;
       resizable Meter / Note / plugin modules; cable width follows the level; a Meter module
       with history.
 - [ ] **Edit conflicts**: when the daemon refuses a stale edit, reload and replay the local
