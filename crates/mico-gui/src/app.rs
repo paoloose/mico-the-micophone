@@ -704,18 +704,23 @@ impl MicoApp {
         ui.spacing_mut().item_spacing.y = 4.0;
         self.output_meter(ui);
         self.level_slider(ui, Target::ClipsToMic, "Clips in the call", -60.0..=12.0);
+        self.level_slider(
+            ui,
+            Target::ClipsToMonitor,
+            "Clips in headphones",
+            -60.0..=12.0,
+        );
+        self.headphones_device(ui);
+        self.level_slider(ui, Target::MicToMonitor, "Hear myself", -60.0..=6.0);
+        self.level_slider(ui, Target::Master, "Mico Mic output", -60.0..=12.0);
+        self.level_slider(ui, Target::Monitor, "Headphones output", -60.0..=12.0);
+    }
+
+    pub(crate) fn headphones_device(&mut self, ui: &mut Ui) {
         let hear = !self.status.as_ref().is_some_and(|s| s.monitor_muted);
-        if hear {
-            self.level_slider(
-                ui,
-                Target::ClipsToMonitor,
-                "Clips in headphones",
-                -60.0..=12.0,
-            );
-        }
         ui.horizontal_wrapped(|ui| {
             let mut h = hear;
-            if ui.checkbox(&mut h, "Hear clips in my headphones").changed() {
+            if ui.checkbox(&mut h, "Headphones enabled").changed() {
                 self.link.send(Request::SetMute {
                     target: MuteTarget::Monitor,
                     state: if h { Switch::Off } else { Switch::On },
@@ -725,23 +730,16 @@ impl MicoApp {
                 .status
                 .as_ref()
                 .and_then(|s| s.monitor.as_ref().map(|d| d.name.clone()))
-                .unwrap_or_else(|| "default".into());
+                .unwrap_or_else(|| "No headphones connected".into());
             ui.horizontal(|ui| {
                 ui.add(Icon::Headphones.image(ui, theme::DIM, 14.0));
-                if let Some(dev) = self.device_combo(
-                    ui,
-                    "monitor-device",
-                    "sink",
-                    &current,
-                    "Where you hear the clips",
-                ) {
+                if let Some(dev) =
+                    self.device_combo(ui, "monitor-device", "sink", &current, "Headphones device")
+                {
                     self.link.send(Request::SetMonitor { device: dev });
                 }
             });
         });
-        self.level_slider(ui, Target::MicToMonitor, "Hear myself", -60.0..=6.0);
-        self.level_slider(ui, Target::Master, "Mico Mic output", -60.0..=12.0);
-        self.level_slider(ui, Target::Monitor, "Headphones output", -60.0..=12.0);
     }
 
     fn output_meter(&mut self, ui: &mut Ui) {

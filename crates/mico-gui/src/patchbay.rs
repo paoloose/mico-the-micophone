@@ -26,7 +26,10 @@ fn header_color(kind: &NodeKind) -> Color32 {
 fn removable(kind: &NodeKind) -> bool {
     matches!(
         kind,
-        NodeKind::Application { .. } | NodeKind::Plugin { .. } | NodeKind::Mix | NodeKind::Vocoder
+        NodeKind::Application { .. }
+            | NodeKind::Plugin { .. }
+            | NodeKind::Mix
+            | NodeKind::Vocoder { .. }
     )
 }
 
@@ -133,7 +136,7 @@ impl Patchbay {
                         && graph
                             .graph
                             .node(&link.to.node)
-                            .is_some_and(|node| node.kind == NodeKind::Vocoder)
+                            .is_some_and(|node| matches!(node.kind, NodeKind::Vocoder { .. }))
                 })
                 .map(|link| link.to.node.clone())
         });
@@ -424,8 +427,12 @@ impl MicoApp {
             }
             if ui.button("Add vocoder").clicked() {
                 self.patchbay.edit(|g| {
-                    g.nodes
-                        .push(Node::new(g.new_node_id("vocoder"), NodeKind::Vocoder))
+                    g.nodes.push(Node::new(
+                        g.new_node_id("vocoder"),
+                        NodeKind::Vocoder {
+                            settings: Default::default(),
+                        },
+                    ))
                 });
             }
             self.application_menu(ui, &g);
@@ -698,7 +705,7 @@ impl MicoApp {
             };
             egui::Panel::bottom("routing-inspector-narrow").exact_size(height)
         } else {
-            egui::Panel::right("routing-inspector-wide").exact_size(244.0)
+            egui::Panel::right("routing-inspector-wide").exact_size(320.0)
         };
         panel
             .frame(
@@ -864,13 +871,60 @@ impl MicoApp {
                                 "Call output",
                                 -60.0..=12.0,
                             ),
-                            NodeKind::Headphones => self.level_slider(
-                                ui,
-                                mico_ipc::Target::Monitor,
-                                "Headphones output",
-                                -60.0..=12.0,
-                            ),
-                            NodeKind::Vocoder => {
+                            NodeKind::Headphones => {
+                                self.headphones_device(ui);
+                                self.level_slider(
+                                    ui,
+                                    mico_ipc::Target::Monitor,
+                                    "Headphones output",
+                                    -60.0..=12.0,
+                                );
+                            }
+                            NodeKind::Vocoder { settings } => {
+                                use mico_graph::VocoderSettings as Bounds;
+
+                                let mut next = settings;
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut next.bands,
+                                        Bounds::MIN_BANDS..=Bounds::MAX_BANDS,
+                                    )
+                                    .text("Bands"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut next.low_hz,
+                                        Bounds::MIN_HZ..=next.high_hz - Bounds::MIN_SPAN_HZ,
+                                    )
+                                    .logarithmic(true)
+                                    .text("Low frequency")
+                                    .suffix(" Hz"),
+                                );
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut next.high_hz,
+                                        next.low_hz + Bounds::MIN_SPAN_HZ..=Bounds::MAX_HZ,
+                                    )
+                                    .logarithmic(true)
+                                    .text("High frequency")
+                                    .suffix(" Hz"),
+                                );
+                                if next != settings {
+                                    self.patchbay.edit(|graph| {
+                                        if let Some(node) = graph.node_mut(&id) {
+                                            node.kind = NodeKind::Vocoder { settings: next };
+                                        }
+                                    });
+                                }
+                                let output = Endpoint::new(&id, "out");
+                                if !graph.reaches(&output, mico_graph::HEADPHONES)
+                                    && ui.button("Send to headphones").clicked()
+                                {
+                                    self.patchbay.edit(|graph| {
+                                        let _ = mico_graph::send_to_headphones(graph, &output);
+                                    });
+                                }
+                                self.headphones_device(ui);
                                 self.mic_test_button(ui);
                                 if let Some(carrier) =
                                     graph.links_to(&id).find(|link| link.to.port == "carrier")
@@ -950,9 +1004,9 @@ impl MicoApp {
                     (NodeKind::Plugin { .. }, "in") => "Plugin input",
                     (NodeKind::Plugin { .. }, "sidechain") => "Sidechain input",
                     (NodeKind::Plugin { .. }, _) => "Plugin output",
-                    (NodeKind::Vocoder, "voice") => "Voice input",
-                    (NodeKind::Vocoder, "carrier") => "Carrier input",
-                    (NodeKind::Vocoder, _) => "Vocoded output",
+                    (NodeKind::Vocoder { .. }, "voice") => "Voice input",
+                    (NodeKind::Vocoder { .. }, "carrier") => "Carrier input",
+                    (NodeKind::Vocoder { .. }, _) => "Vocoded output",
                     (NodeKind::Mix, "in") => "Summed input",
                     (NodeKind::Mix, _) => "Summed output",
                     (NodeKind::MicoMic, _) => "Mico Mic input",

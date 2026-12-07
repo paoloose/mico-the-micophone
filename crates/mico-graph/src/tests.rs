@@ -182,3 +182,50 @@ impl Graph {
         self.links.iter_mut().find(|l| l.id == id).unwrap()
     }
 }
+
+#[test]
+fn legacy_vocoders_use_default_settings_and_custom_settings_round_trip() {
+    let mut node: Node = toml::from_str("id = 'voice-fx'\nkind = 'vocoder'").unwrap();
+    assert_eq!(
+        node.kind,
+        NodeKind::Vocoder {
+            settings: VocoderSettings::default(),
+        }
+    );
+    node.kind = NodeKind::Vocoder {
+        settings: VocoderSettings {
+            bands: 28,
+            low_hz: 220,
+            high_hz: 9000,
+        },
+    };
+    let mut graph = default_graph();
+    graph.nodes.push(node.clone());
+    assert!(validate(&graph).is_empty());
+    let encoded = toml::to_string(&graph).unwrap();
+    assert_eq!(toml::from_str::<Graph>(&encoded).unwrap(), graph);
+    let NodeKind::Vocoder { settings } = &mut graph.nodes.last_mut().unwrap().kind else {
+        unreachable!();
+    };
+    settings.low_hz = settings.high_hz;
+    assert!(codes(&graph).contains(&ProblemCode::BadVocoder));
+}
+
+#[test]
+fn send_to_headphones_keeps_a_custom_feed() {
+    let mut graph = default_graph();
+    let original_feed = graph
+        .links
+        .iter_mut()
+        .find(|l| l.id == "headphones-out")
+        .unwrap();
+    original_feed.from = Endpoint::new(BOARD, "headphones");
+    original_feed.gain_db = -8.0;
+    let source = Endpoint::new(MIC, "out");
+    send_to_headphones(&mut graph, &source).unwrap();
+    let original_feed = graph.link("headphones-out").unwrap();
+    assert_eq!(original_feed.from, Endpoint::new(BOARD, "headphones"));
+    assert_eq!(original_feed.gain_db, -8.0);
+    assert!(graph.reaches(&source, HEADPHONES));
+    assert!(validate(&graph).is_empty());
+}

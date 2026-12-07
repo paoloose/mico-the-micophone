@@ -245,10 +245,10 @@ fn mute_button_toggles_the_microphone() {
 }
 
 #[test]
-fn hear_clips_checkbox_mutes_the_monitor() {
+fn headphones_checkbox_mutes_the_monitor() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);
-    h.get_by_label("Hear clips in my headphones").click();
+    h.get_by_label("Headphones enabled").click();
     h.run_steps(2);
     assert!(mock.sent().contains(&Request::SetMute {
         target: MuteTarget::Monitor,

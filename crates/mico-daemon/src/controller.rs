@@ -315,11 +315,7 @@ impl Controller {
             mic: selector(&a.mic),
             monitor: selector(&a.monitor),
             mic_channel_mode: channel_mode(&a.mic_channel_mode),
-            mic_open: if self.mic_holders.is_empty() {
-                mic_open(&a.mic_open)
-            } else {
-                MicOpen::Always
-            },
+            mic_open: self.mic_open_policy(),
             make_default: a.make_default,
             application_sources: self.routing.application_sources(),
             instance: format!("{}-{}", std::process::id(), ulid::Ulid::generate()),
@@ -576,7 +572,10 @@ impl Controller {
                 self.mic = None;
                 let _ = self.engine.send(Command::SetMicPresent(false));
             }
-            BackendEvent::MonitorConnected(d) => self.monitor = d,
+            BackendEvent::MonitorConnected(d) => {
+                self.monitor = d;
+                self.mic_hold_changed();
+            }
             BackendEvent::Consumers(n) => self.consumers = n,
             BackendEvent::Disconnected { reason } => {
                 self.applications.clear();
@@ -811,6 +810,9 @@ impl Controller {
                     linear: db_to_lin(*field),
                     ramp_frames: ramp_frames(LEVEL_RAMP_MS),
                 });
+                if matches!(target, Target::MicToMonitor | Target::Monitor) {
+                    self.mic_hold_changed();
+                }
                 self.save_config();
                 self.state_dirty = true;
                 ok(Response::Ok)
@@ -835,6 +837,9 @@ impl Controller {
                 };
                 for t in targets {
                     let _ = self.engine.send(Command::SetMute { target: *t, muted });
+                }
+                if matches!(target, MuteTarget::Monitor) {
+                    self.mic_hold_changed();
                 }
                 self.save_config();
                 self.state_dirty = true;
@@ -1030,6 +1035,7 @@ impl Controller {
         };
         self.fx_tick();
         if changed {
+            self.mic_hold_changed();
             if let Some(previous) = previous_applications {
                 let applications = self.routing.application_sources();
                 if applications != previous {
@@ -1070,13 +1076,31 @@ impl Controller {
         self.routing.tick(false);
     }
 
-    fn mic_hold_changed(&mut self) {
-        let m = if self.mic_holders.is_empty() {
-            mic_open(&self.config.audio.mic_open)
-        } else {
+    fn mic_open_policy(&self) -> MicOpen {
+        use mico_graph::{Endpoint, HEADPHONES, LinkLevel, MIC};
+
+        let mix = &self.config.mix;
+        let monitor_needs_mic = self.monitor.is_some()
+            && !mix.monitor_muted
+            && mix.monitor_db.is_finite()
+            && self.routing.graph().reaches_through(
+                &Endpoint::new(MIC, "out"),
+                HEADPHONES,
+                |link| {
+                    link.gain_db.is_finite()
+                        && (link.level != Some(LinkLevel::MicToMonitor)
+                            || mix.mic_to_monitor_db.is_finite())
+                },
+            );
+        if !self.mic_holders.is_empty() || monitor_needs_mic {
             MicOpen::Always
-        };
-        self.backend_request(BackendRequest::SetMicOpen(m));
+        } else {
+            mic_open(&self.config.audio.mic_open)
+        }
+    }
+
+    fn mic_hold_changed(&mut self) {
+        self.backend_request(BackendRequest::SetMicOpen(self.mic_open_policy()));
         self.state_dirty = true;
     }
 

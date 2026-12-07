@@ -433,6 +433,6 @@ fn adds_vital_and_sets_up_the_voice_vocoder_from_the_picker() {
         info.graph
             .link("mic-call")
             .and_then(|link| info.graph.node(&link.from.node))
-            .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
+            .is_some_and(|node| matches!(node.kind, mico_graph::NodeKind::Vocoder { .. }))
     });
 }

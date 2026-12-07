@@ -1242,6 +1242,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         PathBuf::from(std::env::var_os("MICO_TEST_VITAL_VST3").expect("set Vital.vst3 path"));
     let stack = stack().expect("private PipeWire tools are required");
     build_effects();
+    stack.null_sink("test_phones").unwrap();
     let _mic = stack
         .fake_mic("test_mic", &sine(145.0, MIC_DB, 48_000))
         .unwrap();
@@ -1249,7 +1250,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
     let d = stack
         .spawn_micod_with(
             &micod_bin(),
-            &config(""),
+            &config("").replace("monitor = \"none\"", "monitor = \"test_phones\""),
             &[
                 ("MICO_PLUGIN_PATH", path),
                 ("MICO_PLUGIN_PATH_ONLY", "1"),
@@ -1310,7 +1311,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .graph
         .nodes
         .iter()
-        .find(|node| node.kind == mico_graph::NodeKind::Vocoder)
+        .find(|node| matches!(node.kind, mico_graph::NodeKind::Vocoder { .. }))
         .unwrap();
     assert!(
         info.graph
@@ -1322,6 +1323,33 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
             .links_to(&vocoder.id)
             .any(|link| link.from.node == mico_graph::MIC && link.to.port == "voice")
     );
+    let note = |velocity| Request::InstrumentNote {
+        effect: vital.id.clone(),
+        pitch: 48,
+        velocity,
+    };
+    assert!(info.graph.reaches(
+        &mico_graph::Endpoint::new(&vocoder.id, "out"),
+        mico_graph::HEADPHONES
+    ));
+    assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
+    // Record the sink's monitor, with no app recording Mico Mic and without Test mic.
+    let headphones = stack.record("test_phones", 1.5, true).unwrap();
+    assert!(
+        peak(&headphones[0][24_000..]) > 0.005,
+        "vocoder headphone preview stayed silent: {}",
+        d.log()
+    );
+    assert!(matches!(c.request(note(0)).unwrap(), Response::Ok));
+    let vocoder_id = vocoder.id.clone();
+    let mico_graph::NodeKind::Vocoder { settings } =
+        &mut info.graph.node_mut(&vocoder_id).unwrap().kind
+    else {
+        unreachable!();
+    };
+    settings.bands = 24;
+    settings.low_hz = 110;
+    settings.high_hz = 8500;
     let revision = info.graph.revision;
     let dry = info
         .graph
@@ -1329,7 +1357,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .iter_mut()
         .find(|link| link.id == "mic-call")
         .unwrap();
-    dry.from = mico_graph::Endpoint::new(&vocoder.id, "out");
+    dry.from = mico_graph::Endpoint::new(&vocoder_id, "out");
     assert!(matches!(
         c.request(Request::ApplyGraph {
             graph: info.graph,
@@ -1339,11 +1367,6 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .unwrap(),
         Response::Graph(_)
     ));
-    let note = |velocity| Request::InstrumentNote {
-        effect: vital.id.clone(),
-        pitch: 48,
-        velocity,
-    };
     let silent = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(
         peak(&silent[0][48_000..]) < 0.001,

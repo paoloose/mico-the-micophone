@@ -660,7 +660,7 @@ impl Routing {
             link.to.port == "carrier"
                 && graph
                     .node(&link.to.node)
-                    .is_some_and(|node| node.kind == NodeKind::Vocoder)
+                    .is_some_and(|node| matches!(node.kind, NodeKind::Vocoder { .. }))
         }) {
             return Err(refuse(
                 ErrorCode::BadRequest,
@@ -672,7 +672,12 @@ impl Routing {
             .ok()
             .and_then(|chain| chain.last().cloned())
             .unwrap_or_else(|| MIC.into());
-        graph.nodes.push(Node::new(&vocoder, NodeKind::Vocoder));
+        graph.nodes.push(Node::new(
+            &vocoder,
+            NodeKind::Vocoder {
+                settings: Default::default(),
+            },
+        ));
         graph.links.retain(|link| {
             link.id != format!("{id}-preview")
                 || link.from != Endpoint::new(id, "out")
@@ -685,14 +690,13 @@ impl Routing {
                 (vocoder.as_str(), "voice"),
             ),
             ("carrier", (id, "out"), (vocoder.as_str(), "carrier")),
-            ("monitor", (vocoder.as_str(), "out"), (HEADPHONES_MIX, "in")),
         ] {
-            if graph.node(to.0).is_some() {
-                graph
-                    .links
-                    .push(Link::new(&format!("{vocoder}-{suffix}"), from, to));
-            }
+            graph
+                .links
+                .push(Link::new(&format!("{vocoder}-{suffix}"), from, to));
         }
+        mico_graph::send_to_headphones(&mut graph, &Endpoint::new(&vocoder, "out"))
+            .map_err(chain_refusal)?;
         self.commit(graph, engine, Some(fx))
     }
 

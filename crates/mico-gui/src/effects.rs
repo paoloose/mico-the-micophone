@@ -413,9 +413,9 @@ impl MicoApp {
         let has_vocoder = graph.is_some_and(|graph| {
             graph.links_from(&effect.id).any(|link| {
                 link.to.port == "carrier"
-                    && graph
-                        .node(&link.to.node)
-                        .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
+                    && graph.node(&link.to.node).is_some_and(|node| {
+                        matches!(node.kind, mico_graph::NodeKind::Vocoder { .. })
+                    })
             })
         });
         if source && !has_vocoder && ui.button("Set up voice vocoder").clicked() {

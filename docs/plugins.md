@@ -100,11 +100,15 @@ Tempo-synced effects and LFOs receive a 120 BPM clock in 4/4.
 2. In the Vital section, choose **Set up voice vocoder**. Routing opens with the new
    **Vocoder** selected. The mic feeds **Voice**, Vital feeds **Carrier**, and the
    vocoded output goes to the headphones mix.
-3. Choose a **Carrier note**, click **Play**, and use **Test mic** to hear the patch
-   before a call. **Open editor** opens the same Vital instance. Try a different
-   preset or edit the sound while your voice is routed through the vocoder.
-   Click **Release** to stop the held note.
-4. Use **Replace dry mic in call**, then **Apply**, to send the vocoded signal through
+3. Check **Headphones enabled** and choose your output in the vocoder inspector.
+   Choose a **Carrier note** and click **Play**. An active microphone route to the
+   headphones opens the mic even before a call. **Open editor** opens the same
+   Vital instance. Click **Release** to stop the held note.
+4. Adjust **Bands**, **Low frequency** and **High frequency** in the vocoder inspector.
+   The defaults are 18 bands, 140 Hz and 7.2 kHz. Use **Apply** to hear a change
+   or enable **Live apply** to audition settings as you adjust them. A harmonically
+   rich carrier with an open filter gives the upper bands more to work with.
+5. Use **Replace dry mic in call**, then **Apply**, to send the vocoded signal through
    **Mico Mic**. For a custom graph, connect **Vocoder → Call mix** yourself and
    remove any dry mic cable you want to replace.
 

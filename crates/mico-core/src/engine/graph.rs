@@ -453,7 +453,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                     out,
                 });
             }
-            NodeKind::Vocoder => {
+            NodeKind::Vocoder { settings } => {
                 let ports = ["voice", "carrier"];
                 let mut inputs = ports.map(|port| {
                     g.links_to(&node.id)
@@ -484,7 +484,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                     out,
                     state: vocoders.len(),
                 });
-                vocoders.push(Vocoder::new());
+                vocoders.push(Vocoder::new(*settings));
             }
             NodeKind::Mix => {
                 let from = inputs.len();

@@ -85,13 +85,50 @@ pub enum NodeKind {
         params: BTreeMap<String, f32>,
     },
     /// Shapes its stereo carrier by the frequency envelopes of its voice input.
-    Vocoder,
+    Vocoder {
+        #[serde(flatten)]
+        settings: VocoderSettings,
+    },
     /// Sums any number of links into `in`; output `out`.
     Mix,
     /// What apps hear as Mico Mic: master level, then the safety limiter. Input `in`.
     MicoMic,
     /// Your headphones: monitor level, then a limiter. Input `in`.
     Headphones,
+}
+
+/// The band count and the center frequencies of the first and last filters.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VocoderSettings {
+    pub bands: u8,
+    pub low_hz: u16,
+    pub high_hz: u16,
+}
+
+impl VocoderSettings {
+    pub const MIN_BANDS: u8 = 4;
+    pub const MAX_BANDS: u8 = 32;
+    pub const MIN_HZ: u16 = 50;
+    pub const MAX_HZ: u16 = 16_000;
+    pub const MIN_SPAN_HZ: u16 = 100;
+
+    pub fn valid(self) -> bool {
+        (Self::MIN_BANDS..=Self::MAX_BANDS).contains(&self.bands)
+            && self.low_hz >= Self::MIN_HZ
+            && self.high_hz <= Self::MAX_HZ
+            && self.high_hz.saturating_sub(self.low_hz) >= Self::MIN_SPAN_HZ
+    }
+}
+
+impl Default for VocoderSettings {
+    fn default() -> Self {
+        Self {
+            bands: 18,
+            low_hz: 140,
+            high_hz: 7200,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -106,7 +143,7 @@ impl NodeKind {
             NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
             NodeKind::Mix => "Mix",
-            NodeKind::Vocoder => "Vocoder",
+            NodeKind::Vocoder { .. } => "Vocoder",
             NodeKind::MicoMic => "Mico Mic",
             NodeKind::Headphones => "Headphones",
         }
@@ -147,7 +184,7 @@ impl NodeKind {
                 },
             ],
             NodeKind::Mix => &[MIX_IN],
-            NodeKind::Vocoder => &[
+            NodeKind::Vocoder { .. } => &[
                 PortSpec {
                     name: "voice",
                     ..IN
@@ -188,7 +225,7 @@ impl NodeKind {
             ],
             NodeKind::Plugin { .. }
             | NodeKind::Mix
-            | NodeKind::Vocoder
+            | NodeKind::Vocoder { .. }
             | NodeKind::Application { .. } => &[OUT],
             NodeKind::MicoMic | NodeKind::Headphones => &[],
         }
@@ -491,11 +528,20 @@ impl Graph {
 
     /// Whether audio from `from` can reach node `to`.
     pub fn reaches(&self, from: &Endpoint, to: &str) -> bool {
+        self.reaches_through(from, to, |_| true)
+    }
+
+    /// Follows only cables accepted by the caller.
+    pub fn reaches_through(
+        &self,
+        from: &Endpoint,
+        to: &str,
+        passes: impl Fn(&Link) -> bool,
+    ) -> bool {
         let mut seen = BTreeSet::new();
         let mut stack: Vec<&str> = self
-            .links
-            .iter()
-            .filter(|l| &l.from == from)
+            .links_from(&from.node)
+            .filter(|l| &l.from == from && passes(l))
             .map(|l| l.to.node.as_str())
             .collect();
         while let Some(n) = stack.pop() {
@@ -503,7 +549,11 @@ impl Graph {
                 return true;
             }
             if seen.insert(n) {
-                stack.extend(self.links_from(n).map(|l| l.to.node.as_str()));
+                stack.extend(
+                    self.links_from(n)
+                        .filter(|l| passes(l))
+                        .map(|l| l.to.node.as_str()),
+                );
             }
         }
         false
@@ -536,6 +586,7 @@ pub enum ProblemCode {
     ChannelMismatch,
     BadGain,
     BadLevel,
+    BadVocoder,
     TooLarge,
     /// Headphones-only audio would reach Mico Mic.
     PrivateToCall,
@@ -607,6 +658,23 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                 ));
             }
         }
+        if let NodeKind::Vocoder { settings } = n.kind
+            && !settings.valid()
+        {
+            out.push(err(
+                C::BadVocoder,
+                Some(&n.id),
+                None,
+                format!(
+                    "Choose {}–{} bands and frequencies {}–{} Hz, at least {} Hz apart",
+                    VocoderSettings::MIN_BANDS,
+                    VocoderSettings::MAX_BANDS,
+                    VocoderSettings::MIN_HZ,
+                    VocoderSettings::MAX_HZ,
+                    VocoderSettings::MIN_SPAN_HZ,
+                ),
+            ));
+        }
         if !valid_id(&n.id) {
             out.push(err(
                 C::BadId,
@@ -673,7 +741,7 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
     let vocoders = g
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Vocoder)
+        .filter(|n| matches!(n.kind, NodeKind::Vocoder { .. }))
         .count();
     if vocoders > MAX_VOCODERS {
         out.push(err(
@@ -1064,6 +1132,35 @@ pub fn insert_on_link(g: &mut Graph, link: &str, node: Node) -> Result<(), Chain
     let mut out = Link::new(&g.new_link_id(), (&id, "out"), (&to.node, &to.port));
     out.to = to;
     g.links.push(out);
+    Ok(())
+}
+
+/// Sends a source to Headphones while keeping any existing headphone feed.
+pub fn send_to_headphones(g: &mut Graph, from: &Endpoint) -> Result<(), ChainError> {
+    if g.reaches(from, HEADPHONES) {
+        return Ok(());
+    }
+    let feed = g.links_to(HEADPHONES).next().cloned();
+    let target = match feed {
+        None => HEADPHONES.to_owned(),
+        Some(link)
+            if g.node(&link.from.node)
+                .is_some_and(|n| n.kind == NodeKind::Mix) =>
+        {
+            link.from.node
+        }
+        Some(link) => {
+            let id = g.new_node_id(HEADPHONES_MIX);
+            insert_on_link(
+                g,
+                &link.id,
+                Node::new(&id, NodeKind::Mix).labelled("Headphones mix"),
+            )?;
+            id
+        }
+    };
+    let link = Link::new(&g.new_link_id(), (&from.node, &from.port), (&target, "in"));
+    g.links.push(link);
     Ok(())
 }
 

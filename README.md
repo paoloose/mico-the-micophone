@@ -23,7 +23,7 @@ Download the [latest Linux release](https://github.com/paoloose/mico-the-micopho
 | [Portable tarball](https://github.com/paoloose/mico-the-micophone/releases/latest/download/mico-linux-x86_64.tar.gz) | `tar -xzf mico-linux-x86_64.tar.gz`, then `./mico/mico-gui` |
 
 Published binaries are built on Debian 12 (glibc 2.36). The portable directory also contains
-the CLI, helpers, bundled effect and file checksums. Keep its contents together. The native
+the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
 Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
@@ -42,8 +42,8 @@ The window is a workspace of sections:
 - **Microphone**: choose your input, mute it, set its volume, and check its level with
   **Test mic**.
 - **Output**: what the call receives (meter), how loud clips are in the call and in your
-  headphones, which headphones, hearing yourself, and the output levels. Untick
-  *Hear clips in my headphones* if you don't want to hear them yourself.
+  headphones, which headphones, hearing yourself, and the output levels. Use
+  **Clips in headphones** to turn down clips, or **Headphones enabled** to mute the whole output.
 - **Soundboard**: click a pad to play it. Open its actions with right-click or Shift+F10
   to edit its emoji, color, level, or destination. Organize clips in named banks and drag pads
   within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
