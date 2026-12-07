@@ -79,6 +79,8 @@ The app keeps playing through its normal output. Its routing node goes silent wh
 ends and reconnects when the app starts playing again. Mico prefers the saved window or
 stream title when the app publishes one and otherwise picks an available stream from that app.
 Drag a node by its header tab. Select it to edit its name and header color in the inspector.
+The inspector shows the live level and history for every port. You can apply an Application
+node on its own to check its level before connecting it to the call or headphones.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.

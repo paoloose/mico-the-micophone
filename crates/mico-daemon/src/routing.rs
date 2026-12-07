@@ -23,8 +23,7 @@ use mico_core::engine::EngineController;
 use mico_core::engine::graph::{self, LanePlan, MAX_LANES};
 use mico_fx::{EffectSpec, Fx};
 use mico_graph::{
-    Application, BOARD, CALL, ChainError, Endpoint, Graph, HEADPHONES, Node, NodeKind, Problem,
-    ProblemCode, Severity,
+    Application, BOARD, ChainError, Endpoint, Graph, Node, NodeKind, Problem, ProblemCode, Severity,
 };
 use mico_ipc::{ErrorCode, GraphInfo, Request, Response, ServerEnvelope};
 
@@ -186,9 +185,7 @@ impl Routing {
                 let NodeKind::Application { application } = &node.kind else {
                     return None;
                 };
-                let source = Endpoint::new(&node.id, "out");
-                (self.graph.reaches(&source, CALL) || self.graph.reaches(&source, HEADPHONES))
-                    .then(|| (application.source_key(), application.clone()))
+                Some((application.source_key(), application.clone()))
             })
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_values()

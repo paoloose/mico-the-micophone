@@ -815,6 +815,7 @@ fn routing_adds_an_output_only_application_and_renames_it() {
     h.run_steps(2);
     h.get_by_label("Player").click();
     h.run_steps(2);
+    h.get_by_label("Apply the draft to capture playback");
     let name = h.get_by_role(egui::Role::TextInput);
     name.click();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);

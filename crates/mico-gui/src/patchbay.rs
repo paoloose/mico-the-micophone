@@ -690,46 +690,15 @@ impl MicoApp {
                         });
                         self.node_appearance(ui, node);
                         ui.spacing_mut().slider_width = 86.0;
-                        let meter = match node.kind {
-                            NodeKind::Microphone => Some((
-                                self.meters.mic.peak,
-                                self.meters.mic.rms,
-                                "Microphone input",
-                            )),
-                            NodeKind::Soundboard => Some((
-                                self.meters.clips.peak,
-                                self.meters.clips.rms,
-                                "Soundboard level",
-                            )),
-                            NodeKind::MicoMic => Some((
-                                self.meters.output.peak,
-                                self.meters.output.rms,
-                                "Call output",
-                            )),
-                            NodeKind::Headphones => Some((
-                                self.meters.monitor.peak,
-                                self.meters.monitor.rms,
-                                "Headphones output",
-                            )),
-                            NodeKind::Mix => self
-                                .meters
-                                .mixes
-                                .get(&id)
-                                .map(|level| (level.peak, level.rms, "Summed output")),
-                            NodeKind::Application { .. } => {
-                                port_level(&self.meters, node, &Endpoint::new(&id, "out"), true)
-                                    .map(|level| (level.peak, level.rms, "Application output"))
-                            }
-                            NodeKind::Plugin { .. } => None,
-                        };
-                        if let Some((peak, rms, label)) = meter {
-                            ui.label(label);
-                            crate::app::meter(ui, peak, rms, label);
-                            self.patchbay.sample_levels(&id, rms, None);
-                            self.patchbay.draw_level_history(ui, 0);
-                        }
+                        self.inspect_port_levels(ui, node);
                         match node.kind {
                             NodeKind::Application { ref application } => {
+                                let active = self
+                                    .patchbay
+                                    .live
+                                    .as_ref()
+                                    .and_then(|live| live.graph.node(&id))
+                                    .is_some_and(|live| live.kind == node.kind);
                                 let applications = self
                                     .patchbay
                                     .live
@@ -767,7 +736,12 @@ impl MicoApp {
                                             }
                                         }
                                     });
-                                if !available {
+                                if !active {
+                                    ui.label(
+                                        RichText::new("Apply the draft to capture playback")
+                                            .color(theme::WARN),
+                                    );
+                                } else if !available {
                                     ui.label(
                                         RichText::new("Waiting for application playback")
                                             .color(theme::DIM),
@@ -787,34 +761,6 @@ impl MicoApp {
                                 }
                             }
                             NodeKind::Plugin { .. } => {
-                                if let Some(input) =
-                                    port_level(&self.meters, node, &Endpoint::new(&id, "in"), false)
-                                {
-                                    let output = port_level(
-                                        &self.meters,
-                                        node,
-                                        &Endpoint::new(&id, "out"),
-                                        true,
-                                    );
-                                    self.patchbay.sample_levels(
-                                        &id,
-                                        input.rms,
-                                        output.map(|output| output.rms),
-                                    );
-                                    ui.label("Plugin input");
-                                    crate::app::meter(ui, input.peak, input.rms, "Plugin input");
-                                    self.patchbay.draw_level_history(ui, 0);
-                                    if let Some(output) = output {
-                                        ui.label("Plugin output");
-                                        crate::app::meter(
-                                            ui,
-                                            output.peak,
-                                            output.rms,
-                                            "Plugin output",
-                                        );
-                                        self.patchbay.draw_level_history(ui, 1);
-                                    }
-                                }
                                 if let Some(effect) = self.fx.effects.iter().find(|fx| fx.id == id)
                                 {
                                     let mut enabled = effect.enabled;
@@ -895,6 +841,48 @@ impl MicoApp {
                         }
                     });
             });
+    }
+
+    fn inspect_port_levels(&mut self, ui: &mut Ui, node: &Node) {
+        let silence = mico_ipc::MeterPair {
+            peak: f32::NEG_INFINITY,
+            rms: f32::NEG_INFINITY,
+        };
+        let mut ports = node
+            .kind
+            .inputs()
+            .iter()
+            .map(|port| (port, false))
+            .chain(node.kind.outputs().iter().map(|port| (port, true)))
+            .map(|(port, output)| {
+                let label = match (&node.kind, port.name) {
+                    (NodeKind::Microphone, _) => "Microphone output",
+                    (NodeKind::Soundboard, "call") => "Call send output",
+                    (NodeKind::Soundboard, _) => "Headphones send output",
+                    (NodeKind::Application { .. }, _) => "Application output",
+                    (NodeKind::Plugin { .. }, "in") => "Plugin input",
+                    (NodeKind::Plugin { .. }, _) => "Plugin output",
+                    (NodeKind::Mix, "in") => "Summed input",
+                    (NodeKind::Mix, _) => "Summed output",
+                    (NodeKind::MicoMic, _) => "Mico Mic input",
+                    (NodeKind::Headphones, _) => "Headphones input",
+                };
+                let endpoint = Endpoint::new(&node.id, port.name);
+                (
+                    label,
+                    port_level(&self.meters, node, &endpoint, output).unwrap_or(silence),
+                )
+            });
+        if let Some(first) = ports.next() {
+            let second = ports.next();
+            self.patchbay
+                .sample_levels(&node.id, first.1.rms, second.map(|(_, level)| level.rms));
+            for (index, (label, level)) in [Some(first), second].into_iter().flatten().enumerate() {
+                ui.label(label);
+                crate::app::meter(ui, level.peak, level.rms, label);
+                self.patchbay.draw_level_history(ui, index);
+            }
+        }
     }
 
     fn cable_gain(&mut self, ui: &mut Ui, cable: &Link, caption: &str) {

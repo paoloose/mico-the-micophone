@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use mico_graph::{CALL_MIX, Graph, Link, MIC, Node, NodeKind};
-use mico_ipc::{Client, EffectStatus, GraphInfo, Request, Response};
+use mico_graph::{CALL_MIX, Endpoint, Graph, Link, MIC, Node, NodeKind};
+use mico_ipc::{Client, EffectStatus, Event, GraphInfo, Request, Response, Topic};
 use mico_testkit::fixtures::{self, GATE_OFF, GATE_ON};
 use mico_testkit::signal::{sine, tone_db};
 use mico_testkit::stack::{Micod, wait_until};
@@ -179,12 +179,30 @@ fn application_node_taps_only_the_selected_app_and_reconnects() {
         "selected-player",
         NodeKind::Application { application },
     ));
-    snapshot.graph.links.push(Link::new(
+    let mut graph = apply(&mut client, snapshot.graph);
+    client
+        .request(Request::Subscribe {
+            topics: vec![Topic::Meters],
+        })
+        .unwrap();
+    let output = Endpoint::new("selected-player", "out");
+    assert!(
+        wait_until(Duration::from_secs(3), || matches!(
+            client.next_event(Some(Duration::from_millis(100))),
+            Ok(Some(Event::Meters(meters))) if meters.ports.get(&output).is_some_and(|meter| meter.rms > -25.0)
+                && meters.output.rms < -75.0
+        )),
+        "an unconnected application should meter its output without reaching Mico Mic"
+    );
+    client
+        .request(Request::Subscribe { topics: vec![] })
+        .unwrap();
+    graph.links.push(Link::new(
         "app-call",
         ("selected-player", "out"),
         (CALL_MIX, "in"),
     ));
-    let applied = apply(&mut client, snapshot.graph);
+    let applied = apply(&mut client, graph);
 
     let assert_call = |phase, hz, excluded| {
         let recording = stack.record("mico_mic", 1.7, false).unwrap();
