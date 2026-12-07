@@ -808,6 +808,37 @@ impl Controller {
             | Request::AddVoiceVocoder { .. }
             | Request::OpenPluginEditor { .. }
             | Request::InstrumentNote { .. } => Some(self.routing_request(rid, &req)),
+            Request::GetSettings => ok(Response::Settings(self.settings())),
+            Request::SetSettings { patch } => {
+                use mico_ipc::settings::{MIC_CHANNEL_MODES, MIC_OPEN};
+                let bad = |what: &str, v: &str, allowed: &[&str]| {
+                    Some(ServerEnvelope::err(
+                        rid,
+                        ErrorCode::BadRequest,
+                        format!("{what} must be one of {}, not '{v}'", allowed.join(", ")),
+                    ))
+                };
+                if let Some(v) = &patch.mic_open
+                    && !MIC_OPEN.contains(&v.as_str())
+                {
+                    return bad("mic_open", v, &MIC_OPEN);
+                }
+                if let Some(v) = &patch.mic_channel_mode
+                    && !MIC_CHANNEL_MODES.contains(&v.as_str())
+                {
+                    return bad("mic_channel_mode", v, &MIC_CHANNEL_MODES);
+                }
+                if let Some(v) = patch.mic_open {
+                    self.config.audio.mic_open = v;
+                    self.backend_request(BackendRequest::SetMicOpen(self.mic_open_policy()));
+                }
+                if let Some(v) = patch.mic_channel_mode {
+                    self.backend_request(BackendRequest::SetMicChannelMode(channel_mode(&v)));
+                    self.config.audio.mic_channel_mode = v;
+                }
+                self.save_config();
+                ok(Response::Settings(self.settings()))
+            }
             Request::SetLogLevel { filter } => match crate::set_log_level(&filter) {
                 Ok(()) => ok(Response::Ok),
                 Err(e) => Some(ServerEnvelope::err(rid, ErrorCode::BadRequest, e)),
@@ -896,6 +927,16 @@ impl Controller {
         self.broadcast(Topic::State, Event::PluginsScanned);
     }
 
+    fn settings(&self) -> mico_ipc::Settings {
+        mico_ipc::Settings {
+            mic_open: self.config.audio.mic_open.clone(),
+            mic_channel_mode: self.config.audio.mic_channel_mode.clone(),
+            log_level: crate::log_level(),
+            config_file: self.opts.paths.config_file.display().to_string(),
+            log_file: crate::log_path().map(|p| p.display().to_string()),
+        }
+    }
+
     fn plugin_list(&self) -> PluginList {
         let picks = mico_fx::picks::bundled().picks.clone();
         let Some(fx) = &self.fx else {
@@ -930,6 +971,7 @@ impl Controller {
                 .collect(),
             unavailable: cat.unavailable.clone(),
             scanning: self.scanning,
+            folders: cat.folders.clone(),
         }
     }
 

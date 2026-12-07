@@ -150,6 +150,9 @@ pub struct Catalog {
     /// Formats that cannot be used on this system, with the reason (e.g. lilv missing).
     #[serde(default)]
     pub unavailable: BTreeMap<String, String>,
+    /// The folders searched, by format (`clap`, `lv2`, `ladspa`, `vst3`).
+    #[serde(default)]
+    pub folders: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

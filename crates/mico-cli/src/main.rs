@@ -574,6 +574,34 @@ fn run(cli: Cli) -> Res<()> {
                 }
             }
         }
+        Cmd::Settings {
+            mic_open,
+            mic_channel,
+        } => {
+            let request = if mic_open.is_none() && mic_channel.is_none() {
+                Request::GetSettings
+            } else {
+                Request::SetSettings {
+                    patch: mico_ipc::SettingsPatch {
+                        mic_open,
+                        mic_channel_mode: mic_channel,
+                    },
+                }
+            };
+            if let Response::Settings(s) = req(&mut c, request)? {
+                if json {
+                    print_json(&s)
+                } else {
+                    println!("mic open:      {}", s.mic_open);
+                    println!("mic channel:   {}", s.mic_channel_mode);
+                    println!("log level:     {}", s.log_level);
+                    println!("config file:   {}", s.config_file);
+                    if let Some(log) = &s.log_file {
+                        println!("log file:      {log}");
+                    }
+                }
+            }
+        }
         Cmd::Watch { meters } => {
             let mut topics = vec![Topic::State, Topic::Voices];
             if meters {

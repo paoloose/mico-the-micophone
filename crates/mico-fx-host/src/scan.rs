@@ -181,6 +181,14 @@ fn vst3_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Keeps the first of repeated folders.
+fn dedup(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    dirs.into_iter()
+        .filter(|d| seen.insert(d.clone()))
+        .collect()
+}
+
 /// Scans one file in this process (used by the `--scan-file` child).
 pub fn scan_file(format: PluginFormat, path: &Path) -> Result<Vec<PluginInfo>, String> {
     match format {
@@ -267,6 +275,18 @@ fn scan_in_child(exe: &Path, format: PluginFormat, path: &Path) -> Result<Vec<Pl
 /// Scans everything, reusing `cache_path` entries for files that did not change.
 pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
     let mut cat = Catalog::default();
+    let shown = |dirs: Vec<PathBuf>| dirs.iter().map(|d| d.display().to_string()).collect();
+    let mut lv2 = split_env("LV2_PATH");
+    lv2.extend(extra_dirs());
+    cat.folders = [
+        ("clap", clap_dirs()),
+        ("lv2", lv2),
+        ("ladspa", ladspa_dirs()),
+        ("vst3", vst3_dirs()),
+    ]
+    .into_iter()
+    .map(|(f, dirs)| (f.to_string(), shown(dedup(dirs))))
+    .collect();
     let old: Cache = cache_path
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())

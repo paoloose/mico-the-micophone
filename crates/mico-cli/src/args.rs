@@ -106,6 +106,15 @@ pub enum Cmd {
     Monitor { device: String },
     /// Show the daemon state.
     Status,
+    /// Show settings, or change them: when the mic opens, which channel of a stereo mic.
+    Settings {
+        /// `on-demand` (while an app records Mico Mic) or `always`.
+        #[arg(long, value_parser = ["on-demand", "always"])]
+        mic_open: Option<String>,
+        /// `mono-mix`, `left` or `right`.
+        #[arg(long, value_parser = ["mono-mix", "left", "right"])]
+        mic_channel: Option<String>,
+    },
     /// Print events as they happen (meters with --meters).
     Watch {
         #[arg(long)]

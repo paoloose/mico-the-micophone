@@ -717,6 +717,60 @@ fn holding_the_mic_opens_it_until_the_client_leaves() {
 }
 
 #[test]
+fn settings_open_the_mic_always_and_are_saved() {
+    use mico_ipc::SettingsPatch;
+
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    let Response::Settings(s) = c.request(Request::GetSettings).unwrap() else {
+        panic!("no settings")
+    };
+    assert_eq!(
+        (s.mic_open.as_str(), s.mic_channel_mode.as_str()),
+        ("on-demand", "mono-mix")
+    );
+    assert!(!s.log_level.is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!stack.has_node("mico_capture"));
+
+    let refused = c.request(Request::SetSettings {
+        patch: SettingsPatch {
+            mic_open: Some("sometimes".into()),
+            ..Default::default()
+        },
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    let Response::Settings(s) = c
+        .request(Request::SetSettings {
+            patch: SettingsPatch {
+                mic_open: Some("always".into()),
+                mic_channel_mode: Some("left".into()),
+            },
+        })
+        .unwrap()
+    else {
+        panic!("no settings")
+    };
+    assert_eq!(
+        (s.mic_open.as_str(), s.mic_channel_mode.as_str()),
+        ("always", "left")
+    );
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(5)),
+        "mic not opened with mic_open = always\n{}",
+        d.log()
+    );
+    let saved = std::fs::read_to_string(&s.config_file).unwrap();
+    assert!(
+        saved.contains("mic_open = \"always\"") && saved.contains("mic_channel_mode = \"left\""),
+        "{saved}"
+    );
+}
+
+#[test]
 fn diagnostics_checks_log_file_and_log_level() {
     let Some(stack) = stack() else { return };
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();

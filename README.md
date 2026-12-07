@@ -147,6 +147,7 @@ mico set airhorn --gain -3 --board board-private --retrigger toggle
 mico node                            # the patch: nodes, levels and cables
 mico node set board --gain -6        # a node's level in dB (also: on / off; --pan, --name)
 mico status                          # what's going on
+mico settings --mic-open always      # keep the real mic open (default: on-demand)
 mico plugins                         # installed effect plugins
 mico fx add "Input Sensitivity"      # add an effect (mico fx: list them with their controls)
 mico fx set input-sensitivity threshold -45

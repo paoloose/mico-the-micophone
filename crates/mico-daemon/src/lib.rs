@@ -145,6 +145,14 @@ pub fn set_log_level(filter: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What is logged now (the filter last set).
+pub fn log_level() -> String {
+    LOG_FILTER
+        .get()
+        .and_then(|h| h.with_current(|f| f.to_string()).ok())
+        .unwrap_or_else(|| "info".into())
+}
+
 /// The log file in use, if any.
 pub fn log_path() -> Option<&'static std::path::Path> {
     LOG_PATH.get().map(|p| p.as_path())

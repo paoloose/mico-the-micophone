@@ -18,6 +18,7 @@ pub mod client;
 pub mod fx;
 pub mod playback;
 pub mod routing;
+pub mod settings;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,7 @@ pub use fx::{
 };
 pub use playback::{PlaybackId, PlaybackInfo, PlaybackState, Position, Preparing, Transport};
 pub use routing::{GraphInfo, NodePatch};
+pub use settings::{Settings, SettingsPatch};
 
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
@@ -354,6 +356,13 @@ pub enum Request {
     SetLogLevel {
         filter: String,
     },
+    /// Settings outside the patch. Since 2.1.
+    GetSettings,
+    /// Changes and saves settings; replies with all of them. Since 2.1.
+    SetSettings {
+        #[serde(flatten)]
+        patch: SettingsPatch,
+    },
 }
 
 /// Error codes.
@@ -543,6 +552,7 @@ pub enum Response {
     },
     Ok,
     Status(Status),
+    Settings(Settings),
     Clips {
         clips: Vec<ClipInfo>,
     },
@@ -594,6 +604,9 @@ pub struct PluginList {
     /// A scan is running; the list may grow.
     #[serde(default)]
     pub scanning: bool,
+    /// The folders searched, by format. Since 2.1.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub folders: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl PluginList {
