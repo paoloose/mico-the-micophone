@@ -81,6 +81,8 @@ pub(crate) struct Patch {
     gesture: bool,
     /// The wire was started by dragging (released over a port or empty space).
     pub(crate) wire_dragging: bool,
+    /// An Alt+drag is moving copies (the selection) instead of the module grabbed.
+    pub(crate) dragging_copies: bool,
     /// The graph before a cable gain started moving.
     pub(crate) cable_drag_base: Option<Graph>,
     /// Where each module is this frame.
@@ -118,6 +120,7 @@ impl Default for Patch {
             renaming: None,
             gesture: false,
             wire_dragging: false,
+            dragging_copies: false,
             cable_drag_base: None,
             positions: HashMap::new(),
             to_screen: egui::emath::TSTransform::IDENTITY,

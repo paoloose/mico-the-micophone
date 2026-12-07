@@ -551,7 +551,7 @@ impl MicoApp {
             self.delete_selection(graph);
         }
         if dup {
-            self.duplicate_selection(positions);
+            self.duplicate_selection(positions, vec2(30.0, 30.0));
         }
         if home {
             self.fit_patch();
@@ -609,7 +609,9 @@ impl MicoApp {
         self.patch.selected.clear();
     }
 
-    pub(crate) fn duplicate_selection(&mut self, positions: &HashMap<String, Pos2>) {
+    /// Copies the selected modules (and the cables between them) `offset` away, and selects
+    /// the copies.
+    pub(crate) fn duplicate_selection(&mut self, positions: &HashMap<String, Pos2>, offset: Vec2) {
         let ids: BTreeSet<String> = self.patch.selected.clone();
         if ids.is_empty() {
             return;
@@ -623,13 +625,16 @@ impl MicoApp {
                 self.desktop.routing.insert(
                     new.clone(),
                     NodePos {
-                        x: p.x + 30.0,
-                        y: p.y + 30.0,
+                        x: p.x + offset.x,
+                        y: p.y + offset.y,
                     },
                 );
             }
         }
-        self.patch.selected = map.into_values().collect();
+        // nothing copied (only Mico Mic selected): keep the selection
+        if !map.is_empty() {
+            self.patch.selected = map.into_values().collect();
+        }
         self.save_desktop();
     }
 
@@ -646,15 +651,19 @@ impl MicoApp {
             vec![id.to_string()]
         };
         for id in ids {
-            if let Some(p) = positions.get(&id) {
-                let saved = self
-                    .desktop
-                    .routing
-                    .entry(id)
-                    .or_insert(NodePos { x: p.x, y: p.y });
-                saved.x += delta.x;
-                saved.y += delta.y;
-            }
+            // copies made this frame are only in the saved layout so far
+            let Some(mut at) = self
+                .desktop
+                .routing
+                .get(&id)
+                .copied()
+                .or_else(|| positions.get(&id).map(|p| NodePos { x: p.x, y: p.y }))
+            else {
+                continue;
+            };
+            at.x += delta.x;
+            at.y += delta.y;
+            self.desktop.routing.insert(id, at);
         }
     }
 

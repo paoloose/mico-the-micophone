@@ -138,18 +138,33 @@ impl MicoApp {
         let rect = inner.response.rect;
         self.patch.rects.insert(id.clone(), rect);
         let title = inner.inner;
-        let shift = ui.input(|i| i.modifiers.shift);
+        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if title.drag_started() && !selected && !shift {
             self.patch.selected = [id.clone()].into();
             self.patch.cable = None;
         }
+        if title.drag_started() && alt {
+            // Alt+drag: leave the originals and carry copies
+            let positions = self.patch.positions.clone();
+            self.duplicate_selection(&positions, Vec2::ZERO);
+            self.patch.dragging_copies = !self.patch.selected.contains(&id);
+        }
         if title.dragged() {
             let positions = self.patch.positions.clone();
-            self.move_modules(&id, title.drag_delta(), &positions);
+            let grabbed = if self.patch.dragging_copies {
+                self.patch.selected.iter().next().cloned()
+            } else {
+                Some(id.clone())
+            };
+            if let Some(grabbed) = grabbed {
+                self.move_modules(&grabbed, title.drag_delta(), &positions);
+            }
         }
         if title.drag_stopped() {
             self.save_desktop();
-            self.drop_on_cable(graph, &id);
+            if !std::mem::take(&mut self.patch.dragging_copies) {
+                self.drop_on_cable(graph, &id);
+            }
         }
         if title.clicked() {
             if shift {
@@ -306,7 +321,7 @@ impl MicoApp {
         if node.kind.singleton_id().is_none() && ui.button("Duplicate").clicked() {
             self.patch.selected = [id.clone()].into();
             let positions = self.patch.positions.clone();
-            self.duplicate_selection(&positions);
+            self.duplicate_selection(&positions, Vec2::splat(30.0));
             ui.close();
         }
         if let NodeKind::Soundboard { .. } = node.kind
