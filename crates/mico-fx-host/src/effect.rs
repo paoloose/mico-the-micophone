@@ -59,6 +59,10 @@ pub trait Effect: Send {
 /// A main-thread view of a plugin that lives on the audio thread.
 pub trait MainThreadHandle {
     fn idle(&mut self);
+    /// An open editor needs faster input dispatch than background housekeeping.
+    fn editor_open(&self) -> bool {
+        false
+    }
     fn parameter_changed(&mut self, _key: &str, _value: f32) {}
     fn open_editor(&mut self) -> Result<(), String> {
         Err("the plugin has no native editor".into())

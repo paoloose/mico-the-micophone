@@ -284,7 +284,11 @@ pub fn run() -> Result<(), String> {
     let mut lanes: Vec<Vec<String>> = vec![Vec::new(); MAX_LANES];
     let mut last_latency = [0u32; MAX_LANES];
     loop {
-        let msg = rx.recv_timeout(Duration::from_millis(20));
+        let editor_open = entries
+            .values()
+            .any(|entry| entry.main.as_ref().is_some_and(|main| main.editor_open()));
+        let timeout = Duration::from_millis(if editor_open { 4 } else { 20 });
+        let msg = rx.recv_timeout(timeout);
         match msg {
             Ok(Some(m)) => match m {
                 ToHost::Hello { .. } => {}

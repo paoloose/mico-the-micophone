@@ -309,6 +309,10 @@ impl Controller {
 }
 
 impl MainThreadHandle for Controller {
+    fn editor_open(&self) -> bool {
+        self.view.is_some()
+    }
+
     fn idle(&mut self) {
         let closing = self.view.as_mut().is_some_and(Editor::idle);
         self.refresh_parameters();

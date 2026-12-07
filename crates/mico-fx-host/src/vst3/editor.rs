@@ -120,25 +120,34 @@ impl IRunLoopTrait for Frame {
 impl Frame {
     fn dispatch(&self) {
         let events = self.events.borrow().clone();
-        for (fd, handler) in events {
-            if !self
-                .events
-                .borrow()
-                .iter()
-                .any(|(f, h)| *f == fd && h.as_ptr() == handler.as_ptr())
-            {
-                continue;
-            }
-            let mut ready = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: Single nonblocking poll followed by a callback on the main thread.
-            unsafe {
-                if libc::poll(&mut ready, 1, 0) > 0 && ready.revents & libc::POLLIN != 0 {
-                    handler.onFDIsSet(fd);
+        // Readiness can persist after one callback. Drain a short burst so a press and
+        // release aren't left across idle ticks. Bound the work so timers and IPC still run.
+        for _ in 0..8 {
+            let mut dispatched = false;
+            for (fd, handler) in &events {
+                if !self
+                    .events
+                    .borrow()
+                    .iter()
+                    .any(|(f, h)| f == fd && h.as_ptr() == handler.as_ptr())
+                {
+                    continue;
                 }
+                let mut ready = libc::pollfd {
+                    fd: *fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: Nonblocking poll followed by a registered main-thread callback.
+                unsafe {
+                    if libc::poll(&mut ready, 1, 0) > 0 && ready.revents & libc::POLLIN != 0 {
+                        handler.onFDIsSet(*fd);
+                        dispatched = true;
+                    }
+                }
+            }
+            if !dispatched {
+                break;
             }
         }
         let now = Instant::now();
