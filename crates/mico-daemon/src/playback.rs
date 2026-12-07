@@ -210,6 +210,15 @@ impl Playbacks {
                 i.state = PlaybackState::Stopping;
                 PlaybackOp::Stop
             }
+            Transport::FadeOut { secs } => {
+                if !secs.is_finite() {
+                    return bad("fade time must be a number of seconds");
+                }
+                i.state = PlaybackState::Stopping;
+                PlaybackOp::FadeOut {
+                    frames: (secs.clamp(0.0, 60.0) * ENGINE_RATE as f64).round() as u32,
+                }
+            }
         })
     }
 

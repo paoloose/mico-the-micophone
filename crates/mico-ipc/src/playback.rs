@@ -74,6 +74,10 @@ pub enum Transport {
         db: f32,
     },
     Stop,
+    /// Fades out over `secs` (up to a minute) and stops. Since 2.1.
+    FadeOut {
+        secs: f64,
+    },
 }
 
 /// Progress of preparing a long file (decoding into the seekable cache).

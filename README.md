@@ -129,6 +129,8 @@ mico import file1.mp3 file2.wav      # add clips (copied into the library)
 mico list                            # list clips
 mico play airhorn                    # play by name, id or unique prefix ("air")
 mico stop                            # stop all clips (or: mico stop airhorn)
+mico playing                         # sounds playing now, with their IDs
+mico transport 3 fade 2              # fade one of them out over 2 s (also: pause, seek…)
 mico mute mic                        # toggle mic mute (also: on / off; clips; monitor)
 mico level clips -6                  # clip volume in the call, in dB
 mico level                           # show all levels

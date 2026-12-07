@@ -341,3 +341,32 @@ fn a_looping_stream_wraps_gaplessly() {
         assert!((s - want).abs() < 1e-5, "frame {i}");
     }
 }
+
+#[test]
+fn fade_out_ramps_down_over_the_requested_time_and_ends() {
+    let mut h = harness();
+    h.send(play(
+        1,
+        7,
+        clip(1, vec![AMP; 96_000]).into(),
+        Retrigger::Overlap,
+    ));
+    h.run_silent(4800, 128);
+    let start = h.out.mic[0].len();
+    h.send(op(7, PlaybackOp::FadeOut { frames: 9600 }));
+    h.run_silent(4800, 128);
+    let half = *h.out.mic[0].last().unwrap();
+    assert!(
+        half > 0.3 * AMP && half < 0.7 * AMP,
+        "halfway through the fade: {half}"
+    );
+    h.run_silent(9600, 128);
+    assert!(playheads(&h).is_empty(), "the instance ended");
+    assert!(h.out.mic[0].last().unwrap().abs() < 1e-6);
+    let fade = &h.out.mic[0][start..];
+    assert!(max_step(fade) < 0.001, "the fade clicked");
+    assert!(
+        fade.windows(2).all(|w| w[1] <= w[0] + 1e-6),
+        "the fade only goes down"
+    );
+}

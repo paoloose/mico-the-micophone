@@ -55,6 +55,8 @@ pub enum PlaybackOp {
     Gain { linear: f32 },
     /// Fades out and ends.
     Stop,
+    /// Fades out over `frames` (at least the stop fade) and ends.
+    FadeOut { frames: u32 },
 }
 
 /// Groups voices for stop / retrigger purposes (typically one per pad or clip).

@@ -193,6 +193,8 @@ pub enum TransportCmd {
     },
     /// Stop this playback.
     Stop,
+    /// Fade this playback out over SECS seconds, then stop it.
+    Fade { secs: f64 },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

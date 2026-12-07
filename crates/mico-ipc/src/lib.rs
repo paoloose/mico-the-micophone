@@ -32,7 +32,7 @@ pub use routing::{GraphInfo, NodePatch};
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
-pub const PROTO: Proto = Proto { major: 2, minor: 0 };
+pub const PROTO: Proto = Proto { major: 2, minor: 1 };
 /// Longest line the daemon accepts from a client (a request).
 pub const MAX_LINE: usize = 1 << 20;
 /// Longest line a client accepts from the daemon. Replies can be large: one effect from a

@@ -62,6 +62,14 @@ pub(crate) fn transport(
         TransportCmd::Gain { db } if db.is_finite() => Transport::Gain { db },
         TransportCmd::Gain { .. } => return Err(Failure::Usage("gain must be finite".into())),
         TransportCmd::Stop => Transport::Stop,
+        TransportCmd::Fade { secs } if secs.is_finite() && secs >= 0.0 => {
+            Transport::FadeOut { secs }
+        }
+        TransportCmd::Fade { .. } => {
+            return Err(Failure::Usage(
+                "fade time must be zero or more seconds".into(),
+            ));
+        }
     };
     let Response::Playbacks { playbacks } =
         client.request(Request::Transport { playback, action })?

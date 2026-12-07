@@ -126,6 +126,7 @@ fn real_time_path_does_not_allocate() {
             PlaybackOp::Loop(true),
             PlaybackOp::Gain { linear: 0.5 },
             PlaybackOp::Loop(false),
+            PlaybackOp::FadeOut { frames: 4800 },
             PlaybackOp::Stop,
         ]
         .into_iter()

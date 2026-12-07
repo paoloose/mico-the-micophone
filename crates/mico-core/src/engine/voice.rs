@@ -233,6 +233,7 @@ impl Voice {
                 self.gain.set(g, GAIN_RAMP_FRAMES);
             }
             PlaybackOp::Stop => self.stop(STOP_FADE_FRAMES),
+            PlaybackOp::FadeOut { frames } => self.stop(frames.max(STOP_FADE_FRAMES)),
         }
         self.publish();
     }

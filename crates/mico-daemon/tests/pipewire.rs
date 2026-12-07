@@ -1049,7 +1049,13 @@ fn streamed_playback_instances_keep_independent_transport() {
     }
 
     change(&mut c, local, Transport::Resume);
-    change(&mut c, mic, Transport::Stop);
+    let fading = change(&mut c, mic, Transport::FadeOut { secs: 1.0 });
+    assert!(
+        fading
+            .iter()
+            .any(|p| p.id == mic && p.state == PlaybackState::Stopping),
+        "a fading instance is listed as stopping: {fading:?}"
+    );
     assert!(wait_until(
         Duration::from_secs(3),
         || matches!(c.request(Request::ListPlaybacks).unwrap(), Response::Playbacks {playbacks}
@@ -1069,7 +1075,7 @@ fn streamed_playback_instances_keep_independent_transport() {
         assert_eq!(inspected[0].id, local);
         let stopped = stack
             .cmd(cli)
-            .args(["--no-start", "transport", &local.to_string(), "stop"])
+            .args(["--no-start", "transport", &local.to_string(), "fade", "0.3"])
             .output()
             .unwrap();
         assert!(stopped.status.success(), "{stopped:?}");
