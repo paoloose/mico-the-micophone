@@ -220,6 +220,18 @@ fn plugin_list() -> mico_ipc::PluginList {
                 None,
             ),
         ],
+        folders: [
+            (
+                "clap",
+                vec!["~/.clap", "/usr/lib/clap", "/usr/local/lib/clap"],
+            ),
+            ("lv2", vec!["~/.lv2", "/usr/local/lib/lv2", "/usr/lib/lv2"]),
+            ("vst3", vec!["~/.vst3", "/usr/lib/vst3"]),
+            ("ladspa", vec!["~/.ladspa", "/usr/lib/ladspa"]),
+        ]
+        .into_iter()
+        .map(|(f, d)| (f.to_string(), d.into_iter().map(String::from).collect()))
+        .collect(),
         ..Default::default()
     }
 }
@@ -270,6 +282,22 @@ impl DaemonLink for Fake {
             Request::ListPlugins => self
                 .replies
                 .push(Incoming::Reply(Response::Plugins(plugin_list()))),
+            Request::GetSettings | Request::SetSettings { .. } => {
+                let mut settings = mico_ipc::Settings {
+                    mic_open: "on-demand".into(),
+                    mic_channel_mode: "mono-mix".into(),
+                    log_level: "info".into(),
+                    config_file: "~/.config/mico/config.toml".into(),
+                    log_file: Some("~/.local/state/mico/micod.log".into()),
+                };
+                if let Request::SetSettings { patch } = req {
+                    settings.mic_open = patch.mic_open.unwrap_or(settings.mic_open);
+                    settings.mic_channel_mode =
+                        patch.mic_channel_mode.unwrap_or(settings.mic_channel_mode);
+                }
+                self.replies
+                    .push(Incoming::Reply(Response::Settings(settings)))
+            }
             Request::Waveform { clip } => {
                 // a made-up shape: a swell with some texture
                 let peaks = (0..256)

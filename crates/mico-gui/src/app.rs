@@ -74,6 +74,9 @@ pub struct MicoApp {
     desktop_path: Option<PathBuf>,
     /// The Session details window is open.
     pub session_open: bool,
+    /// The daemon's settings (Settings tab), once asked for.
+    pub(crate) settings: Option<mico_ipc::Settings>,
+    pub(crate) settings_asked: bool,
     allow_close: bool,
     pub(crate) picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     pub picker_missing: bool,
@@ -184,6 +187,8 @@ impl MicoApp {
             desktop: Default::default(),
             desktop_path: None,
             session_open: false,
+            settings: None,
+            settings_asked: false,
             allow_close: false,
             picker: None,
             picker_missing: false,
@@ -272,6 +277,8 @@ impl MicoApp {
         if !self.running() {
             self.patch.clear();
             self.now_playing.clear();
+            self.settings = None;
+            self.settings_asked = false;
         }
         for inc in incoming {
             match inc {
@@ -346,6 +353,7 @@ impl MicoApp {
                     }
                 }
                 Incoming::Reply(Response::Doctor { report }) => self.diag.report = Some(report),
+                Incoming::Reply(Response::Settings(s)) => self.settings = Some(s),
                 Incoming::Reply(Response::Waveform { clip, peaks }) => {
                     self.now_playing.waveform(clip, peaks)
                 }
@@ -495,14 +503,6 @@ impl MicoApp {
             .response
             .on_hover_text(format!("{label} · {shown}"));
         choice
-    }
-
-    /// A Soundboard's tab: what it is playing on the left, its pads on the right. A fixed
-    /// layout (one column when the window is narrow).
-    /// Settings: devices, session details and diagnostics.
-    pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
-        ui.set_max_width(720.0);
-        self.session_details(ui, false);
     }
 
     /// Closing the window turns Mico off, but asks first when a call is using Mico Mic.

@@ -100,8 +100,11 @@ waveform to seek, and pause, loop, fade, stop or set its level. Drag the edge be
 playing and the pads to resize it. Long files stream from disk, so you can play from two
 positions in the same file.
 
-**Settings** shows the session: devices, connection, latency, consumers, warnings and
-diagnostics.
+**Settings** holds what is not part of the patch: when your microphone opens (only while
+needed, or always) and which channel of a stereo mic Mico uses; the installed plugins per
+format, the folders searched and **Rescan**; Mico Picks and how to install the missing ones;
+the session (devices, connection, latency, apps, warnings) with diagnostics, the log level
+and a copyable report; and **Reset patch layout**.
 
 An **Application** module goes silent when its app stops playing and reconnects when it
 starts again; the app keeps playing through its normal output too. Mico prefers the saved

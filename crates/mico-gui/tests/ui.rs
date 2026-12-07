@@ -774,3 +774,49 @@ fn a_plugin_opens_in_its_own_window() {
     assert!(h.state().fx.inspectors.contains("B"));
     assert_eq!(h.query_all(thresholds()).count(), 3);
 }
+
+#[test]
+fn settings_change_the_mic_rescan_plugins_and_reset_the_layout() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    h.state_mut()
+        .desktop
+        .routing
+        .insert("mic".into(), mico_gui::desktop::NodePos { x: 9.0, y: 9.0 });
+    tab(&mut h, "Settings");
+    let sent = mock.sent();
+    assert!(sent.contains(&Request::GetSettings), "{sent:?}");
+    assert!(sent.contains(&Request::ListPlugins), "{sent:?}");
+    mock.push(Incoming::Reply(Response::Settings(mico_ipc::Settings {
+        mic_open: "on-demand".into(),
+        mic_channel_mode: "mono-mix".into(),
+        log_level: "info".into(),
+        config_file: "/home/u/.config/mico/config.toml".into(),
+        log_file: None,
+    })));
+    mock.push(Incoming::Reply(Response::Plugins(mico_ipc::PluginList {
+        folders: [("clap".to_string(), vec!["/home/u/.clap".to_string()])].into(),
+        ..Default::default()
+    })));
+    h.run_steps(3);
+
+    h.get_by_label("Always").click();
+    h.run_steps(2);
+    assert!(mock.sent().contains(&Request::SetSettings {
+        patch: mico_ipc::SettingsPatch {
+            mic_open: Some("always".into()),
+            mic_channel_mode: None,
+        },
+    }));
+    h.get_by_label("Rescan").click();
+    h.run_steps(2);
+    assert!(mock.sent().contains(&Request::RescanPlugins));
+    h.get_by_label("Folders searched").click();
+    h.run_steps(2);
+    h.get_by_label("/home/u/.clap");
+
+    // below the fold at laptop size: activated as a screen reader would
+    h.get_by_label("Reset patch layout").click_accesskit();
+    h.run_steps(2);
+    assert!(h.state().desktop.routing.is_empty());
+}

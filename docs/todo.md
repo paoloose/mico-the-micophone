@@ -8,8 +8,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] **Soundboard view**: a deck of Now Playing cards (waveform with seek playhead, elapsed /
       remaining, gain, loop, pause, stop, fade out), a top strip (board level, next-play
       level, fade time, fade all, stop all), banks as tiles, large pads with a progress fill.
-- [ ] **Settings view**: devices, mic open policy, log level, plugin folders and **Rescan**,
-      Mico Picks, doctor report, reset window layout.
+- [x] **Settings view**: mic open policy and stereo channel, plugins per format with the
+      folders searched and **Rescan**, Mico Picks, session and diagnostics with the log level
+      and report, reset patch layout. (Devices stay in their modules.)
 - [ ] **Canvas**: double-click a value bar to type a value; Alt+drag duplicates; minimap;
       resizable Meter / Note / plugin modules; cable width follows the level; a Meter module
       with history.
