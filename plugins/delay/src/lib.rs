@@ -1,12 +1,12 @@
-//! Stereo echo with independent channel buffers and shared controls.
+//! Stereo delay with independent channel buffers and shared controls.
 
 use mico_clap::{Info, Param, Plugin, export_clap};
 
 const MIN_MS: f64 = 10.0;
 const MAX_MS: f64 = 5000.0;
 const DEFAULT_MS: f64 = 250.0;
-const DEFAULT_FEEDBACK: f64 = 25.0;
-const DEFAULT_MIX: f64 = 25.0;
+const DEFAULT_FEEDBACK: f64 = 0.0;
+const DEFAULT_MIX: f64 = 100.0;
 
 pub struct Delay {
     buffer: Vec<[f32; 2]>,
@@ -27,7 +27,7 @@ impl Plugin for Delay {
         vendor: c"Mico the Micophone",
         url: c"https://github.com/paoloose/mico-the-micophone",
         version: c"0.1.0",
-        description: c"Stereo echo with time, feedback and mix",
+        description: c"Delays stereo audio, with optional feedback and dry signal",
     };
     const CHANNELS: u32 = 2;
     const PARAMS: &'static [Param] = &[
@@ -138,6 +138,20 @@ export_clap!(Delay);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_settings_output_only_the_delayed_signal() {
+        let mut plugin = Delay::new(1000.0, 512);
+        let mut impulse = [0.0; 501];
+        impulse[0] = 1.0;
+        let mut left = [0.0; 501];
+        let mut right = [0.0; 501];
+        plugin.process(&[&impulse, &impulse], &mut [&mut left, &mut right]);
+        assert!(left[..250].iter().all(|&sample| sample == 0.0));
+        assert_eq!(left[250], 1.0);
+        assert!(left[251..].iter().all(|&sample| sample == 0.0));
+        assert_eq!(left, right);
+    }
 
     #[test]
     fn echoes_at_the_selected_time_with_feedback_and_keeps_channels_separate() {
