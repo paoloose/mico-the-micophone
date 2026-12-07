@@ -12,7 +12,7 @@ use mico_ipc::{
 };
 
 use crate::app::MicoApp;
-use crate::theme;
+use crate::{icons::Icon, theme};
 
 /// How often a dragged control is sent to the daemon.
 const SEND_EVERY: Duration = Duration::from_millis(30);
@@ -399,7 +399,7 @@ impl MicoApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&title).size(17.0).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
+                            if Icon::Close.button(ui, "Close").clicked() {
                                 close = true;
                             }
                         });
@@ -432,7 +432,7 @@ impl MicoApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Add plugin").size(17.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if Icon::Close.button(ui, "Close").clicked() {
                             open = false;
                         }
                     });
@@ -449,11 +449,12 @@ impl MicoApp {
                                 "Choose the plugin to add at this point in the signal path",
                             );
                     });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(Icon::Search.image(ui, theme::DIM, 14.0));
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.fx.query)
                             .hint_text("Search plugins")
-                            .desired_width((ui.available_width() - 195.0).max(100.0)),
+                            .desired_width((ui.available_width() - 148.0).max(86.0)),
                     );
                     search.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search plugins")
@@ -476,7 +477,7 @@ impl MicoApp {
                                 );
                             }
                         });
-                    if ui.button("Rescan").clicked() {
+                    if Icon::Redo.button(ui, "Rescan").clicked() {
                         self.link.send(Request::RescanPlugins);
                         if let Some(l) = self.fx.plugins.as_mut() {
                             l.scanning = true;

@@ -16,5 +16,6 @@ pub use link::{DaemonLink, Incoming, LinkState, SocketLink};
 
 mod board;
 mod emoji;
+mod icons;
 mod now_playing;
 mod patchbay;
