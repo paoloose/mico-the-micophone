@@ -345,6 +345,8 @@ impl MicoApp {
             ui.label(RichText::new("Waiting for the active audio routing.").color(theme::DIM));
             return;
         };
+        let mut default = mico_graph::default_graph();
+        default.revision = g.revision;
         let active = self.patchbay.live.as_ref();
         let stale = active.is_some_and(|info| info.graph.revision != g.revision);
         let mut problems = mico_graph::validate(&g);
@@ -455,6 +457,23 @@ impl MicoApp {
                 .clicked()
             {
                 self.patchbay.remove_selection();
+            }
+            if ui
+                .add_enabled(
+                    g != default && !self.patchbay.applying,
+                    egui::Button::new("Reset routing"),
+                )
+                .on_hover_text(
+                    "Restore the default nodes and cables in a draft. Review it, then click Apply.",
+                )
+                .clicked()
+            {
+                self.patchbay.live_apply = false;
+                self.patchbay.node = None;
+                self.patchbay.cable = None;
+                self.patchbay.source = None;
+                self.patchbay.target = None;
+                self.patchbay.edit(|draft| *draft = default);
             }
             if ui
                 .add_enabled(

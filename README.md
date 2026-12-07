@@ -69,6 +69,8 @@ Mix nodes show the summed signal after their input gains, with a live meter on t
 The inspector also meters each incoming cable after its gain.
 Swap adjacent plugins from the inspector. Use the bottom
 shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validated draft.
+**Reset routing** restores the default nodes and cables in a draft and turns off Live apply.
+Use **Apply** to switch to the default graph.
 **Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation
 before a path can send headphones-only audio to the call.
 

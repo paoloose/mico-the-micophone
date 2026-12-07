@@ -889,3 +889,47 @@ fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
     h.get_by_label("Editing draft");
     h.get_by_label("Changes are waiting to be applied");
 }
+
+#[test]
+fn reset_routing_stages_defaults_and_requires_apply_even_with_live_apply_enabled() {
+    let mock = Mock::default();
+    let mut graph = mico_graph::default_graph();
+    graph.revision = 17;
+    let default = graph.clone();
+    graph.links[0].gain_db = -12.0;
+    graph
+        .nodes
+        .push(mico_graph::Node::new("extra", mico_graph::NodeKind::Mix));
+    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
+        graph,
+        latency_ms: 0.0,
+        problems: Vec::new(),
+        applications: Vec::new(),
+    })));
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Routing").click();
+    h.run_steps(2);
+    h.get_by_label("Live apply").click();
+    h.get_by_label("Reset routing").click();
+    h.run_steps(2);
+    h.get_by_label("Editing draft");
+    h.get_by_label("Undo").click();
+    h.run_steps(2);
+    h.get_by_label("Active routing");
+    h.get_by_label("Redo").click();
+    h.run_steps(2);
+    h.get_by_label("Editing draft");
+    assert!(
+        !mock
+            .sent()
+            .iter()
+            .any(|req| matches!(req, Request::ApplyGraph { .. }))
+    );
+
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(mock.sent().iter().any(|req| matches!(
+        req, Request::ApplyGraph { base_revision: 17, graph, accept_warnings: false }
+        if *graph == default
+    )));
+}
