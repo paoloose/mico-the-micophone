@@ -742,6 +742,17 @@ impl Controller {
                 Err(e) => Some(clip_error(rid, e)),
             },
             Request::ListPlaybacks => Some(self.request_list_playbacks(rid)),
+            Request::Waveform { clip } => match self.soundboard.waveform(&clip) {
+                Some(peaks) => ok(Response::Waveform {
+                    clip,
+                    peaks: peaks.to_vec(),
+                }),
+                None => Some(ServerEnvelope::err(
+                    rid,
+                    ErrorCode::ClipNotFound,
+                    format!("no waveform for '{clip}' (not loaded)"),
+                )),
+            },
             Request::Transport { playback, action } => {
                 Some(self.request_transport(rid, playback, action))
             }

@@ -968,6 +968,16 @@ fn streamed_playback_instances_keep_independent_transport() {
     add_private_board(&mut c);
     let bg = write_clip(stack.dir(), "bed", CLIP_HZ, CLIP_DB - 6.0, 62.0);
     import(&mut c, &bg, "bed");
+    let Response::Waveform { peaks, .. } =
+        c.request(Request::Waveform { clip: "bed".into() }).unwrap()
+    else {
+        panic!("no waveform")
+    };
+    assert_eq!(peaks.len(), 256);
+    assert!(
+        peaks.iter().all(|&p| p > 0),
+        "a steady tone fills every slice: {peaks:?}"
+    );
     c.request(Request::UpdateClip {
         clip: "bed".into(),
         patch: mico_ipc::ClipPatch {

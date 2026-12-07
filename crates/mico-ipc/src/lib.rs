@@ -245,6 +245,10 @@ pub enum Request {
     StopAll,
     /// Now Playing: every playback instance (also sent as `playbacks` events).
     ListPlaybacks,
+    /// A loaded clip's waveform overview. Since 2.1.
+    Waveform {
+        clip: String,
+    },
     /// A live change to one playback instance.
     Transport {
         playback: PlaybackId,
@@ -560,6 +564,11 @@ pub enum Response {
     },
     Playbacks {
         playbacks: Vec<PlaybackInfo>,
+    },
+    /// The peak level of each of 256 equal slices of a clip, 0 (silent) to 255 (full scale).
+    Waveform {
+        clip: String,
+        peaks: Vec<u8>,
     },
     Graph(GraphInfo),
     GraphCheck {

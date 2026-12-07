@@ -8,6 +8,7 @@
 //! ([`stream`]).
 
 pub mod cache;
+pub mod peaks;
 pub mod stream;
 
 use std::fs::File;
@@ -492,6 +493,39 @@ mod tests {
         let zc =
             zero_crossings(&c.channels[0][1000..n - 1000]) as f64 / ((n - 2000) as f64 / 48_000.0);
         assert!((zc - 2000.0).abs() < 10.0, "zero crossings/s {zc}");
+    }
+
+    #[test]
+    fn a_cached_clip_overview_matches_memory_and_is_kept_beside_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("tone.wav");
+        write_wav(&p, 48_000, 2, 48_000, |i, c| {
+            if c == 1 && i > 24_000 { 0.8 } else { 0.2 }
+        });
+        let cache_dir = dir.path().join("cache");
+        let i = import(
+            &p,
+            ClipId(1),
+            &cache_dir,
+            &ImportOptions::default(),
+            &mut Control {
+                cancel: None,
+                progress: &mut |_, _| {},
+            },
+        )
+        .unwrap();
+        let cached = cache::read_header(&i.cache).unwrap();
+        let memory = cache::load_memory(&cached, ClipId(1)).unwrap();
+        let from_file = peaks::of_cache(&cached).unwrap();
+        assert_eq!(from_file, peaks::of_memory(&memory));
+        assert!(from_file[10] < from_file[200], "{from_file:?}");
+        assert!(peaks::sidecar(&i.cache).exists());
+        std::fs::write(&i.cache, b"gone").unwrap();
+        assert_eq!(
+            peaks::of_cache(&cached).unwrap(),
+            from_file,
+            "read from the sidecar"
+        );
     }
 
     #[test]

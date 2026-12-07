@@ -39,6 +39,19 @@ pub struct Loaded {
     /// The cache file (None when the cache could not be written and a short clip was
     /// decoded into memory instead).
     pub cache: Option<PathBuf>,
+    /// The waveform overview ([`mico_clip::peaks`]); empty when it could not be read.
+    pub peaks: Vec<u8>,
+}
+
+/// The waveform overview of a loaded clip.
+fn overview(prepared: &Prepared) -> Vec<u8> {
+    match prepared {
+        Prepared::Memory(d) => mico_clip::peaks::of_memory(d),
+        Prepared::Streamed(s) => mico_clip::peaks::of_cache(&s.cache).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "no waveform for a streamed clip");
+            Vec::new()
+        }),
+    }
 }
 
 /// The outcome of loading one clip in the background.
@@ -133,6 +146,7 @@ struct LoadedClip {
     data: Option<Arc<ClipData>>,
     stream: Option<Streamed>,
     cache: Option<PathBuf>,
+    peaks: Option<Arc<[u8]>>,
     duration: f64,
     error: Option<String>,
     /// Set while loading; cancels it.
@@ -163,6 +177,7 @@ fn load_clip(
     };
     match mico_clip::import(path, ClipId(0), cache, opts, &mut ctl) {
         Ok(i) => Ok(Loaded {
+            peaks: overview(&i.prepared),
             prepared: i.prepared,
             info: i.info,
             cache: Some(i.cache),
@@ -172,6 +187,7 @@ fn load_clip(
                 Ok((data, info)) => {
                     tracing::warn!(error = %e, "clip cache unusable; loaded into memory");
                     Ok(Loaded {
+                        peaks: mico_clip::peaks::of_memory(&data),
                         prepared: Prepared::Memory(data),
                         info,
                         cache: None,
@@ -442,6 +458,7 @@ impl Soundboard {
                 data: None,
                 stream: None,
                 cache: None,
+                peaks: None,
                 duration: 0.0,
                 error: None,
                 cancel: None,
@@ -515,6 +532,7 @@ impl Soundboard {
             Ok(l) => {
                 entry.duration = l.info.duration_secs;
                 entry.cache = l.cache;
+                entry.peaks = (!l.peaks.is_empty()).then(|| l.peaks.into());
                 entry.error = None;
                 match l.prepared {
                     Prepared::Memory(mut data) => {
@@ -531,6 +549,7 @@ impl Soundboard {
             Err(e) => {
                 tracing::warn!(clip, error = %e, "clip failed to load");
                 entry.error = Some(e);
+                entry.peaks = None;
                 entry.data = None;
                 entry.stream = None;
             }
@@ -592,6 +611,12 @@ impl Soundboard {
             }),
             streamed: l.is_some_and(|l| l.stream.is_some()),
         })
+    }
+
+    /// A loaded clip's waveform overview ([`mico_clip::peaks::POINTS`] peaks, 0–255).
+    pub fn waveform(&self, id: &str) -> Option<Arc<[u8]>> {
+        let id = self.resolve(id).ok()?;
+        self.clips.get(&id)?.peaks.clone()
     }
 
     pub fn list(&self) -> Vec<ClipInfo> {
@@ -669,6 +694,7 @@ impl Soundboard {
                     .values()
                     .any(|o| o.cache.as_ref() == Some(&cache))
             {
+                let _ = std::fs::remove_file(mico_clip::peaks::sidecar(&cache));
                 let _ = std::fs::remove_file(cache);
             }
         }
