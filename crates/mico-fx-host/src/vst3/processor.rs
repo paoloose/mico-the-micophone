@@ -8,8 +8,8 @@ use vst3::Steinberg::Vst::{
     Event_::EventTypes_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
     IComponentTrait, IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait,
     IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
-    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ProcessData, ProcessModes_,
-    ProcessSetup, String128, SymbolicSampleSizes_,
+    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ProcessContext, ProcessData,
+    ProcessModes_, ProcessSetup, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, TUID, kInvalidArgument,
@@ -24,6 +24,34 @@ use crate::effect::{Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE};
 use mico_ipc::PluginInfo;
 
 const BLOCK: usize = 256;
+const LIVE_TEMPO: f64 = 120.0;
+const BEATS_PER_BAR: i32 = 4;
+
+/// Mico has no transport controls. Give tempo-synced plugins a continuous clock
+/// in the audio they process, with the same tempo and meter for every instance.
+fn process_context(frame: i64) -> ProcessContext {
+    use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::*;
+    let beat = frame as f64 * LIVE_TEMPO / (60.0 * f64::from(SAMPLE_RATE));
+    let beats_per_bar = f64::from(BEATS_PER_BAR);
+    // SAFETY: The binding is a C struct of numeric fields. Zero represents an
+    // unset value for the optional fields whose validity flags are omitted.
+    let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+    context.state = kPlaying
+        | kContTimeValid
+        | kProjectTimeMusicValid
+        | kBarPositionValid
+        | kTempoValid
+        | kTimeSigValid;
+    context.sampleRate = f64::from(SAMPLE_RATE);
+    context.projectTimeSamples = frame;
+    context.continousTimeSamples = frame;
+    context.projectTimeMusic = beat;
+    context.barPositionMusic = (beat / beats_per_bar).floor() * beats_per_bar;
+    context.tempo = LIVE_TEMPO;
+    context.timeSigNumerator = BEATS_PER_BAR;
+    context.timeSigDenominator = 4;
+    context
+}
 
 struct Host;
 
@@ -418,6 +446,7 @@ pub(crate) struct Vst3Plugin {
     restored: bool,
     input: [crate::effect::ChannelBuffers; 2],
     processing: bool,
+    frames_processed: i64,
     latency: u32,
     _module: Module,
 }
@@ -568,6 +597,7 @@ impl Vst3Plugin {
             input: [layout.inputs, layout.sidechain]
                 .map(|n| crate::effect::ChannelBuffers::new(n as usize, 0)),
             processing: false,
+            frames_processed: 0,
             latency,
             _module: module,
         })
@@ -588,12 +618,15 @@ impl Vst3Plugin {
         if left.is_empty() {
             return kResultOk;
         }
+        let mut context = process_context(self.frames_processed);
         {
             let mut events = self.events.0.borrow_mut();
             events.clear();
             for (pitch, pending) in self.pending.iter_mut().enumerate() {
                 if let Some(velocity) = pending.take() {
-                    events.push(note(pitch as u8, velocity));
+                    let mut event = note(pitch as u8, velocity);
+                    event.ppqPosition = context.projectTimeMusic;
+                    events.push(event);
                 }
             }
         }
@@ -650,7 +683,7 @@ impl Vst3Plugin {
                 ptr::null_mut()
             },
             outputEvents: ptr::null_mut(),
-            processContext: ptr::null_mut(),
+            processContext: &mut context,
         };
         // SAFETY: The active processor is called by one audio thread. All buffers
         // and interface pointers stay live during the synchronous call.
@@ -661,6 +694,7 @@ impl Vst3Plugin {
             }
             self.processor.process(&mut data)
         };
+        self.frames_processed = self.frames_processed.saturating_add(left.len() as i64);
         if result != kResultOk {
             left.fill(0.0);
             right.fill(0.0);
@@ -757,6 +791,17 @@ pub fn render_note(path: &Path, reference: &str, pitch: u8) -> Result<Vec<[f32; 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_clock_advances_in_quarter_notes_and_bars() {
+        let context = process_context(i64::from(SAMPLE_RATE) * 5 / 2);
+        assert_eq!(context.tempo, 120.0);
+        assert_eq!(context.projectTimeMusic, 5.0);
+        assert_eq!(context.barPositionMusic, 4.0);
+        assert_eq!(context.projectTimeSamples, 120_000);
+        assert_eq!(context.timeSigNumerator, 4);
+        assert_eq!(context.timeSigDenominator, 4);
+    }
 
     #[test]
     #[ignore = "requires the native Linux Vital bundle"]

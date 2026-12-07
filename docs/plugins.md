@@ -93,6 +93,7 @@ Install the native Linux Vital VST3 bundle in `~/.vst3/Vital.vst3`. Mico also sc
 or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one
 mono or stereo output and one optional mono or stereo main input. Effects that expose an auxiliary input
 get a **Sidechain** port in Routing. The native editor uses X11 or XWayland.
+Tempo-synced effects and LFOs receive a 120 BPM clock in 4/4.
 
 1. Open **Add section → Plugin…**, search for **Vital**, and select it. Use **Rescan**
    if you installed the bundle while Mico was open.
