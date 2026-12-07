@@ -280,7 +280,26 @@ impl MicoApp {
                     if !p.unit.is_empty() {
                         s = s.suffix(format!(" {}", p.unit));
                     }
-                    let r = ui.add(s);
+                    let editable_time = p.unit == "ms" && kind == ParamKind::Float;
+                    if editable_time {
+                        s = s
+                            .custom_formatter(|value, _| (value as f32).to_string())
+                            .custom_parser(|text| {
+                                let text = text.trim();
+                                let value: f64 = text
+                                    .strip_suffix("ms")
+                                    .unwrap_or(text)
+                                    .trim()
+                                    .parse()
+                                    .ok()?;
+                                value.is_finite().then_some(value)
+                            })
+                            .update_while_editing(false);
+                    }
+                    let mut r = ui.add(s);
+                    if editable_time {
+                        r = r.on_hover_text("Click the value to type a time in milliseconds");
+                    }
                     changed = r.changed();
                     release = r.drag_stopped() || (r.changed() && !r.dragged());
                 }

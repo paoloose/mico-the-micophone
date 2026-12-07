@@ -15,8 +15,9 @@ because PipeWire uses it); without it, LV2 plugins are listed as unavailable and
 formats keep working.
 
 Mico ships **Input Sensitivity** (a Discord-style voice gate) and **Mico Delay** (a stereo
-echo with 10–1000 ms of delay, feedback, and a dry/wet mix). Add either from **Add section →
-Plugin…** or insert it on a cable in **Routing**.
+echo with 10–5000 ms of delay, feedback, and a dry/wet mix). Add either from **Add section →
+Plugin…** or insert it on a cable in **Routing**. Click the **Time** value to type an exact
+number of milliseconds, including decimals, and press Enter.
 
 ## Using effects
 

@@ -3,7 +3,7 @@
 use mico_clap::{Info, Param, Plugin, export_clap};
 
 const MIN_MS: f64 = 10.0;
-const MAX_MS: f64 = 1000.0;
+const MAX_MS: f64 = 5000.0;
 const DEFAULT_MS: f64 = 250.0;
 const DEFAULT_FEEDBACK: f64 = 25.0;
 const DEFAULT_MIX: f64 = 25.0;
@@ -141,25 +141,31 @@ mod tests {
 
     #[test]
     fn echoes_at_the_selected_time_with_feedback_and_keeps_channels_separate() {
-        let mut plugin = Delay::new(48_000.0, 4096);
-        plugin.set_param(0, 50.0);
-        plugin.set_param(1, 50.0);
-        plugin.set_param(2, 100.0);
-        plugin.reset();
-        let mut impulse = vec![0.0; 4801];
-        impulse[0] = 1.0;
-        let zeros = vec![0.0; impulse.len()];
-        let mut left = zeros.clone();
-        let mut right = zeros.clone();
-        for offset in [0..4096, 4096..4801] {
-            plugin.process(
-                &[&impulse[offset.clone()], &zeros[offset.clone()]],
-                &mut [&mut left[offset.clone()], &mut right[offset]],
-            );
+        for (time_ms, delay_frames) in [(50.0, 2400), (2345.125, 112_566), (5000.0, 240_000)] {
+            let mut plugin = Delay::new(48_000.0, 4096);
+            plugin.set_param(0, time_ms);
+            plugin.set_param(1, 50.0);
+            plugin.set_param(2, 100.0);
+            plugin.reset();
+
+            let mut impulse = vec![0.0; 2 * delay_frames + 1];
+            impulse[0] = 1.0;
+            let zeros = vec![0.0; impulse.len()];
+            let mut left = zeros.clone();
+            let mut right = zeros.clone();
+            for (offset, input) in impulse.chunks(4096).enumerate() {
+                let start = offset * 4096;
+                let block = start..start + input.len();
+                plugin.process(
+                    &[input, &zeros[block.clone()]],
+                    &mut [&mut left[block.clone()], &mut right[block]],
+                );
+            }
+
+            assert!(right.iter().all(|&x| x == 0.0));
+            assert!(left[..delay_frames].iter().all(|&x| x == 0.0));
+            assert_eq!(left[delay_frames], 1.0);
+            assert_eq!(left[2 * delay_frames], 0.5);
         }
-        assert!(right.iter().all(|&x| x == 0.0));
-        assert!(left[..2400].iter().all(|&x| x == 0.0));
-        assert_eq!(left[2400], 1.0);
-        assert_eq!(left[4800], 0.5);
     }
 }
