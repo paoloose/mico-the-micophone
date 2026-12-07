@@ -2,7 +2,7 @@
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
-//! application source on the Patch), `spawn` (the add menu open), `board` (the Soundboard
+//! application source on the Patch), `meter` (a Meter module on the microphone), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
@@ -101,6 +101,16 @@ impl Fake {
                 "browser-call",
                 ("browser", "out"),
                 (mico_graph::CALL, "in"),
+            ));
+        }
+        if self.has("meter") {
+            graph
+                .nodes
+                .push(mico_graph::Node::new("meter", mico_graph::NodeKind::Meter));
+            graph.links.push(mico_graph::Link::new(
+                "mic-meter",
+                (mico_graph::MIC, "out"),
+                ("meter", "in"),
             ));
         }
         mico_ipc::GraphInfo {
@@ -415,6 +425,11 @@ impl DaemonLink for Fake {
                 ),
                 ((mico_graph::CALL, "in"), mic + 1.0),
                 ((mico_graph::HEADPHONES, "in"), mic - 2.0),
+                // speech-like: syllables over a slow phrase
+                (
+                    ("meter", "in"),
+                    -30.0 + 12.0 * (t * 7.0).sin().abs() * (t * 0.9).sin().max(0.2),
+                ),
             ]
             .map(|((node, port), rms)| {
                 (

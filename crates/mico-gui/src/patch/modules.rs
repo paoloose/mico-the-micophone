@@ -567,6 +567,9 @@ impl MicoApp {
                     &format!("{} level", self.title(node)),
                     14.0,
                 );
+                let empty = Default::default();
+                let history = self.meter_history.get(&node.id).unwrap_or(&empty);
+                crate::widgets::level_history(ui, history, Category::Utilities.color());
                 ui.label(
                     RichText::new(if level.rms.is_finite() {
                         format!("{:.1} dB RMS · {:.1} dB peak", level.rms, level.peak)

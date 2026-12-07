@@ -341,3 +341,53 @@ pub(crate) fn paint_meter(ui: &Ui, rect: egui::Rect, peak_db: f32, rms_db: f32) 
         );
     }
 }
+
+/// The recent history of a level (RMS filled, peak as a line) from -60 to 0 dB, with lines
+/// every 12 dB; newest on the right.
+pub(crate) fn level_history(
+    ui: &mut Ui,
+    history: &std::collections::VecDeque<(f32, f32)>,
+    color: Color32,
+) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 70.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::CANVAS);
+    let y = |db: f32| {
+        let t = if db.is_finite() {
+            ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        rect.bottom() - t * rect.height()
+    };
+    for db in [-12.0, -24.0, -36.0, -48.0] {
+        p.line_segment(
+            [pos2(rect.left(), y(db)), pos2(rect.right(), y(db))],
+            Stroke::new(1.0, theme::LINE),
+        );
+    }
+    let n = history.len();
+    if n > 1 {
+        let step = rect.width() / (crate::app::METER_HISTORY - 1) as f32;
+        let x0 = rect.right() - step * (n - 1) as f32;
+        let fill = theme::mix(theme::CANVAS, color, 0.45);
+        for (i, w) in history.iter().collect::<Vec<_>>().windows(2).enumerate() {
+            let (a, b) = (x0 + step * i as f32, x0 + step * (i + 1) as f32);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(a, rect.bottom()),
+                    pos2(a, y(w[0].0)),
+                    pos2(b, y(w[1].0)),
+                    pos2(b, rect.bottom()),
+                ],
+                fill,
+                Stroke::NONE,
+            ));
+            p.line_segment(
+                [pos2(a, y(w[0].1)), pos2(b, y(w[1].1))],
+                Stroke::new(1.0, color),
+            );
+        }
+    }
+    r
+}

@@ -28,6 +28,7 @@ pub(crate) fn module_width(kind: &NodeKind) -> f32 {
         NodeKind::Vocoder { .. } | NodeKind::Soundboard { .. } => 220.0,
         NodeKind::Note { .. } => 200.0,
         NodeKind::Gain { .. } | NodeKind::Pan { .. } => 170.0,
+        NodeKind::Meter => 260.0,
         _ => 200.0,
     }
 }

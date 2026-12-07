@@ -1,5 +1,6 @@
 //! The Mico window.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,8 @@ use crate::link::{DaemonLink, Incoming, LinkState, is_audio};
 use crate::theme;
 
 const TOAST_SECS: f32 = 6.0;
+/// Level readings a Meter module keeps (a few seconds of meter events).
+pub(crate) const METER_HISTORY: usize = 300;
 
 /// Edit dialog state for one clip.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +77,8 @@ pub struct MicoApp {
     desktop_path: Option<PathBuf>,
     /// The Session details window is open.
     pub session_open: bool,
+    /// Recent levels at each Meter module's input (RMS, peak), oldest first.
+    pub(crate) meter_history: HashMap<String, VecDeque<(f32, f32)>>,
     /// The daemon's settings (Settings tab), once asked for.
     pub(crate) settings: Option<mico_ipc::Settings>,
     pub(crate) settings_asked: bool,
@@ -189,6 +194,7 @@ impl MicoApp {
             session_open: false,
             settings: None,
             settings_asked: false,
+            meter_history: HashMap::new(),
             allow_close: false,
             picker: None,
             picker_missing: false,
@@ -245,6 +251,30 @@ impl MicoApp {
     pub fn edit_clip(&mut self, id: &str) {
         if let Some(c) = self.clips.iter().find(|c| c.id == id) {
             self.editor = Some(ClipEditor::from(c));
+        }
+    }
+
+    /// Adds the latest levels to each Meter module's history.
+    fn record_meters(&mut self) {
+        let Some(graph) = self.patch.graph().cloned() else {
+            return;
+        };
+        let meters: Vec<String> = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, mico_graph::NodeKind::Meter))
+            .map(|n| n.id.clone())
+            .collect();
+        self.meter_history.retain(|id, _| meters.contains(id));
+        for id in meters {
+            let level = self
+                .port_level(&graph, &mico_graph::Endpoint::new(&id, "in"), false)
+                .unwrap_or_default();
+            let h = self.meter_history.entry(id).or_default();
+            if h.len() == METER_HISTORY {
+                h.pop_front();
+            }
+            h.push_back((level.rms, level.peak));
         }
     }
 
@@ -316,7 +346,10 @@ impl MicoApp {
                     self.toast(error);
                 }
                 Incoming::Event(Event::Devices { devices }) => self.devices = devices,
-                Incoming::Event(Event::Meters(m)) => self.meters = m,
+                Incoming::Event(Event::Meters(m)) => {
+                    self.meters = m;
+                    self.record_meters();
+                }
                 Incoming::Event(Event::ClipStarted { clip }) => {
                     if let Some(c) = self.clips.iter_mut().find(|c| c.id == clip) {
                         c.playing = true;
