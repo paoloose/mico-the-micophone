@@ -310,7 +310,7 @@ impl Controller {
 
 impl MainThreadHandle for Controller {
     fn idle(&mut self) {
-        let closing = self.view.as_ref().is_some_and(Editor::idle);
+        let closing = self.view.as_mut().is_some_and(Editor::idle);
         self.refresh_parameters();
         self.checkpoint(closing);
         if closing {
