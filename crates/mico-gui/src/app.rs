@@ -1,5 +1,7 @@
 //! The Mico window.
 
+use crate::icons::Icon;
+
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -13,7 +15,6 @@ use mico_ipc::{
 use crate::link::{DaemonLink, Incoming, LinkState, is_audio, pick_audio_files};
 use crate::theme;
 
-const PAD_SIZE: Vec2 = Vec2::new(128.0, 64.0);
 const TOAST_SECS: f32 = 6.0;
 
 /// Edit dialog state for one clip.
@@ -515,8 +516,8 @@ impl MicoApp {
                 .map_or(name.to_string(), |d| d.description.clone()),
         };
         egui::ComboBox::from_id_salt(id)
-            .selected_text(shown)
-            .width(ui.available_width().min(300.0))
+            .selected_text(&shown)
+            .width((ui.available_width() - 14.0).clamp(86.0, 300.0))
             .truncate()
             .show_ui(ui, |ui| {
                 if ui
@@ -540,7 +541,7 @@ impl MicoApp {
                 }
             })
             .response
-            .on_hover_text(label);
+            .on_hover_text(format!("{label} · {shown}"));
         choice
     }
 
@@ -552,17 +553,12 @@ impl MicoApp {
             .unwrap_or_else(|| "default".into());
         let muted = self.status.as_ref().is_some_and(|s| s.mic_muted);
         ui.horizontal(|ui| {
-            let b = if muted {
-                egui::Button::new(
-                    RichText::new("Unmute mic")
-                        .strong()
-                        .color(Color32::from_rgb(0x1a, 0x08, 0x06)),
-                )
-                .fill(theme::LIVE)
+            let (icon, label, color) = if muted {
+                (Icon::MicOff, "Unmute mic", theme::LIVE)
             } else {
-                egui::Button::new("Mute mic")
+                (Icon::Mic, "Mute mic", theme::TEXT)
             };
-            if ui.add(b.min_size(Vec2::new(104.0, 0.0))).clicked() {
+            if icon.toggle(ui, label, muted, color).clicked() {
                 self.link.send(Request::SetMute {
                     target: MuteTarget::Mic,
                     state: Switch::Toggle,
@@ -591,7 +587,7 @@ impl MicoApp {
 
     pub(crate) fn pads(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Add clips…").clicked() && self.picker.is_none() {
+            if Icon::Import.button(ui, "Add clips…").clicked() && self.picker.is_none() {
                 let (tx, rx) = mpsc::channel();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
@@ -602,12 +598,15 @@ impl MicoApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let any = self.clips.iter().any(|c| c.playing);
-                let b = egui::Button::new(if any {
-                    RichText::new("Stop all").color(theme::TEXT)
-                } else {
-                    RichText::new("Stop all").color(theme::DIM)
-                });
-                if ui.add(b).clicked() {
+                if Icon::Stop
+                    .toggle(
+                        ui,
+                        "Stop all",
+                        false,
+                        if any { theme::TEXT } else { theme::DIM },
+                    )
+                    .clicked()
+                {
                     self.link.send(Request::StopAll);
                 }
             });
@@ -650,9 +649,13 @@ impl MicoApp {
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            let gap = 6.0;
+            ui.spacing_mut().item_spacing = Vec2::splat(gap);
+            let width = ui.available_width();
+            let columns = ((width + gap) / (110.0 + gap)).floor().clamp(1.0, 9.0);
+            let pad_width = ((width - gap * (columns - 1.0)) / columns).floor();
             for c in visible {
-                let r = ui.push_id(&c.id, |ui| pad(ui, c)).inner;
+                let r = ui.push_id(&c.id, |ui| pad(ui, c, pad_width)).inner;
                 self.board.configure_pad(ui, &r, c, &mut actions);
                 let mut tip = format!("{:.1} s — {}", c.duration_secs, route_label(c.route));
                 if let Some(h) = &c.hotkey {
@@ -707,7 +710,7 @@ impl MicoApp {
                 -60.0..=12.0,
             );
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let mut h = hear;
             if ui.checkbox(&mut h, "Hear clips in my headphones").changed() {
                 self.link.send(Request::SetMute {
@@ -720,7 +723,8 @@ impl MicoApp {
                 .as_ref()
                 .and_then(|s| s.monitor.as_ref().map(|d| d.name.clone()))
                 .unwrap_or_else(|| "default".into());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(Icon::Headphones.image(ui, theme::DIM, 14.0));
                 if let Some(dev) = self.device_combo(
                     ui,
                     "monitor-device",
@@ -739,6 +743,7 @@ impl MicoApp {
 
     fn output_meter(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            ui.add(Icon::Output.image(ui, theme::DIM, 14.0));
             field_label(ui, theme::caption("To the call"));
             let limiting = self.meters.limiter_gr_db < -0.5;
             if limiting {
@@ -841,60 +846,78 @@ impl MicoApp {
         let mut save = false;
         let title = format!("Edit {} — Mico", ed.name);
         let closed = crate::shell::native_window(ctx, "pad-editor", &title, [460.0, 570.0], |ui| {
-            ui.label(RichText::new("Edit clip").size(17.0).strong());
-            ui.add_space(4.0);
-            egui::Grid::new("clip-edit")
-                .num_columns(2)
-                .spacing([12.0, 8.0])
+            ui.heading("Edit clip");
+            egui::Panel::bottom("clip-editor-actions")
+                .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 6)))
                 .show(ui, |ui| {
-                    ui.label("Name");
-                    ui.text_edit_singleline(&mut ed.name);
-                    ui.end_row();
-                    ui.label("Volume");
-                    ui.add(egui::Slider::new(&mut ed.gain_db, -30.0..=12.0).suffix(" dB"));
-                    ui.end_row();
-                    ui.label("Plays in");
-                    egui::ComboBox::from_id_salt("edit-route")
-                        .selected_text(route_label(ed.route))
-                        .show_ui(ui, |ui| {
-                            for r in [RouteName::Both, RouteName::Mic, RouteName::Monitor] {
-                                ui.selectable_value(&mut ed.route, r, route_label(r));
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("Pressing again");
-                    egui::ComboBox::from_id_salt("edit-retrigger")
-                        .selected_text(retrigger_label(ed.retrigger))
-                        .show_ui(ui, |ui| {
-                            for r in [
-                                RetriggerName::Restart,
-                                RetriggerName::Overlap,
-                                RetriggerName::Toggle,
-                            ] {
-                                ui.selectable_value(&mut ed.retrigger, r, retrigger_label(r));
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("Shortcut");
-                    ui.add(egui::TextEdit::singleline(&mut ed.hotkey).hint_text("e.g. Ctrl+Alt+1"));
-                    ui.end_row();
-                    ui.label("Colour");
-                    ui.horizontal(|ui| {
-                        crate::board::edit_color(ui, &mut ed.color);
-                        ui.add(egui::TextEdit::singleline(&mut ed.color).hint_text("#ff8800"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new("Save").selected(true)).clicked() {
+                            save = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            open = false;
+                        }
                     });
-                    ui.end_row();
                 });
-            crate::emoji::editor(ui, ed);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    save = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    open = false;
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("clip-editor-fields")
+                .show(ui, |ui| {
+                    egui::Grid::new("clip-edit")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Name");
+                            ui.add(egui::TextEdit::singleline(&mut ed.name).desired_width(146.0));
+                            ui.end_row();
+                            ui.label("Volume");
+                            ui.add(egui::Slider::new(&mut ed.gain_db, -30.0..=12.0).suffix(" dB"));
+                            ui.end_row();
+                            ui.label("Plays in");
+                            egui::ComboBox::from_id_salt("edit-route")
+                                .selected_text(route_label(ed.route))
+                                .show_ui(ui, |ui| {
+                                    for r in [RouteName::Both, RouteName::Mic, RouteName::Monitor] {
+                                        ui.selectable_value(&mut ed.route, r, route_label(r));
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Pressing again");
+                            egui::ComboBox::from_id_salt("edit-retrigger")
+                                .selected_text(retrigger_label(ed.retrigger))
+                                .show_ui(ui, |ui| {
+                                    for r in [
+                                        RetriggerName::Restart,
+                                        RetriggerName::Overlap,
+                                        RetriggerName::Toggle,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut ed.retrigger,
+                                            r,
+                                            retrigger_label(r),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Shortcut");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut ed.hotkey)
+                                    .hint_text("e.g. Ctrl+Alt+1")
+                                    .desired_width(130.0),
+                            );
+                            ui.end_row();
+                            ui.label("Colour");
+                            ui.horizontal(|ui| {
+                                crate::board::edit_color(ui, &mut ed.color);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut ed.color)
+                                        .hint_text("#3984d6")
+                                        .desired_width(84.0),
+                                );
+                            });
+                            ui.end_row();
+                        });
+                    crate::emoji::editor(ui, ed);
+                });
         });
         if closed {
             open = false;
@@ -1008,63 +1031,63 @@ impl MicoApp {
     }
 }
 
-/// One soundboard pad: a tile with the clip's colour as a top stripe and its length in the corner.
-fn pad(ui: &mut Ui, c: &ClipInfo) -> egui::Response {
-    let color = c
+/// One soundboard tile, with distinct areas for the artwork, name, and playback state.
+fn pad(ui: &mut Ui, clip: &ClipInfo, width: f32) -> egui::Response {
+    let color = clip
         .color
         .as_deref()
-        .and_then(|h| Color32::from_hex(h).ok())
-        .unwrap_or(theme::DIM);
-    let fill = if c.playing {
-        theme::CONTROL.lerp_to_gamma(color, 0.22)
-    } else {
-        theme::CONTROL
-    };
-    let stroke = if c.playing {
-        egui::Stroke::new(1.5, theme::ACCENT)
-    } else {
-        egui::Stroke::new(1.0, theme::LINE)
-    };
-    let mut text = RichText::new(&c.name).strong();
-    if !c.loaded {
-        text = text.color(theme::DIM);
-    }
-    let r = ui.add(
-        egui::Button::new(text)
-            .min_size(PAD_SIZE)
+        .and_then(|hex| Color32::from_hex(hex).ok())
+        .unwrap_or(theme::ACCENT);
+    let size = Vec2::new(width, 70.0);
+    let fill = theme::CONTROL.lerp_to_gamma(color, if clip.playing { 0.38 } else { 0.16 });
+    let stroke = if clip.playing { theme::OK } else { theme::LINE };
+    let r = ui.add_sized(
+        size,
+        egui::Button::new("")
             .sense(egui::Sense::click_and_drag())
             .fill(fill)
-            .stroke(stroke)
-            .corner_radius(8)
-            .truncate(),
+            .stroke(egui::Stroke::new(
+                if clip.playing { 1.5 } else { 1.0 },
+                stroke,
+            ))
+            .corner_radius(6),
     );
-    if let Some(emoji) = c.emoji.as_deref() {
-        crate::emoji::glyph(
-            ui,
-            egui::Rect::from_min_size(r.rect.min + Vec2::new(10.0, 11.0), Vec2::splat(21.0)),
-            emoji,
-        );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clip.loaded, &clip.name));
+    let icon_rect = egui::Rect::from_min_size(r.rect.min + Vec2::new(9.0, 8.0), Vec2::splat(22.0));
+    let painter = ui
+        .painter()
+        .with_clip_rect(r.rect.intersect(ui.clip_rect()));
+    if !clip
+        .emoji
+        .as_deref()
+        .is_some_and(|emoji| crate::emoji::glyph(ui, icon_rect, emoji))
+    {
+        Icon::Signal
+            .image(ui, theme::TEXT, 18.0)
+            .paint_at(ui, icon_rect.shrink(2.0));
     }
-    let p = ui.painter();
-    let stripe = egui::Rect::from_min_size(
-        r.rect.min + Vec2::new(10.0, 6.0),
-        Vec2::new(r.rect.width() - 20.0, 3.0),
-    );
-    p.rect_filled(
-        stripe,
-        2.0,
-        if c.playing {
-            color
-        } else {
-            color.gamma_multiply(0.6)
-        },
-    );
-    p.text(
-        r.rect.right_bottom() - Vec2::new(8.0, 6.0),
-        egui::Align2::RIGHT_BOTTOM,
-        format!("{:.1}s", c.duration_secs),
+    if clip.playing {
+        painter.circle_filled(r.rect.right_top() + Vec2::new(-12.0, 13.0), 3.5, theme::OK);
+    }
+    painter.text(
+        r.rect.right_top() + Vec2::new(-23.0, 12.0),
+        egui::Align2::RIGHT_TOP,
+        format!("{:.1}s", clip.duration_secs),
         egui::FontId::monospace(10.0),
-        theme::DIM,
+        theme::TEXT,
+    );
+    let mut job = egui::text::LayoutJob::simple(
+        clip.name.clone(),
+        egui::FontId::proportional(12.0),
+        if clip.loaded { theme::TEXT } else { theme::DIM },
+        (r.rect.width() - 18.0).max(1.0),
+    );
+    job.wrap.max_rows = 2;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    painter.galley(
+        r.rect.left_bottom() + Vec2::new(9.0, -7.0 - galley.size().y),
+        galley,
+        theme::TEXT,
     );
     r
 }
