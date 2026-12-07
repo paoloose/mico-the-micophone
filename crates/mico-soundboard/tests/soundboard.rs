@@ -324,15 +324,30 @@ fn long_clips_are_streamed_and_play_as_separate_instances() {
     assert_eq!(heads.len(), 2);
     assert!(heads.iter().all(|h| h.underruns == 0), "{heads:?}");
 
-    // removing it stops both and deletes the decoded audio
-    let cache_files = || std::fs::read_dir(&r.paths.cache_dir).unwrap().count();
-    assert_eq!(cache_files(), 2);
+    // removing it stops both and deletes the decoded audio and its waveform
+    let dir = r.paths.cache_dir.clone();
+    let cache_files = |ext: &str| {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == ext)
+            })
+            .count()
+    };
+    assert_eq!(cache_files("pcm"), 2);
+    assert_eq!(cache_files("peaks"), 1, "the long clip keeps its waveform");
+    assert_eq!(r.sb.waveform("long").map(|p| p.len()), Some(256));
     r.sb.remove(&mut r.ctl, "long").unwrap();
     r.run(8);
     let mut heads = Vec::new();
     r.ctl.playheads(&mut heads);
     assert!(heads.is_empty());
-    assert_eq!(std::fs::read_dir(&r.paths.cache_dir).unwrap().count(), 1);
+    assert_eq!(cache_files("pcm"), 1);
+    assert_eq!(cache_files("peaks"), 0);
 }
 
 #[test]
