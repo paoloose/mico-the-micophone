@@ -314,12 +314,20 @@ impl DaemonLink for Fake {
                     id: "B".into(),
                     input_rms: mic,
                     input_peak: mic + 6.0,
+                    output: Some(MeterPair {
+                        rms: mic - 5.0,
+                        peak: mic + 1.0,
+                    }),
                     meters: vec![],
                 },
                 EffectMeters {
                     id: "C".into(),
                     input_rms: mic - 2.0,
                     input_peak: mic + 4.0,
+                    output: Some(MeterPair {
+                        rms: mic - 2.0,
+                        peak: mic + 4.0,
+                    }),
                     meters: vec![],
                 },
             ],

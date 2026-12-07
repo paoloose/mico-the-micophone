@@ -374,6 +374,16 @@ impl Routing {
         self.sync_pending
     }
 
+    pub fn meters(&self, fx: &Fx) -> Vec<mico_ipc::EffectMeters> {
+        let mut meters = fx.meters();
+        meters.retain(|meter| {
+            self.slots
+                .iter()
+                .any(|(run, slot)| self.running & (1 << slot) != 0 && run.contains(&meter.id))
+        });
+        meters
+    }
+
     // ------------------------------------------------------------------ editing
 
     /// Checks a draft (`check_graph`).

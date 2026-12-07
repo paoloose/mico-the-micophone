@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MICB");
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 3;
 /// Stereo lanes one region carries.
 pub const MAX_LANES: usize = 16;
 /// Channels per lane.
@@ -37,8 +37,10 @@ pub const RING_FRAMES: usize = 1 << 14;
 pub const MAX_EFFECTS: usize = 16;
 /// Output meters reported per effect.
 pub const MAX_METERS: usize = 8;
-/// Telemetry values per effect: input RMS, input peak, then the meters.
-pub const TELEMETRY_STRIDE: usize = 2 + MAX_METERS;
+/// Output levels follow the input pair and the plugin's own meter slots.
+pub const OUTPUT_RMS: usize = 2 + MAX_METERS;
+pub const OUTPUT_PEAK: usize = OUTPUT_RMS + 1;
+pub const TELEMETRY_STRIDE: usize = OUTPUT_PEAK + 1;
 pub const TELEMETRY_LEN: usize = MAX_EFFECTS * TELEMETRY_STRIDE;
 
 /// Host status flags.

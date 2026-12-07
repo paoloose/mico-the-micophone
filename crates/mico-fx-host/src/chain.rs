@@ -3,7 +3,7 @@
 //! An effect that moves to another lane keeps its state.
 
 use mico_bridge::Region;
-use mico_bridge::shm::{MAX_EFFECTS, MAX_LANES, MAX_METERS};
+use mico_bridge::shm::{MAX_EFFECTS, MAX_LANES, MAX_METERS, OUTPUT_PEAK, OUTPUT_RMS};
 
 use crate::effect::{Effect, MAX_BLOCK, SAMPLE_RATE};
 
@@ -18,8 +18,8 @@ pub struct Slot {
     removing: bool,
     /// Current wet amount 0..1.
     mix: f32,
-    rms: f32,
-    peak: f32,
+    input: Level,
+    output: Level,
     meters: [f32; MAX_METERS],
 }
 
@@ -31,8 +31,8 @@ impl Slot {
             enabled,
             removing: false,
             mix: 0.0,
-            rms: 0.0,
-            peak: 0.0,
+            input: Level::default(),
+            output: Level::default(),
             meters: [0.0; MAX_METERS],
         })
     }
@@ -43,6 +43,24 @@ impl Slot {
         } else {
             0.0
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Level {
+    power: f32,
+    peak: f32,
+}
+
+impl Level {
+    fn measure(&mut self, l: &[f32], r: &[f32], rms_coef: f32, peak_decay: f32) {
+        let mut peak = 0.0f32;
+        for (&l, &r) in l.iter().zip(r) {
+            let sample = l.abs().max(r.abs());
+            peak = peak.max(sample);
+            self.power = rms_coef * self.power + (1.0 - rms_coef) * sample * sample;
+        }
+        self.peak = (self.peak * peak_decay).max(peak);
     }
 }
 
@@ -143,22 +161,17 @@ impl Chain {
         let [l, r] = io;
         let n = l.len().min(r.len()).min(MAX_BLOCK);
         let step = 1.0 / FADE_SAMPLES;
+        let peak_decay = self.peak_fall.powi(n as i32);
         for s in self.slots.iter_mut() {
-            // input level of this effect (louder side)
-            let mut pk = 0.0f32;
-            let mut rms = s.rms;
-            for (&x, &y) in l[..n].iter().zip(&r[..n]) {
-                let p = x.abs().max(y.abs());
-                pk = pk.max(p);
-                rms = self.rms_coef * rms + (1.0 - self.rms_coef) * p * p;
-            }
-            s.rms = rms;
-            s.peak = (s.peak * self.peak_fall.powi(n as i32)).max(pk);
-            region.set_telemetry(s.tel, 0, db(rms.sqrt()));
-            region.set_telemetry(s.tel, 1, db(s.peak));
+            s.input.measure(&l[..n], &r[..n], self.rms_coef, peak_decay);
+            region.set_telemetry(s.tel, 0, db(s.input.power.sqrt()));
+            region.set_telemetry(s.tel, 1, db(s.input.peak));
 
             let target = s.target();
             if s.mix == 0.0 && target == 0.0 {
+                s.output = s.input;
+                region.set_telemetry(s.tel, OUTPUT_RMS, db(s.output.power.sqrt()));
+                region.set_telemetry(s.tel, OUTPUT_PEAK, db(s.output.peak));
                 continue;
             }
             region.set_current(Some(s.tel));
@@ -193,6 +206,10 @@ impl Chain {
                 }
                 s.mix = g;
             }
+            s.output
+                .measure(&l[..n], &r[..n], self.rms_coef, peak_decay);
+            region.set_telemetry(s.tel, OUTPUT_RMS, db(s.output.power.sqrt()));
+            region.set_telemetry(s.tel, OUTPUT_PEAK, db(s.output.peak));
         }
         region.set_current(None);
         while let Some(i) = self.slots.iter().position(|s| s.removing && s.mix == 0.0) {

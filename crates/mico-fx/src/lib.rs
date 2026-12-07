@@ -606,6 +606,10 @@ impl Fx {
                     id: e.spec.id.clone(),
                     input_rms: self.region.telemetry(slot, 0),
                     input_peak: self.region.telemetry(slot, 1),
+                    output: Some(mico_ipc::MeterPair {
+                        rms: self.region.telemetry(slot, mico_bridge::shm::OUTPUT_RMS),
+                        peak: self.region.telemetry(slot, mico_bridge::shm::OUTPUT_PEAK),
+                    }),
                     meters: (0..n.min(mico_bridge::shm::MAX_METERS))
                         .map(|k| self.region.telemetry(slot, 2 + k))
                         .collect(),

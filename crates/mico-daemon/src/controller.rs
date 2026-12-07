@@ -473,7 +473,11 @@ impl Controller {
                     output: pair(m.output),
                     monitor: pair(m.monitor),
                     limiter_gr_db: m.limiter_gr_db,
-                    effects: self.fx.as_ref().map(|f| f.meters()).unwrap_or_default(),
+                    effects: self
+                        .fx
+                        .as_ref()
+                        .map(|fx| self.routing.meters(fx))
+                        .unwrap_or_default(),
                 }),
             );
         }

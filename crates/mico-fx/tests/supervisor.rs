@@ -190,6 +190,16 @@ fn processed_audio_is_exact_and_delayed_by_the_reported_latency() {
     let m = fx.meters();
     assert_eq!(m.len(), 1);
     assert!(m[0].input_rms > -20.0 && m[0].input_rms < 0.0, "{:?}", m[0]);
+    let output = m[0].output.as_ref().unwrap();
+    assert!((output.rms - m[0].input_rms + 6.0206).abs() < 0.1);
+    assert!((output.peak - m[0].input_peak + 6.0206).abs() < 0.1);
+
+    fx.enable(&id, false).unwrap();
+    d.run(&mut fx, 100);
+    let m = fx.meters();
+    let output = m[0].output.as_ref().unwrap();
+    assert_eq!(output.rms, m[0].input_rms);
+    assert_eq!(output.peak, m[0].input_peak);
     fx.shutdown();
 }
 

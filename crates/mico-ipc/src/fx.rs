@@ -213,6 +213,9 @@ pub struct EffectMeters {
     pub input_rms: f32,
     #[serde(with = "crate::db_or_null")]
     pub input_peak: f32,
+    /// Level leaving this effect slot, after applying bypass and the crossfade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<crate::MeterPair>,
     /// Values of the plugin's meters, in the order of [`EffectInfo::meters`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meters: Vec<f32>,

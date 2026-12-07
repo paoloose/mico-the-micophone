@@ -499,7 +499,7 @@ pub struct Meters {
     pub output: MeterPair,
     pub monitor: MeterPair,
     pub limiter_gr_db: f32,
-    /// Per effect: level at its input and its own meters.
+    /// Per effect: input and output levels and its own meters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectMeters>,
 }

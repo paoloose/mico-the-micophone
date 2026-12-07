@@ -26,7 +26,7 @@ pub(crate) struct Patchbay {
     changed_at: Option<Instant>,
     live_apply: bool,
     zoom: f32,
-    level_history: VecDeque<f32>,
+    level_history: VecDeque<[f32; 2]>,
     history_node: Option<String>,
     sampled_at: Option<Instant>,
     pub insert_on: Option<String>,
@@ -581,21 +581,41 @@ impl MicoApp {
                                 self.meters.monitor.rms,
                                 "Headphones output",
                             )),
-                            NodeKind::Plugin { .. } => self
-                                .meters
-                                .effects
-                                .iter()
-                                .find(|m| m.id == id)
-                                .map(|m| (m.input_peak, m.input_rms, "Plugin input")),
-                            NodeKind::Mix => None,
+                            NodeKind::Plugin { .. } | NodeKind::Mix => None,
                         };
                         if let Some((peak, rms, label)) = meter {
                             ui.label(label);
                             crate::app::meter(ui, peak, rms, label);
-                            self.patchbay.level_history(ui, &id, rms);
+                            self.patchbay.sample_levels(&id, rms, None);
+                            self.patchbay.draw_level_history(ui, 0);
                         }
                         match node.kind {
                             NodeKind::Plugin { .. } => {
+                                if let Some(m) = self.meters.effects.iter().find(|m| m.id == id) {
+                                    self.patchbay.sample_levels(
+                                        &id,
+                                        m.input_rms,
+                                        m.output.as_ref().map(|output| output.rms),
+                                    );
+                                    ui.label("Plugin input");
+                                    crate::app::meter(
+                                        ui,
+                                        m.input_peak,
+                                        m.input_rms,
+                                        "Plugin input",
+                                    );
+                                    self.patchbay.draw_level_history(ui, 0);
+                                    if let Some(output) = &m.output {
+                                        ui.label("Plugin output");
+                                        crate::app::meter(
+                                            ui,
+                                            output.peak,
+                                            output.rms,
+                                            "Plugin output",
+                                        );
+                                        self.patchbay.draw_level_history(ui, 1);
+                                    }
+                                }
                                 if let Some(effect) = self.fx.effects.iter().find(|fx| fx.id == id)
                                 {
                                     let mut enabled = effect.enabled;
@@ -934,7 +954,7 @@ impl MicoApp {
 }
 
 impl Patchbay {
-    fn level_history(&mut self, ui: &mut Ui, id: &str, db: f32) {
+    fn sample_levels(&mut self, id: &str, input: f32, output: Option<f32>) {
         if self.history_node.as_deref() != Some(id) {
             self.history_node = Some(id.into());
             self.level_history.clear();
@@ -948,9 +968,14 @@ impl Patchbay {
             if self.level_history.len() == 80 {
                 self.level_history.pop_front();
             }
-            self.level_history
-                .push_back(((db + 60.0) / 60.0).clamp(0.0, 1.0));
+            self.level_history.push_back(
+                [input, output.unwrap_or(f32::NEG_INFINITY)]
+                    .map(|db| ((db + 60.0) / 60.0).clamp(0.0, 1.0)),
+            );
         }
+    }
+
+    fn draw_level_history(&self, ui: &mut Ui, channel: usize) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
         ui.painter().rect_filled(rect, 4, theme::BG);
         let points: Vec<_> = self
@@ -958,10 +983,10 @@ impl Patchbay {
             .iter()
             .rev()
             .enumerate()
-            .map(|(i, db)| {
+            .map(|(i, levels)| {
                 pos2(
                     rect.right() - i as f32 * rect.width() / 80.0,
-                    rect.bottom() - 2.0 - db * (rect.height() - 4.0),
+                    rect.bottom() - 2.0 - levels[channel] * (rect.height() - 4.0),
                 )
             })
             .collect();
