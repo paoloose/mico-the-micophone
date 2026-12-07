@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Ui, Vec2};
 use crate::app::MicoApp;
 use crate::desktop::SectionId;
 use crate::link::LinkState;
-use crate::theme;
+use crate::{icons::Icon, theme};
 
 /// The two views of the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,8 +16,6 @@ pub enum View {
     Routing,
 }
 
-/// Height of the toolbar row; every toolbar control has the same height.
-const TOOLBAR_H: f32 = 30.0;
 pub const APP_ID: &str = "site.paoloose.apps.mico";
 pub const STATUS_TIP: &str = "Select Mico Mic in your call app";
 
@@ -66,7 +64,7 @@ pub fn native_window(
                 .frame(
                     egui::Frame::new()
                         .fill(theme::CARD)
-                        .inner_margin(egui::Margin::same(16)),
+                        .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ui, |ui| body(ui));
             ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
@@ -74,59 +72,49 @@ pub fn native_window(
     )
 }
 
-/// A toolbar toggle that looks the same height as the buttons next to it.
-fn tool_button(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
-    ui.add(
-        egui::Button::new(text)
-            .selected(selected)
-            .min_size(Vec2::new(0.0, TOOLBAR_H)),
-    )
-}
-
 impl MicoApp {
     pub(crate) fn toolbar(&mut self, ui: &mut Ui) {
         let logo = self.logo(ui.ctx());
         ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 36.0),
+            Vec2::new(ui.available_width(), 32.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let size = logo.size * (34.0 / logo.size.y);
+                let size = logo.size * (27.0 / logo.size.y);
                 ui.add(egui::Image::from_texture(logo).fit_to_exact_size(size));
-                ui.label(RichText::new("Mico").size(19.0).strong());
-                let compact = ui.available_width() < 650.0;
-                if !compact {
-                    ui.label(RichText::new("the Micophone").size(14.0).color(theme::DIM));
-                }
-                ui.add_space(if compact { 4.0 } else { 24.0 });
-                // view switch: one segmented control
+                ui.label(RichText::new("Mico").size(16.0).strong());
+                ui.add_space(12.0);
                 egui::Frame::new()
-                    .fill(theme::BG)
+                    .fill(theme::CARD)
                     .stroke(egui::Stroke::new(1.0, theme::LINE))
                     .corner_radius(7)
-                    .inner_margin(egui::Margin::same(2))
+                    .inner_margin(egui::Margin::symmetric(3, 1))
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (view, label) in [
-                            (crate::shell::View::Workspace, "Workspace"),
-                            (crate::shell::View::Routing, "Routing"),
+                        for (view, icon, label) in [
+                            (View::Workspace, Icon::Workspace, "Workspace"),
+                            (View::Routing, Icon::Routing, "Routing"),
                         ] {
-                            let b = egui::Button::new(label)
-                                .selected(self.view == view)
-                                .frame_when_inactive(false)
-                                .min_size(Vec2::new(
-                                    if compact { 0.0 } else { 96.0 },
-                                    TOOLBAR_H - 4.0,
-                                ));
-                            if ui.add(b).clicked() {
+                            let tint = if self.view == view {
+                                theme::ACCENT
+                            } else {
+                                theme::DIM
+                            };
+                            if icon.toggle(ui, label, self.view == view, tint).clicked() {
                                 self.view = view;
                             }
                         }
                     });
+                ui.label(
+                    RichText::new(match self.view {
+                        View::Workspace => "Studio",
+                        View::Routing => "Signal flow",
+                    })
+                    .color(theme::DIM),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.view != View::Workspace || !self.running() {
                         return;
                     }
-                    let add = tool_button(ui, "Add section", false);
+                    let add = Icon::Plus.button(ui, "Add section");
                     egui::Popup::menu(&add).show(|ui| {
                         ui.set_min_width(200.0);
                         if ui
@@ -145,13 +133,6 @@ impl MicoApp {
                             .map(|p| p.section.clone())
                             .collect();
                         ui.separator();
-                        if hidden.is_empty() {
-                            ui.label(
-                                RichText::new("Every section is shown")
-                                    .size(12.0)
-                                    .color(theme::DIM),
-                            );
-                        }
                         for id in hidden {
                             let title = self.section_title(&id);
                             if ui.button(format!("Show {title}")).clicked() {
@@ -184,13 +165,16 @@ impl MicoApp {
         ui.horizontal(|ui| {
             ui.set_min_height(24.0);
             let r = ui.add(
-                egui::Button::new(RichText::new(&word).color(theme::TEXT))
+                egui::Button::new(RichText::new(format!("  {word}")).color(theme::TEXT))
                     .frame_when_inactive(false)
-                    .min_size(Vec2::new(0.0, 24.0)),
+                    .min_size(Vec2::new(0.0, 28.0)),
             );
-            // the lamp, drawn over the button's left padding
-            let dot = egui::pos2(r.rect.left() + 4.0, r.rect.center().y);
-            ui.painter().circle_filled(dot, 3.5, lamp);
+            ui.painter().circle_filled(
+                egui::pos2(r.rect.left() + 6.0, r.rect.center().y),
+                3.0,
+                lamp,
+            );
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &word));
             let tip = match self.link.state() {
                 LinkState::Disconnected(why) => format!("{STATUS_TIP}\n{why}"),
                 _ => STATUS_TIP.to_string(),
@@ -198,37 +182,31 @@ impl MicoApp {
             if r.on_hover_text(tip).clicked() {
                 self.session_open = !self.session_open;
             }
-            let warnings: Vec<String> = self
+            let power_width = if self.running() { 34.0 } else { 0.0 };
+            let warning = self
                 .status
                 .as_ref()
-                .map(|s| s.warnings.clone())
-                .unwrap_or_default();
-            for w in warnings {
-                let b = egui::Button::new(
-                    RichText::new(format!("Warning: {w}"))
-                        .size(12.0)
-                        .color(theme::WARN),
-                )
-                .frame(false)
-                .truncate();
-                if ui.add(b).on_hover_text("Open Session details").clicked() {
+                .and_then(|status| status.warnings.first())
+                .map(|text| format!("Warning: {text}"));
+            if let Some(message) = self
+                .toasts
+                .last()
+                .map(|(text, _)| text)
+                .or(warning.as_ref())
+            {
+                let width = (ui.available_width() - power_width - 8.0).max(0.0);
+                let warning = ui.add_sized(
+                    [width, 24.0],
+                    egui::Button::new(RichText::new(message).size(12.0).color(theme::WARN))
+                        .frame(false)
+                        .truncate(),
+                );
+                if warning.on_hover_text("Open Session details").clicked() {
                     self.session_open = true;
                 }
             }
-            for (t, _) in &self.toasts {
-                ui.add(egui::Label::new(RichText::new(t).size(12.0).color(theme::WARN)).truncate());
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.running()
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new("Turn off").color(theme::DIM))
-                                .frame_when_inactive(false)
-                                .min_size(Vec2::new(0.0, 24.0)),
-                        )
-                        .on_hover_text("Stop Mico. Mico Mic disappears until you turn it on again.")
-                        .clicked()
-                {
+                if self.running() && Icon::Power.button(ui, "Turn off").clicked() {
                     self.power_off();
                 }
             });
@@ -241,7 +219,7 @@ impl MicoApp {
             .fill(theme::CARD)
             .stroke(egui::Stroke::new(1.0, theme::LINE))
             .corner_radius(8)
-            .inner_margin(egui::Margin::same(16))
+            .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 if self.routing_detached {
@@ -250,7 +228,7 @@ impl MicoApp {
                         ui.label(
                             RichText::new("Routing is open in its own window.").color(theme::DIM),
                         );
-                        if ui.button("Bring back").clicked() {
+                        if Icon::Dock.button(ui, "Bring back").clicked() {
                             self.routing_detached = false;
                         }
                     });
@@ -291,7 +269,7 @@ impl MicoApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Session details").size(17.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Close").clicked() {
+                if Icon::Close.button(ui, "Close").clicked() {
                     self.session_open = false;
                 }
             });

@@ -21,13 +21,18 @@ macro_rules! icons {
 }
 
 icons! {
+    Workspace => "squares-four",
+    Routing => "graph",
+    Plus => "plus",
     Stop => "stop",
     Play => "play",
     Pause => "pause",
     Repeat => "repeat",
     Redo => "arrow-clockwise",
+    Power => "power",
     Search => "magnifying-glass",
     Close => "x",
+    Dock => "arrows-in",
 }
 
 impl Icon {
