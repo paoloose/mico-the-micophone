@@ -101,7 +101,10 @@ fn splice_out(g: &mut Graph, id: &str) -> Result<(), String> {
     {
         return Err(format!("no plugin '{id}' in the graph"));
     }
-    let input = g.links_to(id).next().map(|l| l.from.clone());
+    let input = g
+        .links_to(id)
+        .find(|l| l.to.port == "in")
+        .map(|l| l.from.clone());
     g.links.retain(|l| l.to.node != id);
     match input {
         Some(from) => {
@@ -447,9 +450,15 @@ impl Routing {
         // plugins named by a unique name or suffix become references
         if let Some(fx) = fx.as_deref() {
             for n in &mut g.nodes {
-                if let NodeKind::Plugin { plugin, source, .. } = &mut n.kind
+                if let NodeKind::Plugin {
+                    plugin,
+                    source,
+                    sidechain,
+                    ..
+                } = &mut n.kind
                     && let Some(info) = fx.resolve(plugin)
                 {
+                    *sidechain = info.sidechain_inputs > 0;
                     *source = (info.format == mico_ipc::PluginFormat::Vst3)
                         .then_some(info.audio_inputs == 0);
                     *plugin = info.reference;
@@ -601,6 +610,10 @@ impl Routing {
         let node = Node::new(
             &spec.id,
             NodeKind::Plugin {
+                sidechain: fx
+                    .catalog()
+                    .find(&spec.plugin)
+                    .is_some_and(|info| info.sidechain_inputs > 0),
                 source: fx
                     .catalog()
                     .find(&spec.plugin)
@@ -916,6 +929,7 @@ mod tests {
             NodeKind::Plugin {
                 plugin: format!("clap:{id}"),
                 source: None,
+                sidechain: false,
                 enabled: true,
                 params: Default::default(),
             },

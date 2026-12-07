@@ -10,8 +10,8 @@
 //!              pos, output write pos, output read pos, and the lane status (output base,
 //!              plugin latency)
 //! next         telemetry: TELEMETRY_LEN × u32 (f32 bit patterns), written by the host
-//! next (64-aligned)  per lane k: input ring then output ring, each
-//!              RING_FRAMES × 2 channels × f32, interleaved (L R L R …)
+//! next (64-aligned)  per lane k: input ring then output ring, each with RING_FRAMES
+//!              frames. Input frames are main L/R then sidechain L/R, output frames are L/R.
 //! ```
 //!
 //! Every lane is a stereo stream through one ordered list of plugins (see `ToHost::Lane`).
@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MICB");
-pub const LAYOUT_VERSION: u32 = 3;
+pub const LAYOUT_VERSION: u32 = 4;
 /// Stereo lanes one region carries.
 pub const MAX_LANES: usize = 16;
 /// Channels per lane.
@@ -103,8 +103,8 @@ const LANES_OFF: usize = align64(std::mem::size_of::<Header>());
 const TELEMETRY_OFF: usize = align64(LANES_OFF + MAX_LANES * std::mem::size_of::<LaneHeader>());
 const RINGS_OFF: usize = align64(TELEMETRY_OFF + TELEMETRY_LEN * 4);
 const RING_BYTES: usize = RING_FRAMES * CHANNELS * 4;
-/// Size of the whole region (layout v2).
-pub const REGION_LEN: usize = RINGS_OFF + MAX_LANES * 2 * RING_BYTES;
+/// Size of the whole region.
+pub const REGION_LEN: usize = RINGS_OFF + MAX_LANES * 3 * RING_BYTES;
 
 /// A mapped bridge region. Both processes map the same memory.
 #[derive(Debug)]
@@ -238,12 +238,12 @@ impl Region {
                 .cast::<LaneHeader>()
         };
         // SAFETY: lane k's rings lie inside the region.
-        let base = unsafe { self.ptr.add(RINGS_OFF + k * 2 * RING_BYTES) };
+        let base = unsafe { self.ptr.add(RINGS_OFF + k * 3 * RING_BYTES) };
         Lane {
             h,
             input: base.cast(),
             // SAFETY: as above.
-            output: unsafe { base.add(RING_BYTES) }.cast(),
+            output: unsafe { base.add(2 * RING_BYTES) }.cast(),
         }
     }
 
@@ -342,6 +342,7 @@ impl<'a> Lane<'a> {
             write: &self.h.in_write.0,
             read: &self.h.in_read.0,
             data: self.input,
+            stride: 4,
         }
     }
 
@@ -351,6 +352,7 @@ impl<'a> Lane<'a> {
             write: &self.h.out_write.0,
             read: &self.h.out_read.0,
             data: self.output,
+            stride: 2,
         }
     }
 
@@ -392,6 +394,7 @@ pub struct Ring<'a> {
     write: &'a AtomicU64,
     read: &'a AtomicU64,
     data: *mut f32,
+    stride: usize,
 }
 
 impl Ring<'_> {
@@ -422,50 +425,88 @@ impl Ring<'_> {
     /// # Safety
     /// The caller must own `[pos, pos + l.len())`: be the producer, and that span must be
     /// free (not yet published, and not still unread).
-    unsafe fn copy_in(&self, pos: u64, l: &[f32], r: &[f32]) {
+    unsafe fn copy_in(&self, pos: u64, l: &[f32], r: &[f32], aux: Option<[&[f32]; 2]>) {
         for (i, (a, b)) in l.iter().zip(r).enumerate() {
-            let k = ((pos + i as u64) & MASK) as usize * CHANNELS;
-            // SAFETY: k + 1 < RING_FRAMES * CHANNELS, and the caller owns the frame.
+            let k = ((pos + i as u64) & MASK) as usize * self.stride;
+            // SAFETY: k + self.stride <= RING_FRAMES * self.stride, and the caller owns the frame.
             unsafe {
                 *self.data.add(k) = *a;
                 *self.data.add(k + 1) = *b;
+                if self.stride == 4 {
+                    let [left, right] = aux.map_or([0.0; 2], |[left, right]| [left[i], right[i]]);
+                    *self.data.add(k + 2) = left;
+                    *self.data.add(k + 3) = right;
+                }
             }
         }
     }
 
     /// # Safety
     /// `[pos, pos + l.len())` must be published and not yet released by the consumer.
-    unsafe fn copy_out(&self, pos: u64, l: &mut [f32], r: &mut [f32]) {
+    unsafe fn copy_out(
+        &self,
+        pos: u64,
+        l: &mut [f32],
+        r: &mut [f32],
+        mut aux: Option<[&mut [f32]; 2]>,
+    ) {
         for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
-            let k = ((pos + i as u64) & MASK) as usize * CHANNELS;
+            let k = ((pos + i as u64) & MASK) as usize * self.stride;
             // SAFETY: as in copy_in.
             unsafe {
                 *a = *self.data.add(k);
                 *b = *self.data.add(k + 1);
+                if let Some([left, right]) = &mut aux {
+                    left[i] = *self.data.add(k + 2);
+                    right[i] = *self.data.add(k + 3);
+                }
             }
         }
     }
 
     /// Producer: writes as many frames of `l`/`r` as fit and publishes them. Returns how many.
     pub fn push(&self, l: &[f32], r: &[f32]) -> usize {
+        self.push_with_sidechain(l, r, None)
+    }
+
+    pub fn push_with_sidechain(&self, l: &[f32], r: &[f32], aux: Option<[&[f32]; 2]>) -> usize {
+        assert!(aux.is_none() || self.stride == 4);
         let w = self.write.load(Ordering::Relaxed);
         let rd = self.read.load(Ordering::Acquire);
         let free = RING_FRAMES - (w.saturating_sub(rd) as usize).min(RING_FRAMES);
-        let n = l.len().min(r.len()).min(free);
+        let aux_len = aux.map_or(usize::MAX, |[l, r]| l.len().min(r.len()));
+        let n = l.len().min(r.len()).min(free).min(aux_len);
         // SAFETY: [w, w+n) is free: the consumer released everything below rd, and
         // w + n <= rd + RING_FRAMES.
-        unsafe { self.copy_in(w, &l[..n], &r[..n]) };
+        unsafe { self.copy_in(w, &l[..n], &r[..n], aux) };
         self.write.store(w + n as u64, Ordering::Release);
         n
     }
 
     /// Consumer: reads up to `l.len()` frames and releases them. Returns how many.
     pub fn pop(&self, l: &mut [f32], r: &mut [f32]) -> usize {
+        self.pop_with_sidechain(l, r, None)
+    }
+
+    pub fn pop_with_sidechain(
+        &self,
+        l: &mut [f32],
+        r: &mut [f32],
+        aux: Option<[&mut [f32]; 2]>,
+    ) -> usize {
+        assert!(aux.is_none() || self.stride == 4);
         let rd = self.read.load(Ordering::Relaxed);
         let w = self.write.load(Ordering::Acquire);
-        let n = l.len().min(r.len()).min(w.saturating_sub(rd) as usize);
+        let aux_len = aux
+            .as_ref()
+            .map_or(usize::MAX, |[l, r]| l.len().min(r.len()));
+        let n = l
+            .len()
+            .min(r.len())
+            .min(w.saturating_sub(rd) as usize)
+            .min(aux_len);
         // SAFETY: [rd, rd+n) is published and unreleased.
-        unsafe { self.copy_out(rd, &mut l[..n], &mut r[..n]) };
+        unsafe { self.copy_out(rd, &mut l[..n], &mut r[..n], aux) };
         self.read.store(rd + n as u64, Ordering::Release);
         n
     }
@@ -480,7 +521,7 @@ impl Ring<'_> {
             return false;
         }
         // SAFETY: inside [rd, w): published and unreleased.
-        unsafe { self.copy_out(pos, &mut l[..n], &mut r[..n]) };
+        unsafe { self.copy_out(pos, &mut l[..n], &mut r[..n], None) };
         true
     }
 
@@ -515,7 +556,7 @@ mod tests {
         assert_eq!(LANES_OFF % 64, 0);
         assert_eq!(TELEMETRY_OFF % 64, 0);
         assert_eq!(RINGS_OFF % 64, 0);
-        const { assert!(REGION_LEN == RINGS_OFF + MAX_LANES * 2 * RING_BYTES) };
+        const { assert!(REGION_LEN == RINGS_OFF + MAX_LANES * 3 * RING_BYTES) };
     }
 
     #[test]

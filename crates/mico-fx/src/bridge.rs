@@ -211,7 +211,7 @@ impl Processor for BridgeLane {
         None
     }
 
-    fn process(&mut self, block: &mut AudioBlock<'_, '_>, _ctx: &ProcessContext<'_>) {
+    fn process(&mut self, block: &mut AudioBlock<'_, '_>, ctx: &ProcessContext<'_>) {
         let n = block.frames().min(self.wet[0].len());
         if n == 0 || block.channels() < 2 {
             return;
@@ -228,7 +228,11 @@ impl Processor for BridgeLane {
         let start = self.record([&*l, &*r], n);
 
         // idle: a second of exact silence means the mic is closed or muted
-        if !self.stats.source.load(Ordering::Relaxed) && l.iter().chain(r.iter()).all(|&x| x == 0.0)
+        if !self.stats.source.load(Ordering::Relaxed)
+            && l.iter().chain(r.iter()).all(|&x| x == 0.0)
+            && ctx
+                .routed_sidechain
+                .is_none_or(|[l, r]| l.iter().chain(r).all(|&x| x == 0.0))
         {
             self.silent += n as u64;
         } else {
@@ -256,7 +260,7 @@ impl Processor for BridgeLane {
                 }
             }
             let input = self.region.lane(self.lane).input();
-            if input.push(l, r) < n {
+            if input.push_with_sidechain(l, r, ctx.routed_sidechain) < n {
                 // host not consuming (dead or hung): the supervisor deals with it
                 self.state = State::Priming;
             }

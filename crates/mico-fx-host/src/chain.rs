@@ -160,6 +160,7 @@ impl Chain {
     pub fn process(
         &mut self,
         io: [&mut [f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
         region: &Region,
         retire: &mut dyn FnMut(Box<Slot>),
     ) {
@@ -186,8 +187,9 @@ impl Chain {
             {
                 let [ia, ib] = &self.a;
                 let [oa, ob] = &mut self.b;
-                s.effect.process_stereo(
+                s.effect.process_with_sidechain(
                     [&ia[..n], &ib[..n]],
+                    sidechain,
                     [&mut oa[..n], &mut ob[..n]],
                     &mut s.meters[..nm],
                 );
@@ -353,15 +355,27 @@ impl Lanes {
     }
 
     /// Runs lane `k` over `io` in place.
-    pub fn process(
+    #[cfg(test)]
+    fn process(
         &mut self,
         k: usize,
         io: [&mut [f32]; 2],
         region: &Region,
         retire: &mut dyn FnMut(Box<Slot>),
     ) {
+        self.process_with_sidechain(k, io, None, region, retire);
+    }
+
+    pub fn process_with_sidechain(
+        &mut self,
+        k: usize,
+        io: [&mut [f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        region: &Region,
+        retire: &mut dyn FnMut(Box<Slot>),
+    ) {
         if let Some(c) = self.lanes.get_mut(k) {
-            c.process(io, region, retire);
+            c.process(io, sidechain, region, retire);
         }
     }
 
@@ -422,6 +436,7 @@ mod tests {
                 path: String::new(),
                 note_input: false,
                 native_editor: false,
+                sidechain_inputs: 0,
                 audio_inputs: 2,
                 audio_outputs: 2,
                 params: vec![],

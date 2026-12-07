@@ -862,6 +862,13 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 return Err(Failure::Daemon("unexpected reply".into()));
             };
             let reference = resolve_plugin(&list, &plugin)?;
+            let metadata = list.installed(&reference).expect("resolved plugin");
+            if let Some(reason) = &metadata.unsupported {
+                return Err(Failure::Usage(format!(
+                    "{} cannot be used: {reason}",
+                    metadata.name
+                )));
+            }
             let Response::Graph(info) = c.request(Request::GetGraph)? else {
                 return Err(Failure::Daemon("unexpected reply".into()));
             };
@@ -870,7 +877,9 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 mico_fx::new_id(),
                 mico_graph::NodeKind::Plugin {
                     plugin: reference,
-                    source: None,
+                    source: (metadata.format == mico_ipc::PluginFormat::Vst3)
+                        .then_some(metadata.audio_inputs == 0),
+                    sidechain: metadata.sidechain_inputs > 0,
                     enabled: true,
                     params: Default::default(),
                 },

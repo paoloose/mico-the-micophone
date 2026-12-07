@@ -811,6 +811,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 path,
                 note_input: false,
                 native_editor: false,
+                sidechain_inputs: 0,
                 audio_inputs: ins,
                 audio_outputs: outs,
                 params,

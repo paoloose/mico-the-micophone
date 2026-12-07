@@ -85,6 +85,8 @@ pub struct ProcessContext<'a> {
     pub frame_clock: u64,
     /// The dry microphone signal for this block (e.g. for ducking). Always mono.
     pub sidechain: Option<&'a [f32]>,
+    /// An explicitly routed stereo sidechain, aligned to the plugin input.
+    pub routed_sidechain: Option<[&'a [f32]; 2]>,
 }
 
 /// Planar audio processed in place.

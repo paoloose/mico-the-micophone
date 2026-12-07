@@ -272,7 +272,7 @@ pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let mut new = Cache {
-        vst3_version: 2,
+        vst3_version: 3,
         ..Cache::default()
     };
     for (format, path) in candidates() {

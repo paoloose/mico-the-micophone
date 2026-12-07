@@ -118,6 +118,7 @@ impl Driver {
                     frames: 256,
                     frame_clock: self.clock,
                     sidechain: None,
+                    routed_sidechain: None,
                 };
                 let p = &mut self.p;
                 assert_no_alloc(|| p.process(&mut b, &ctx));

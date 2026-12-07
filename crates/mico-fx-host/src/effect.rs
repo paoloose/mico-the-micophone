@@ -24,6 +24,17 @@ pub trait Effect: Send {
     /// entry. Audio thread; every slice has the same length, at most `MAX_BLOCK`.
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], meters: &mut [f32]);
 
+    /// Routes the lane's second audio bus into a plugin that declares one.
+    fn process_with_sidechain(
+        &mut self,
+        input: [&[f32]; 2],
+        _sidechain: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        meters: &mut [f32],
+    ) {
+        self.process_stereo(input, output, meters);
+    }
+
     /// Processes mono audio (offline tools and tests; allocates, not for the audio thread).
     fn process(&mut self, input: &[f32], output: &mut [f32], meters: &mut [f32]) {
         let mut right = vec![0.0f32; output.len()];

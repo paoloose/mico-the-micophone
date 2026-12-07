@@ -97,6 +97,7 @@ pub fn scan_file(path: &Path) -> Result<Vec<PluginInfo>, String> {
         match processor::probe(&factory, &id) {
             Ok(layout) => {
                 info.audio_inputs = layout.inputs;
+                info.sidechain_inputs = layout.sidechain;
                 info.audio_outputs = layout.outputs;
                 info.note_input = layout.notes;
             }
@@ -138,6 +139,7 @@ fn classes(factory: &ComPtr<IPluginFactory>, path: &Path) -> Vec<(PluginInfo, TU
                     path: path.to_string_lossy().into_owned(),
                     note_input: false,
                     native_editor: false,
+                    sidechain_inputs: 0,
                     audio_inputs: 0,
                     audio_outputs: 0,
                     params: Vec::new(),

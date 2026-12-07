@@ -56,7 +56,20 @@ pub fn lanes(g: &Graph) -> Vec<Vec<String>> {
     let next_in_run = |id: &str| -> Option<String> {
         let out: Vec<&Link> = g.links_from(id).collect();
         match out.as_slice() {
-            [l] if is_plugin(&l.to.node) && l.gain_db == 0.0 && l.level.is_none() => {
+            [l] if l.to.port == "in"
+                && is_plugin(&l.to.node)
+                && !g.node(&l.to.node).is_some_and(|node| {
+                    matches!(
+                        node.kind,
+                        NodeKind::Plugin {
+                            sidechain: true,
+                            ..
+                        }
+                    )
+                })
+                && l.gain_db == 0.0
+                && l.level.is_none() =>
+            {
                 Some(l.to.node.clone())
             }
             _ => None,
@@ -145,6 +158,8 @@ enum Step {
     Lane {
         slot: Option<usize>,
         input: Option<Input>,
+        sidechain: Option<Input>,
+        sidechain_buffer: Option<usize>,
         out: usize,
     },
     Vocoder {
@@ -365,7 +380,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 max_lat.push(0);
                 nbufs += 1;
             }
-            NodeKind::Plugin { .. } => {
+            NodeKind::Plugin {
+                sidechain: has_sidechain,
+                ..
+            } => {
                 // only the first plugin of a run is a step; the run's output is the last's
                 let Some(run) = runs.iter().find(|r| r[0] == node.id) else {
                     continue;
@@ -384,7 +402,32 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                         private_lanes |= 1 << s;
                     }
                 }
-                let input = g.links_to(&node.id).next().map(|l| input_of(l, &out_buf));
+                let input_at = |port| {
+                    g.links_to(&node.id)
+                        .find(|link| link.to.port == port)
+                        .map(|link| input_of(link, &out_buf))
+                };
+                let mut input = input_at("in");
+                let mut sidechain = input_at("sidechain");
+                let maximum = [input, sidechain]
+                    .into_iter()
+                    .flatten()
+                    .map(|input| max_lat[input.src])
+                    .max()
+                    .unwrap_or(0);
+                if *has_sidechain {
+                    for input in [&mut input, &mut sidechain].into_iter().flatten() {
+                        align(input, maximum, node.title())?;
+                    }
+                }
+                let sidechain_buffer = has_sidechain.then(|| {
+                    let buffer = nbufs;
+                    nbufs += 1;
+                    max_lat.push(maximum);
+                    port_meters.push((Endpoint::new(&node.id, "sidechain"), MeterBank::default()));
+                    port_buffers.push(buffer);
+                    buffer
+                });
                 let out = nbufs;
                 nbufs += 1;
                 if slot.is_none() {
@@ -400,9 +443,15 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 } else {
                     0
                 };
-                max_lat.push(input.map_or(0, |i| max_lat[i.src]) + lane_lat);
+                max_lat.push(maximum + lane_lat);
                 out_buf.insert(run.last().expect("non-empty run"), out);
-                steps.push(Step::Lane { slot, input, out });
+                steps.push(Step::Lane {
+                    slot,
+                    input,
+                    sidechain,
+                    sidechain_buffer,
+                    out,
+                });
             }
             NodeKind::Vocoder => {
                 let ports = ["voice", "carrier"];
@@ -608,8 +657,28 @@ impl CompiledGraph {
 
         for k in 0..self.steps.len() {
             match self.steps[k] {
-                Step::Lane { slot, input, out } => {
-                    let in_lat = self.feed(input, 0, src, n);
+                Step::Lane {
+                    slot,
+                    input,
+                    sidechain,
+                    sidechain_buffer,
+                    out,
+                } => {
+                    let target = [input, sidechain]
+                        .into_iter()
+                        .flatten()
+                        .map(|input| self.lat[input.src])
+                        .max()
+                        .unwrap_or(0);
+                    if let Some(buffer) = sidechain_buffer {
+                        let delay = sidechain.map_or(0, |i| target - self.lat[i.src]);
+                        self.feed(sidechain, delay as usize, src, n);
+                        let [left, right] = &mut self.bufs[buffer];
+                        left[..n].copy_from_slice(&self.tmp[0][..n]);
+                        right[..n].copy_from_slice(&self.tmp[1][..n]);
+                    }
+                    let delay = input.map_or(0, |i| target - self.lat[i.src]);
+                    self.feed(input, delay as usize, src, n);
                     let lane = slot.filter(|s| skip_processors & (1 << s) == 0);
                     let lane_lat = match lane.and_then(|s| lanes.slots.get_mut(s)) {
                         Some(lane) if lane.proc.is_some() => {
@@ -620,7 +689,14 @@ impl CompiledGraph {
                                 let mut chans: [&mut [f32]; 2] = [&mut bl[..n], &mut br[..n]];
                                 let mut block = AudioBlock::new(&mut chans, n);
                                 let p = lane.proc.as_mut().expect("checked");
-                                p.process(&mut block, ctx);
+                                let context = ProcessContext {
+                                    routed_sidechain: sidechain_buffer.map(|buffer| {
+                                        let [left, right] = &self.bufs[buffer];
+                                        [&left[..n], &right[..n]]
+                                    }),
+                                    ..*ctx
+                                };
+                                p.process(&mut block, &context);
                                 lane.latency = p.latency();
                                 lane.done = true;
                             }
@@ -636,7 +712,7 @@ impl CompiledGraph {
                             0
                         }
                     };
-                    self.lat[out] = in_lat + lane_lat;
+                    self.lat[out] = target + lane_lat;
                 }
                 Step::Vocoder {
                     inputs,

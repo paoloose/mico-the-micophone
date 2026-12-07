@@ -151,6 +151,7 @@ pub fn graph_with(on: Option<&str>, slot: Option<u8>) -> mico_core::engine::grap
             mico_graph::NodeKind::Plugin {
                 plugin: "test:fx".into(),
                 source: None,
+                sidechain: false,
                 enabled: true,
                 params: Default::default(),
             },

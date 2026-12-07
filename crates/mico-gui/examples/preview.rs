@@ -73,6 +73,7 @@ impl Fake {
                     mico_graph::NodeKind::Plugin {
                         plugin: effect.plugin,
                         source: None,
+                        sidechain: false,
                         enabled: effect.enabled,
                         params: Default::default(),
                     },
@@ -169,6 +170,7 @@ fn plugin_list() -> mico_ipc::PluginList {
         path: String::new(),
         note_input: false,
         native_editor: false,
+        sidechain_inputs: 0,
         audio_inputs: 1,
         audio_outputs: 1,
         params: vec![],

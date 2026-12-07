@@ -40,7 +40,7 @@ fn port_level(
         NodeKind::Microphone => Some(meters.mic),
         NodeKind::Soundboard if port.port == "call" => Some(meters.clips),
         NodeKind::Mix => meters.mixes.get(&node.id).copied(),
-        NodeKind::Plugin { .. } => {
+        NodeKind::Plugin { .. } if port.port != "sidechain" => {
             let Some(effect) = meters.effects.iter().find(|effect| effect.id == node.id) else {
                 return meters.ports.get(port).copied();
             };
@@ -217,6 +217,7 @@ impl Patchbay {
         &mut self,
         cable: &str,
         plugin: String,
+        sidechain: bool,
         title: &str,
         params: BTreeMap<String, f32>,
     ) -> Result<(), String> {
@@ -226,6 +227,7 @@ impl Patchbay {
             NodeKind::Plugin {
                 plugin,
                 source: Some(false),
+                sidechain,
                 enabled: true,
                 params,
             },
@@ -927,6 +929,7 @@ impl MicoApp {
                     (NodeKind::Soundboard, _) => "Headphones send output",
                     (NodeKind::Application { .. }, _) => "Application output",
                     (NodeKind::Plugin { .. }, "in") => "Plugin input",
+                    (NodeKind::Plugin { .. }, "sidechain") => "Sidechain input",
                     (NodeKind::Plugin { .. }, _) => "Plugin output",
                     (NodeKind::Vocoder, "voice") => "Voice input",
                     (NodeKind::Vocoder, "carrier") => "Carrier input",
@@ -1343,7 +1346,7 @@ fn neighbors<'a>(g: &'a Graph, id: &str) -> (Option<&'a Node>, Option<&'a Node>)
         g.node(id)
             .filter(|n| matches!(n.kind, NodeKind::Plugin { .. }))
     };
-    let previous = g.links_to(id).next().and_then(|l| {
+    let previous = g.links_to(id).find(|l| l.to.port == "in").and_then(|l| {
         (g.links_from(&l.from.node).count() == 1)
             .then(|| plugin(l.from.node.as_str()))
             .flatten()
@@ -1351,6 +1354,7 @@ fn neighbors<'a>(g: &'a Graph, id: &str) -> (Option<&'a Node>, Option<&'a Node>)
     let next = if g.links_from(id).count() == 1 {
         g.links_from(id)
             .next()
+            .filter(|l| l.to.port == "in")
             .and_then(|l| plugin(l.to.node.as_str()))
     } else {
         None
@@ -1360,6 +1364,9 @@ fn neighbors<'a>(g: &'a Graph, id: &str) -> (Option<&'a Node>, Option<&'a Node>)
 
 fn swap_plugins(g: &mut Graph, first: &str, second: &str) {
     for link in &mut g.links {
+        if link.to.port == "sidechain" {
+            continue;
+        }
         for endpoint in [&mut link.from, &mut link.to] {
             if endpoint.node == first {
                 endpoint.node = second.into();
@@ -1376,6 +1383,7 @@ fn port_label(port: &str) -> &str {
         "headphones" => "Headphone send",
         "out" => "Output",
         "in" => "Input",
+        "sidechain" => "Sidechain",
         other => other,
     }
 }
@@ -1560,7 +1568,13 @@ mod tests {
             false,
         );
         canvas
-            .insert(&id, "ladspa:123".into(), "Compressor", BTreeMap::new())
+            .insert(
+                &id,
+                "ladspa:123".into(),
+                false,
+                "Compressor",
+                BTreeMap::new(),
+            )
             .unwrap();
         assert_eq!(canvas.live.unwrap().graph, graph);
         let draft = canvas.draft.unwrap();
@@ -1577,6 +1591,7 @@ mod tests {
                 NodeKind::Plugin {
                     plugin: format!("clap:{id}"),
                     source: None,
+                    sidechain: false,
                     enabled,
                     params: BTreeMap::from([("0".into(), index as f32)]),
                 },

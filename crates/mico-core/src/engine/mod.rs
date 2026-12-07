@@ -787,6 +787,7 @@ impl EngineRt {
             frames: n,
             frame_clock: self.frame_clock,
             sidechain: None,
+            routed_sidechain: None,
         };
         let src = Sources {
             mic: &self.mic[..n],

@@ -225,6 +225,7 @@ fn info_of(d: &Descriptor, path: &Path, p: &Ports) -> PluginInfo {
         path: path.display().to_string(),
         note_input: false,
         native_editor: false,
+        sidechain_inputs: 0,
         audio_inputs: p.audio_in as u32,
         audio_outputs: p.audio_out as u32,
         params: p.params.clone(),

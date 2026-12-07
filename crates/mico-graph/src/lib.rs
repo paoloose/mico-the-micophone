@@ -75,6 +75,8 @@ pub enum NodeKind {
         /// Persisted port layout so an unavailable plugin keeps its routing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<bool>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sidechain: bool,
         /// Off = bypassed (audio passes through unprocessed).
         #[serde(default = "yes")]
         enabled: bool,
@@ -135,6 +137,15 @@ impl NodeKind {
         match self {
             NodeKind::Microphone | NodeKind::Soundboard | NodeKind::Application { .. } => &[],
             NodeKind::Plugin { .. } if self.is_plugin_source() => &[],
+            NodeKind::Plugin {
+                sidechain: true, ..
+            } => &[
+                IN,
+                PortSpec {
+                    name: "sidechain",
+                    ..IN
+                },
+            ],
             NodeKind::Mix => &[MIX_IN],
             NodeKind::Vocoder => &[
                 PortSpec {
@@ -880,6 +891,7 @@ pub fn from_legacy(effects: &[LegacyEffect]) -> Graph {
             NodeKind::Plugin {
                 plugin: e.plugin.clone(),
                 source: None,
+                sidechain: false,
                 enabled: e.enabled,
                 params: e.params.clone(),
             },
@@ -924,7 +936,7 @@ pub fn mic_chain(g: &Graph) -> Result<Vec<String>, ChainError> {
     loop {
         let next: Vec<&Link> = g
             .links_from(&at)
-            .filter(|l| is_plugin(g, &l.to.node))
+            .filter(|l| l.to.port == "in" && is_plugin(g, &l.to.node))
             .collect();
         match next.as_slice() {
             [] => return Ok(chain),
@@ -952,7 +964,7 @@ pub fn mic_chain(g: &Graph) -> Result<Vec<String>, ChainError> {
 /// The chain's last node carries the chain's outgoing cables, so appending moves them to
 /// the new plugin.
 pub fn chain_insert(g: &mut Graph, index: usize, node: Node) -> Result<(), ChainError> {
-    if !matches!(node.kind, NodeKind::Plugin { .. }) {
+    if !matches!(node.kind, NodeKind::Plugin { .. }) || node.kind.is_plugin_source() {
         return Err(ChainError::Invalid(
             "only plugins go in the mic chain".into(),
         ));
@@ -977,14 +989,18 @@ pub fn chain_insert(g: &mut Graph, index: usize, node: Node) -> Result<(), Chain
         let l = g
             .links
             .iter_mut()
-            .find(|l| l.from.node == prev && l.to.node == *next)
+            .find(|l| l.from.node == prev && l.to.node == *next && l.to.port == "in")
             .expect("chain cable");
         l.to = Endpoint::new(&id, "in");
         let out = Link::new(&g.new_link_id(), (&id, "out"), (next, "in"));
         g.links.push(out);
     } else {
         // the tail's other cables move to the new tail
-        for l in g.links.iter_mut().filter(|l| l.from.node == prev) {
+        for l in g
+            .links
+            .iter_mut()
+            .filter(|l| l.from.node == prev && l.to.port != "sidechain")
+        {
             l.from = Endpoint::new(&id, "out");
         }
         let link = Link::new(&g.new_link_id(), (&prev, "out"), (&id, "in"));
@@ -1006,8 +1022,7 @@ pub fn chain_remove(g: &mut Graph, id: &str) -> Result<Node, ChainError> {
     } else {
         chain[pos - 1].clone()
     };
-    g.links
-        .retain(|l| !(l.from.node == prev && l.to.node == id));
+    g.links.retain(|l| l.to.node != id);
     for l in g.links.iter_mut().filter(|l| l.from.node == id) {
         l.from = Endpoint::new(&prev, "out");
     }
@@ -1017,12 +1032,23 @@ pub fn chain_remove(g: &mut Graph, id: &str) -> Result<Node, ChainError> {
 
 /// Moves plugin `id` to `index` of the default mic chain.
 pub fn chain_move(g: &mut Graph, id: &str, index: usize) -> Result<(), ChainError> {
+    let sidechain = g
+        .links_to(id)
+        .find(|link| link.to.port == "sidechain")
+        .cloned();
     let node = chain_remove(g, id)?;
-    chain_insert(g, index, node)
+    chain_insert(g, index, node)?;
+    g.links.extend(sidechain);
+    Ok(())
 }
 
 /// Inserts a new plugin `node` on cable `link`: `a → b` becomes `a → node → b`.
 pub fn insert_on_link(g: &mut Graph, link: &str, node: Node) -> Result<(), ChainError> {
+    if node.kind.is_plugin_source() {
+        return Err(ChainError::Invalid(
+            "an instrument is an audio source and cannot be inserted on a cable".into(),
+        ));
+    }
     if g.node(&node.id).is_some() {
         return Err(ChainError::Invalid(format!(
             "'{}' is already in the graph",

@@ -406,7 +406,11 @@ impl MicoApp {
         if !running {
             self.fx.instrument_notes.remove(&effect.id);
         }
-        let has_vocoder = self.patchbay.graph().is_some_and(|graph| {
+        let graph = self.patchbay.graph();
+        let source = graph
+            .and_then(|graph| graph.node(&effect.id))
+            .is_some_and(|node| node.kind.is_plugin_source());
+        let has_vocoder = graph.is_some_and(|graph| {
             graph.links_from(&effect.id).any(|link| {
                 link.to.port == "carrier"
                     && graph
@@ -414,7 +418,7 @@ impl MicoApp {
                         .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
             })
         });
-        if !has_vocoder && ui.button("Set up voice vocoder").clicked() {
+        if source && !has_vocoder && ui.button("Set up voice vocoder").clicked() {
             self.patchbay.select_vocoder_for = Some(effect.id.clone());
             self.link.send(Request::AddVoiceVocoder {
                 effect: effect.id.clone(),
@@ -423,7 +427,7 @@ impl MicoApp {
         }
         ui.add_enabled_ui(running, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Carrier note");
+                ui.label(if source { "Carrier note" } else { "MIDI note" });
                 let pitch = self
                     .fx
                     .instrument_pitches
@@ -709,7 +713,13 @@ impl MicoApp {
                     })
                     .map(|p| p.values.clone())
                     .unwrap_or_default();
-                if let Err(e) = self.patchbay.insert(&cable, plugin, &name, params) {
+                let sidechain = list
+                    .and_then(|l| l.installed(&plugin))
+                    .is_some_and(|info| info.sidechain_inputs > 0);
+                if let Err(e) = self
+                    .patchbay
+                    .insert(&cable, plugin, sidechain, &name, params)
+                {
                     self.toast(e);
                 }
             } else {

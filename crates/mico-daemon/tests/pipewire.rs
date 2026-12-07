@@ -1152,6 +1152,7 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
             mico_graph::NodeKind::Plugin {
                 plugin: plugin.into(),
                 source: None,
+                sidechain: false,
                 enabled: true,
                 params: Default::default(),
             },
@@ -1371,4 +1372,93 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         peak(&restored[0][48_000..]) < 0.001,
         "Vital lost the saved volume after host restart"
     );
+}
+
+#[test]
+#[ignore = "requires the Steinberg again.vst3 test bundle in MICO_TEST_AGAIN_VST3"]
+fn vst3_sidechain_receives_its_own_routing_cable() {
+    let bundle =
+        PathBuf::from(std::env::var_os("MICO_TEST_AGAIN_VST3").expect("set again.vst3 path"));
+    let stack = stack().expect("private PipeWire tools are required");
+    build_effects();
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                (
+                    "MICO_PLUGIN_PATH",
+                    bundle.parent().unwrap().to_str().unwrap(),
+                ),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    let mut c = connect(&d.socket);
+    const SIDECHAIN: &str = "vst3:41347fd6fed64094afbb12b7dba1d441";
+    wait_plugin(&mut c, SIDECHAIN);
+    let Response::Effect(plugin) = c
+        .request(Request::AddEffect {
+            plugin: SIDECHAIN.into(),
+        })
+        .unwrap()
+    else {
+        panic!("could not add AGain SideChain: {}", d.log())
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            effect(&mut c, &plugin.id).status == mico_ipc::EffectStatus::Running
+        }),
+        "AGain did not start: {}",
+        d.log()
+    );
+    let Response::Graph(mut info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected graph");
+    };
+    assert!(
+        info.graph
+            .node(&plugin.id)
+            .unwrap()
+            .kind
+            .inputs()
+            .iter()
+            .any(|p| p.name == "sidechain")
+    );
+    info.graph
+        .links
+        .iter_mut()
+        .find(|link| link.id == "board-call")
+        .unwrap()
+        .to = mico_graph::Endpoint::new(&plugin.id, "sidechain");
+    assert!(matches!(
+        c.request(Request::ApplyGraph {
+            base_revision: info.graph.revision,
+            graph: info.graph,
+            accept_warnings: false,
+        })
+        .unwrap(),
+        Response::Graph(_)
+    ));
+
+    let clip = write_clip(stack.dir(), "aux", CLIP_HZ, -18.0, 2.0);
+    import(&mut c, &clip, "aux");
+    let capture = stack.start_recording("mico_mic").unwrap();
+    std::thread::sleep(Duration::from_millis(1_000));
+    c.request(Request::Play {
+        clip: "aux".into(),
+        gain_db: None,
+        route: None,
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(2_200));
+    let audio = capture.finish().unwrap();
+    let signal = &audio[0];
+    let (start, end) = mico_testkit::signal::tone_span(signal, CLIP_HZ, -40.0)
+        .unwrap_or_else(|| panic!("sidechain was silent: {}", d.log()));
+    let during = &signal[start + 4800..end - 4800];
+    assert!((tone_db(during, CLIP_HZ) + 18.0).abs() < 1.0);
+    assert!((tone_db(during, MIC_HZ) - MIC_DB).abs() < 1.0);
+    let before = &signal[start - 12_000..start - 4_800];
+    assert!(tone_db(before, CLIP_HZ) < -55.0);
 }

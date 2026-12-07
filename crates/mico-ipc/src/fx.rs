@@ -86,6 +86,10 @@ pub struct MeterInfo {
     pub max: f32,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 /// An installed plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInfo {
@@ -102,6 +106,8 @@ pub struct PluginInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_editor: bool,
     pub audio_inputs: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sidechain_inputs: u32,
     pub audio_outputs: u32,
     pub params: Vec<ParamInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

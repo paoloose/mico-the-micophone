@@ -90,8 +90,9 @@ Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
 
 Install the native Linux Vital VST3 bundle in `~/.vst3/Vital.vst3`. Mico also scans
 `/usr/local/lib/vst3`, `/usr/lib/vst3`, `/usr/lib64/vst3`, and paths in `VST3_PATH`
-or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one mono or stereo output
-and up to one mono or stereo audio input. The native editor uses X11 or XWayland.
+or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one
+mono or stereo output and one optional mono or stereo main input. Effects that expose an auxiliary input
+get a **Sidechain** port in Routing. The native editor uses X11 or XWayland.
 
 1. Open **Add section → Plugin…**, search for **Vital**, and select it. Use **Rescan**
    if you installed the bundle while Mico was open.
@@ -235,18 +236,19 @@ Any CLAP, LV2 or LADSPA effect works; use whatever language and framework you li
 complete example in ~200 lines of plugin code). Name a gate's threshold control "Threshold"
 (in dB) to get the level bar.
 
-## Bridge protocol v2
+## Bridge protocol
 
 The daemon ↔ host protocol is format-independent, so a future plugin type (for example a
 standalone executable running a Python ML model) only has to speak it. `crates/mico-bridge`
 is the reference:
 
-- the daemon starts the process with `MICO_BRIDGE=1` and three inherited file descriptors:
+- the daemon starts the process with `MICO_BRIDGE` set to its protocol version and three inherited file descriptors:
   **3** a stream socket with newline-delimited JSON messages (`hello`, `add`, `remove`, `lane`,
   `enable`, `set`, `shutdown` → `ready`, `loading`, `added`, `failed`, `removed`, `latency`),
   **4** a shared-memory region and **5** an eventfd the daemon writes once per block;
-- shared memory contains up to 16 stereo lanes. Each lane has a single-producer/single-consumer
-  ring in each direction, storing 32-bit float frames governed by 64-bit monotonic positions.
+- shared memory contains up to 16 lanes. Each lane has a single-producer/single-consumer
+  ring in each direction. Each input frame carries a stereo main input and a stereo
+  sidechain, and each output frame is stereo. Both use 32-bit floats and 64-bit positions.
   The header also carries a heartbeat counter and per-plugin telemetry.
 - output sample *p* must be the processed input sample *p* (on start the host calls the
   equivalent of `Region::host_start`), which is what keeps the delay exact.

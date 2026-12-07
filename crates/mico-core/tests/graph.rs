@@ -79,6 +79,7 @@ fn plugin(id: &str) -> Node {
         NodeKind::Plugin {
             plugin: format!("test:{id}"),
             source: None,
+            sidechain: false,
             enabled: true,
             params: Default::default(),
         },

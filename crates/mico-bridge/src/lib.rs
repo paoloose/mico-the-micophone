@@ -35,7 +35,7 @@ pub use eventfd::EventFd;
 pub use shm::Region;
 
 /// Version of the control protocol and shared-memory layout.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 pub const CONTROL_FD: i32 = 3;
 pub const SHM_FD: i32 = 4;
 pub const WAKE_FD: i32 = 5;

@@ -223,6 +223,7 @@ pub fn run() -> Result<(), String> {
                 region.set_flags(FLAG_RUNNING | if rt { FLAG_REALTIME } else { 0 });
                 let mut lanes = Lanes::new();
                 let (mut bl, mut br) = (vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]);
+                let (mut sl, mut sr) = (vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]);
                 // start from the newest input (anything older is stale) and line the output
                 // rings up with it
                 region.host_start();
@@ -237,11 +238,21 @@ pub fn run() -> Result<(), String> {
                     for k in 0..MAX_LANES {
                         let lane = region.lane(k);
                         loop {
-                            let n = lane.input().pop(&mut bl, &mut br);
+                            let n = lane.input().pop_with_sidechain(
+                                &mut bl,
+                                &mut br,
+                                Some([&mut sl, &mut sr]),
+                            );
                             if n == 0 {
                                 break;
                             }
-                            lanes.process(k, [&mut bl[..n], &mut br[..n]], &region, &mut retire);
+                            lanes.process_with_sidechain(
+                                k,
+                                [&mut bl[..n], &mut br[..n]],
+                                Some([&sl[..n], &sr[..n]]),
+                                &region,
+                                &mut retire,
+                            );
                             lane.output().push(&bl[..n], &br[..n]);
                             region.beat();
                         }

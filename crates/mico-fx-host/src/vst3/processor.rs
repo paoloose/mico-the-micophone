@@ -4,12 +4,12 @@ use std::path::Path;
 use std::ptr;
 
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_::EventTypes_,
-    Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IEventList,
-    IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue,
-    IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, MediaTypes_, NoteOffEvent,
-    NoteOnEvent, ParamID, ParamValue, ProcessData, ProcessModes_, ProcessSetup, String128,
-    SymbolicSampleSizes_,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, BusTypes_, Event,
+    Event_::EventTypes_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
+    IComponentTrait, IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait,
+    IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
+    MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ProcessData, ProcessModes_,
+    ProcessSetup, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FUnknown, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, TUID, kInvalidArgument,
@@ -342,15 +342,20 @@ impl Component {
             let output = BusDirections_::kOutput as i32;
             let inputs = self.pointer.getBusCount(audio, input);
             let outputs = self.pointer.getBusCount(audio, output);
-            if !(0..=1).contains(&inputs) || outputs != 1 {
-                return Err("requires at most one audio input bus and one audio output bus".into());
+            if !(0..=2).contains(&inputs) || outputs != 1 {
+                return Err(
+                    "requires one audio output and supports one main input plus a sidechain".into(),
+                );
             }
-            let channels = |direction| -> Result<u32, String> {
+            let channels = |direction, index, kind| -> Result<u32, String> {
                 let mut bus: BusInfo = std::mem::zeroed();
                 check(
-                    self.pointer.getBusInfo(audio, direction, 0, &mut bus),
+                    self.pointer.getBusInfo(audio, direction, index, &mut bus),
                     "read audio bus",
                 )?;
+                if bus.busType != kind {
+                    return Err("unsupported order of main and auxiliary audio buses".into());
+                }
                 if !(1..=2).contains(&bus.channelCount) {
                     return Err("requires mono or stereo audio buses".into());
                 }
@@ -361,8 +366,17 @@ impl Component {
                 return Err("requires audio or note input".into());
             }
             Ok(Layout {
-                inputs: if inputs == 0 { 0 } else { channels(input)? },
-                outputs: channels(output)?,
+                inputs: if inputs == 0 {
+                    0
+                } else {
+                    channels(input, 0, BusTypes_::kMain as i32)?
+                },
+                sidechain: if inputs < 2 {
+                    0
+                } else {
+                    channels(input, 1, BusTypes_::kAux as i32)?
+                },
+                outputs: channels(output, 0, BusTypes_::kMain as i32)?,
                 notes,
             })
         }
@@ -371,6 +385,7 @@ impl Component {
 
 pub(super) struct Layout {
     pub inputs: u32,
+    pub sidechain: u32,
     pub outputs: u32,
     pub notes: bool,
 }
@@ -401,7 +416,7 @@ pub(crate) struct Vst3Plugin {
     param_values: Vec<f32>,
     pending_params: Vec<Option<f64>>,
     restored: bool,
-    input: crate::effect::ChannelBuffers,
+    input: [crate::effect::ChannelBuffers; 2],
     processing: bool,
     latency: u32,
     _module: Module,
@@ -458,6 +473,7 @@ impl Vst3Plugin {
         });
         let layout = component.layout()?;
         info.audio_inputs = layout.inputs;
+        info.sidechain_inputs = layout.sidechain;
         info.audio_outputs = layout.outputs;
         info.note_input = layout.notes;
         let processor = component
@@ -482,16 +498,17 @@ impl Vst3Plugin {
                 ),
                 "activate audio output",
             )?;
-            for (media, active) in [
-                (MediaTypes_::kAudio, layout.inputs != 0),
-                (MediaTypes_::kEvent, layout.notes),
+            for (media, index, active) in [
+                (MediaTypes_::kAudio, 0, layout.inputs != 0),
+                (MediaTypes_::kAudio, 1, layout.sidechain != 0),
+                (MediaTypes_::kEvent, 0, layout.notes),
             ] {
                 if active {
                     check(
                         component.pointer.activateBus(
                             media as i32,
                             BusDirections_::kInput as i32,
-                            0,
+                            index,
                             1,
                         ),
                         "activate input bus",
@@ -548,14 +565,24 @@ impl Vst3Plugin {
             param_values,
             pending_params,
             restored,
-            input: crate::effect::ChannelBuffers::new(layout.inputs as usize, 0),
+            input: [layout.inputs, layout.sidechain]
+                .map(|n| crate::effect::ChannelBuffers::new(n as usize, 0)),
             processing: false,
             latency,
             _module: module,
         })
     }
 
-    fn process_block(&mut self, input: [&[f32]; 2], [left, right]: [&mut [f32]; 2]) -> tresult {
+    fn process_block(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) -> tresult {
+        self.process_buses(input, None, output)
+    }
+
+    fn process_buses(
+        &mut self,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        [left, right]: [&mut [f32]; 2],
+    ) -> tresult {
         left.fill(0.0);
         right.fill(0.0);
         if left.is_empty() {
@@ -580,26 +607,37 @@ impl Vst3Plugin {
         };
         self.changes
             .fill(&mut self.edits, &mut self.pending_params, &self.param_ids);
-        self.input.load(input);
-        let mut input_channels = [ptr::null_mut(); 2];
-        for (pointer, samples) in input_channels.iter_mut().zip(&mut self.input.inputs) {
-            *pointer = samples.as_mut_ptr();
+        self.input[0].load(input);
+        if let Some(sidechain) = sidechain {
+            self.input[1].load(sidechain);
+        } else {
+            for samples in &mut self.input[1].inputs {
+                samples[..left.len()].fill(0.0);
+            }
         }
-        let mut inputs = AudioBusBuffers {
-            numChannels: self.info.audio_inputs as i32,
-            silenceFlags: 0,
-            __field0: AudioBusBuffers__type0 {
-                channelBuffers32: input_channels.as_mut_ptr(),
-            },
-        };
+        let mut pointers = [[ptr::null_mut(); 2]; 2];
+        let mut inputs = std::array::from_fn::<_, 2, _>(|i| {
+            let channels = &mut self.input[i].inputs;
+            for (pointer, samples) in pointers[i].iter_mut().zip(channels.iter_mut()) {
+                *pointer = samples.as_mut_ptr();
+            }
+            AudioBusBuffers {
+                numChannels: channels.len() as i32,
+                silenceFlags: 0,
+                __field0: AudioBusBuffers__type0 {
+                    channelBuffers32: pointers[i].as_mut_ptr(),
+                },
+            }
+        });
         let mut data = ProcessData {
             processMode: ProcessModes_::kRealtime as i32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
             numSamples: left.len() as i32,
-            numInputs: i32::from(self.info.audio_inputs > 0),
+            numInputs: i32::from(self.info.audio_inputs > 0)
+                + i32::from(self.info.sidechain_inputs > 0),
             numOutputs: 1,
             inputs: if self.info.audio_inputs > 0 {
-                &mut inputs
+                inputs.as_mut_ptr()
             } else {
                 ptr::null_mut()
             },
@@ -667,6 +705,16 @@ impl Effect for Vst3Plugin {
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _meters: &mut [f32]) {
         self.process_block(input, output);
     }
+    fn process_with_sidechain(
+        &mut self,
+        input: [&[f32]; 2],
+        sidechain: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        _meters: &mut [f32],
+    ) {
+        self.process_buses(input, sidechain, output);
+    }
+
     fn stop(&mut self) {
         if self.processing {
             // SAFETY: Called on the processing thread before the component is deactivated.
