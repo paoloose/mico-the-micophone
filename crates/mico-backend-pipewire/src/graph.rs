@@ -222,12 +222,16 @@ impl Graph {
         let listener = node
             .add_listener_local()
             .info(move |info| {
-                let Some(props) = info.props() else { return };
                 let Some(graph) = weak.upgrade() else { return };
-                if let Ok(mut graph) = graph.try_borrow_mut()
-                    && graph.applications.add_playback(id, props)
-                {
-                    graph.touch();
+                if let Ok(mut graph) = graph.try_borrow_mut() {
+                    let playing = matches!(info.state(), pw::node::NodeState::Running);
+                    let state_changed = graph.applications.set_playing(id, playing);
+                    let props_changed = info
+                        .props()
+                        .is_some_and(|props| graph.applications.add_playback(id, props));
+                    if state_changed || props_changed {
+                        graph.touch();
+                    }
                 }
             })
             .register();

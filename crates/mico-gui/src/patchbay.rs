@@ -30,6 +30,33 @@ fn removable(kind: &NodeKind) -> bool {
     )
 }
 
+fn port_level(
+    meters: &mico_ipc::Meters,
+    node: &Node,
+    port: &Endpoint,
+    output: bool,
+) -> Option<mico_ipc::MeterPair> {
+    match node.kind {
+        NodeKind::Microphone => Some(meters.mic),
+        NodeKind::Soundboard if port.port == "call" => Some(meters.clips),
+        NodeKind::Mix => meters.mixes.get(&node.id).copied(),
+        NodeKind::Plugin { .. } => {
+            let Some(effect) = meters.effects.iter().find(|effect| effect.id == node.id) else {
+                return meters.ports.get(port).copied();
+            };
+            if output {
+                effect.output
+            } else {
+                Some(mico_ipc::MeterPair {
+                    peak: effect.input_peak,
+                    rms: effect.input_rms,
+                })
+            }
+        }
+        _ => meters.ports.get(port).copied(),
+    }
+}
+
 pub(crate) struct Patchbay {
     live: Option<GraphInfo>,
     draft: Option<Graph>,
@@ -689,7 +716,11 @@ impl MicoApp {
                                 .mixes
                                 .get(&id)
                                 .map(|level| (level.peak, level.rms, "Summed output")),
-                            NodeKind::Plugin { .. } | NodeKind::Application { .. } => None,
+                            NodeKind::Application { .. } => {
+                                port_level(&self.meters, node, &Endpoint::new(&id, "out"), true)
+                                    .map(|level| (level.peak, level.rms, "Application output"))
+                            }
+                            NodeKind::Plugin { .. } => None,
                         };
                         if let Some((peak, rms, label)) = meter {
                             ui.label(label);
@@ -756,21 +787,24 @@ impl MicoApp {
                                 }
                             }
                             NodeKind::Plugin { .. } => {
-                                if let Some(m) = self.meters.effects.iter().find(|m| m.id == id) {
+                                if let Some(input) =
+                                    port_level(&self.meters, node, &Endpoint::new(&id, "in"), false)
+                                {
+                                    let output = port_level(
+                                        &self.meters,
+                                        node,
+                                        &Endpoint::new(&id, "out"),
+                                        true,
+                                    );
                                     self.patchbay.sample_levels(
                                         &id,
-                                        m.input_rms,
-                                        m.output.as_ref().map(|output| output.rms),
+                                        input.rms,
+                                        output.map(|output| output.rms),
                                     );
                                     ui.label("Plugin input");
-                                    crate::app::meter(
-                                        ui,
-                                        m.input_peak,
-                                        m.input_rms,
-                                        "Plugin input",
-                                    );
+                                    crate::app::meter(ui, input.peak, input.rms, "Plugin input");
                                     self.patchbay.draw_level_history(ui, 0);
-                                    if let Some(output) = &m.output {
+                                    if let Some(output) = output {
                                         ui.label("Plugin output");
                                         crate::app::meter(
                                             ui,
@@ -1115,18 +1149,6 @@ impl MicoApp {
                 FontId::proportional(14.0 * scale),
                 text,
             );
-            if mix {
-                let bar = Rect::from_min_max(
-                    rect.left_bottom() + vec2(10.0, -16.0) * scale,
-                    rect.right_bottom() + vec2(-10.0, -10.0) * scale,
-                );
-                ui.painter().rect_filled(bar, 2, theme::BG);
-                if let Some(level) = self.meters.mixes.get(&n.id) {
-                    let fill = ((level.rms + 60.0) / 60.0).clamp(0.0, 1.0);
-                    let fill = Rect::from_min_size(bar.min, vec2(bar.width() * fill, bar.height()));
-                    ui.painter().rect_filled(fill, 2, MIX_COLOR);
-                }
-            }
             for (ports, out) in [(&inputs, false), (&outputs, true)] {
                 for (port, p) in ports.iter().filter(|(e, _)| e.node == n.id) {
                     let r = ui
@@ -1182,6 +1204,33 @@ impl MicoApp {
                         FontId::proportional(11.0 * scale),
                         theme::DIM,
                     );
+                    let bar = Rect::from_min_size(
+                        *p + vec2(if out { -57.0 } else { 9.0 }, 7.0) * scale,
+                        vec2(48.0, 3.0) * scale,
+                    );
+                    ui.painter().rect_filled(bar, 1, theme::LINE);
+                    if let Some(level) = port_level(&self.meters, n, port, out) {
+                        let rms = ((level.rms + 60.0) / 60.0).clamp(0.0, 1.0);
+                        let peak = ((level.peak + 60.0) / 60.0).clamp(0.0, 1.0);
+                        let color = if out { theme::ACCENT } else { MIX_COLOR };
+                        if peak > 0.0 {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    bar.min,
+                                    vec2(bar.width() * peak, bar.height()),
+                                ),
+                                1,
+                                color.gamma_multiply(0.35),
+                            );
+                        }
+                        if rms > 0.0 {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(bar.min, vec2(bar.width() * rms, bar.height())),
+                                1,
+                                color,
+                            );
+                        }
+                    }
                 }
             }
         }

@@ -13,6 +13,7 @@ use crate::streams::{self, OwnedStream};
 #[derive(Default)]
 pub struct ApplicationInputs {
     playback: BTreeMap<u32, Application>,
+    playing: BTreeSet<u32>,
     ports: BTreeMap<u32, Port>,
     taps: BTreeMap<String, Tap>,
     reported: Option<Vec<Application>>,
@@ -98,7 +99,16 @@ impl ApplicationInputs {
     }
 
     pub fn remove(&mut self, id: u32) -> bool {
+        self.playing.remove(&id);
         self.playback.remove(&id).is_some() || self.ports.remove(&id).is_some()
+    }
+
+    pub fn set_playing(&mut self, id: u32, playing: bool) -> bool {
+        if playing {
+            self.playing.insert(id)
+        } else {
+            self.playing.remove(&id)
+        }
     }
 
     pub fn refresh(&mut self) {
@@ -129,19 +139,9 @@ impl ApplicationInputs {
             .application_sources
             .iter()
             .filter_map(|source| {
-                let mut candidates = self.playback.iter().filter(|(_, app)| app.id == source.id);
-                let (&first, app) = candidates.next()?;
-                let preferred = source
-                    .title
-                    .as_ref()
-                    .filter(|_| source.title != app.title)
-                    .and_then(|title| {
-                        candidates.find(|(_, app)| app.title.as_ref() == Some(title))
-                    });
-                Some((
-                    source.source_key(),
-                    preferred.map_or(first, |(&node, _)| node),
-                ))
+                let key = source.source_key();
+                let current = self.taps.get(&key).map(|tap| tap.node);
+                Some((key, self.select_playback(source, current)?))
             })
             .collect();
         let mut retry = false;
@@ -167,6 +167,7 @@ impl ApplicationInputs {
             };
             match streams::create_application_capture(core, cfg, feed) {
                 Ok(stream) => {
+                    tracing::debug!(%node, "tapping application playback");
                     occupied.insert(slot);
                     self.taps.insert(
                         source,
@@ -200,6 +201,7 @@ impl ApplicationInputs {
                             "link.output.port" => output.to_string(),
                             "link.input.node" => capture.to_string(),
                             "link.input.port" => input.to_string(),
+                            "link.passive" => "true",
                         },
                     ) {
                         Ok(link) => {
@@ -213,6 +215,21 @@ impl ApplicationInputs {
             }
         }
         retry
+    }
+
+    fn select_playback(&self, source: &Application, current: Option<u32>) -> Option<u32> {
+        self.playback
+            .iter()
+            .filter(|(_, app)| app.id == source.id)
+            .max_by_key(|&(&node, app)| {
+                (
+                    self.playing.contains(&node),
+                    source.title.is_some() && source.title == app.title,
+                    current == Some(node),
+                    std::cmp::Reverse(node),
+                )
+            })
+            .map(|(&node, _)| node)
     }
 
     pub fn clear(&mut self, tick: &mut TickControl) {
@@ -249,4 +266,34 @@ fn port_pairs(ports: &BTreeMap<u32, Port>, source: u32, capture: u32) -> Vec<(u3
             Some((out, id))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_an_active_instance_and_prefers_the_saved_title_when_active() {
+        let mut inputs = ApplicationInputs::default();
+        let preference = Application {
+            id: "app:Browser".into(),
+            name: "Browser".into(),
+            title: Some("Music".into()),
+        };
+        inputs.playback.insert(10, preference.clone());
+        inputs.playback.insert(
+            11,
+            Application {
+                title: Some("Video".into()),
+                ..preference.clone()
+            },
+        );
+        inputs.playback.insert(12, preference.clone());
+        inputs.set_playing(11, true);
+        assert_eq!(inputs.select_playback(&preference, None), Some(11));
+        inputs.set_playing(12, true);
+        assert_eq!(inputs.select_playback(&preference, Some(11)), Some(12));
+        inputs.set_playing(10, true);
+        assert_eq!(inputs.select_playback(&preference, Some(12)), Some(12));
+    }
 }

@@ -328,6 +328,29 @@ impl DaemonLink for Fake {
                 peak: -6.0 + 3.0 * (t * 2.3).sin(),
                 rms: -12.0 + 3.0 * (t * 2.3).sin(),
             },
+            clips: MeterPair {
+                rms: -22.0 + 4.0 * (t * 3.0).sin(),
+                peak: -14.0,
+            },
+            ports: [
+                (("browser", "out"), -19.0 + 5.0 * (t * 3.4).sin()),
+                (
+                    (mico_graph::BOARD, "headphones"),
+                    -27.0 + 4.0 * (t * 3.0).sin(),
+                ),
+                ((mico_graph::CALL, "in"), mic + 1.0),
+                ((mico_graph::HEADPHONES, "in"), mic - 2.0),
+            ]
+            .map(|((node, port), rms)| {
+                (
+                    mico_graph::Endpoint::new(node, port),
+                    MeterPair {
+                        rms,
+                        peak: rms + 6.0,
+                    },
+                )
+            })
+            .into(),
             mixes: [
                 (
                     mico_graph::CALL_MIX.into(),

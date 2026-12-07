@@ -485,6 +485,11 @@ impl Controller {
                         .mix_input_meters()
                         .map(|(id, level)| (id.to_owned(), pair(level)))
                         .collect(),
+                    ports: self
+                        .engine
+                        .port_meters()
+                        .map(|(port, level)| (port.clone(), pair(level)))
+                        .collect(),
                     limiter_gr_db: m.limiter_gr_db,
                     effects: self
                         .fx

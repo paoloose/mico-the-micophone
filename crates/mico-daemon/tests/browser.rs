@@ -16,7 +16,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use mico_ipc::{Client, Request, Response};
-use mico_testkit::signal::sine;
+use mico_testkit::signal::{sine, tone_db};
+use mico_testkit::stack::wait_until;
 use mico_testkit::{AudioStack, StackOptions};
 use serde_json::Value;
 
@@ -38,6 +39,134 @@ fn browser_available(which: &str) -> bool {
         "chrome" => have("google-chrome") || have("google-chrome-stable"),
         // Playwright's own builds live in its cache
         _ => true,
+    }
+}
+
+#[test]
+fn chromium_playback_reaches_mico_mic_through_a_mix() {
+    let which = std::env::var("MICO_BROWSER").unwrap_or_else(|_| "chrome".into());
+    if which == "firefox"
+        || std::env::var_os("MICO_SKIP_ITEST").is_some()
+        || !AudioStack::available(StackOptions::default().kind)
+        || !have("node")
+        || !e2e_dir().join("node_modules/playwright").exists()
+        || !browser_available(&which)
+    {
+        eprintln!("Chromium playback test prerequisites missing; skipping");
+        return;
+    }
+    let stack = AudioStack::start(StackOptions::default()).unwrap();
+    stack.null_sink("speakers").unwrap();
+    stack.set_default("audio.sink", "speakers").unwrap();
+    let daemon = stack
+        .spawn_micod(
+            Path::new(env!("CARGO_BIN_EXE_micod-pipewire")),
+            "[audio]\nmic = 'none'\nmonitor = 'none'\n",
+        )
+        .unwrap();
+    let mut client = Client::connect(&daemon.socket, "chromium-playback").unwrap();
+    let mut browser = stack
+        .cmd("node")
+        .arg("capture.mjs")
+        .current_dir(e2e_dir())
+        .env(
+            "PULSE_SERVER",
+            format!("unix:{}", stack.runtime().join("pulse/native").display()),
+        )
+        .env("MICO_BROWSER", which)
+        .env("MICO_PLAYBACK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = browser.stdin.take().unwrap();
+    let mut output = BufReader::new(browser.stdout.take().unwrap());
+    let mut ready = String::new();
+    output.read_line(&mut ready).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&ready).unwrap()["event"],
+        "playing",
+        "{ready}"
+    );
+
+    let mut snapshot = None;
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let Response::Graph(info) = client.request(Request::GetGraph).unwrap() else {
+                return false;
+            };
+            let found = !info.applications.is_empty();
+            snapshot = Some(info);
+            found
+        }),
+        "no browser playback was discovered: {:?}",
+        stack.nodes()
+    );
+    let mut info = snapshot.unwrap();
+    let app = info.applications.pop().unwrap();
+    info.graph.nodes.push(mico_graph::Node::new(
+        "chromium",
+        mico_graph::NodeKind::Application { application: app },
+    ));
+    info.graph.links.push(mico_graph::Link::new(
+        "chromium-call",
+        ("chromium", "out"),
+        (mico_graph::CALL_MIX, "in"),
+    ));
+    let applied = client
+        .request(Request::ApplyGraph {
+            base_revision: info.graph.revision,
+            graph: info.graph,
+            accept_warnings: false,
+        })
+        .unwrap();
+    assert!(matches!(applied, Response::Graph(_)));
+    client
+        .request(Request::Subscribe {
+            topics: vec![mico_ipc::Topic::Meters],
+        })
+        .unwrap();
+    let recorded = stack.record("mico_mic", 2.0, false).unwrap();
+    let mut saw_signal = false;
+    for _ in 0..120 {
+        let Some(mico_ipc::Event::Meters(meters)) =
+            client.next_event(Some(Duration::from_millis(50))).unwrap()
+        else {
+            continue;
+        };
+        let above_floor =
+            |meter: Option<&mico_ipc::MeterPair>| meter.is_some_and(|level| level.rms > -30.0);
+        if above_floor(
+            meters
+                .ports
+                .get(&mico_graph::Endpoint::new("chromium", "out")),
+        ) && above_floor(meters.mix_inputs.get("chromium-call"))
+            && above_floor(
+                meters
+                    .ports
+                    .get(&mico_graph::Endpoint::new(mico_graph::CALL, "in")),
+            )
+        {
+            saw_signal = true;
+            break;
+        }
+    }
+    writeln!(input, "done").unwrap();
+    drop(input);
+    let mut done = String::new();
+    output.read_line(&mut done).unwrap();
+    assert!(browser.wait().unwrap().success(), "{done}");
+    assert!(
+        saw_signal,
+        "Chromium signal did not appear on the application, Mix and Mico Mic meters"
+    );
+    for channel in &recorded {
+        let level = tone_db(&channel[48_000..], 1700.0);
+        assert!(
+            level > -27.0,
+            "browser playback is {level:.1} dBFS\n{}",
+            daemon.log()
+        );
     }
 }
 

@@ -289,6 +289,15 @@ impl EngineController {
             .map(|(id, bank)| (id.as_str(), bank.read().output))
     }
 
+    pub fn port_meters(
+        &self,
+    ) -> impl Iterator<Item = (&mico_graph::Endpoint, crate::dsp::MeterReading)> {
+        self.graph_meters
+            .ports
+            .iter()
+            .map(|(port, bank)| (port, bank.read().output))
+    }
+
     /// Latency from mic input to virtual-mic output added by the engine, in frames.
     pub fn latency_frames(&self) -> u32 {
         self.shared.latency.load(Ordering::Relaxed)

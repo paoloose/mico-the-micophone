@@ -99,7 +99,8 @@ try {
       'media.navigator.permission.disabled': true, 'media.navigator.streams.fake': false,
       'media.cubeb.backend': 'pulse', 'media.autoplay.default': 0 } });
   } else {
-    browser = await chromium.launch({ channel: which === 'chromium' ? undefined : which, headless, args: [
+    browser = await chromium.launch({ channel: which === 'chromium' ? undefined : which, headless,
+      ignoreDefaultArgs: process.env.MICO_PLAYBACK ? ['--mute-audio'] : [], args: [
       '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
       '--disable-features=WebRtcAllowInputVolumeAdjustment'] });
   }
@@ -109,25 +110,41 @@ try {
   page.on('console', m => process.stderr.write('[page] ' + m.text() + '\n'));
   await page.goto(url);
 
-  const devs = await page.evaluate(() => devices());
-  out({ event: 'devices', browser: which, version: browser.version(), devices: devs.map(d => d.label) });
+  if (process.env.MICO_PLAYBACK) {
+    await page.evaluate(async () => {
+      const context = new AudioContext({ sampleRate: 48000 });
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = 1700;
+      gain.gain.value = 0.2;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      await context.resume();
+      window.playbackContext = context;
+    });
+    out({ event: 'playing' });
+    await waitLine();
+  } else {
+    const devs = await page.evaluate(() => devices());
+    out({ event: 'devices', browser: which, version: browser.version(), devices: devs.map(d => d.label) });
 
-  const freqs = [1000, 3000];
-  const raw = await page.evaluate(async ([l, f]) => { window.s = await open(l, false); return analyse(window.s, 1.5, f); }, [label, freqs]);
-  out({ event: 'measure', phase: 'mic', ...raw });
+    const freqs = [1000, 3000];
+    const raw = await page.evaluate(async ([l, f]) => { window.s = await open(l, false); return analyse(window.s, 1.5, f); }, [label, freqs]);
+    out({ event: 'measure', phase: 'mic', ...raw });
 
-  out({ event: 'ready_for_clip' });
-  await waitLine();
-  const clip = await page.evaluate(([f]) => analyse(window.s, 1.2, f), [freqs]);
-  out({ event: 'measure', phase: 'clip', ...clip });
+    out({ event: 'ready_for_clip' });
+    await waitLine();
+    const clip = await page.evaluate(([f]) => analyse(window.s, 1.2, f), [freqs]);
+    out({ event: 'measure', phase: 'clip', ...clip });
 
-  const proc = await page.evaluate(async ([l, f]) => {
-    const s = await open(l, true); const r = await analyse(s, 1.5, f); s.getTracks().forEach(t => t.stop()); return r;
-  }, [label, freqs]);
-  out({ event: 'measure', phase: 'meet_processing', ...proc });
+    const proc = await page.evaluate(async ([l, f]) => {
+      const s = await open(l, true); const r = await analyse(s, 1.5, f); s.getTracks().forEach(t => t.stop()); return r;
+    }, [label, freqs]);
+    out({ event: 'measure', phase: 'meet_processing', ...proc });
 
-  const rtc = await page.evaluate(([f]) => viaWebRtc(window.s, 1.5, f), [freqs]);
-  out({ event: 'measure', phase: 'webrtc', ...rtc });
+    const rtc = await page.evaluate(([f]) => viaWebRtc(window.s, 1.5, f), [freqs]);
+    out({ event: 'measure', phase: 'webrtc', ...rtc });
+  }
   out({ event: 'done' });
 } catch (e) {
   out({ event: 'error', message: String(e && e.stack || e) });

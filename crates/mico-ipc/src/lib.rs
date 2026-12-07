@@ -508,6 +508,9 @@ pub struct Meters {
     /// Level contributed by each incoming Mix cable, keyed by cable ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mix_inputs: std::collections::BTreeMap<String, MeterPair>,
+    /// Routing ports whose levels cannot be read from the mix and effect meters.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ports: std::collections::BTreeMap<mico_graph::Endpoint, MeterPair>,
 }
 
 /// Daemon → client replies.

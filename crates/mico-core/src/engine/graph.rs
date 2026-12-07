@@ -222,6 +222,7 @@ pub(super) struct Sources<'a> {
 pub(super) struct GraphMeters {
     pub(super) outputs: Vec<(String, MeterBank)>,
     pub(super) inputs: Vec<(String, MeterBank)>,
+    pub(super) ports: Vec<(Endpoint, MeterBank)>,
 }
 
 /// A graph ready for the audio thread. Built (and dropped) on the control thread.
@@ -232,6 +233,8 @@ pub struct CompiledGraph {
     pub(super) meters: Arc<GraphMeters>,
     mix_writers: Vec<MeterWriter>,
     input_writers: Vec<MeterWriter>,
+    port_writers: Vec<MeterWriter>,
+    port_buffers: Vec<usize>,
     inputs: Vec<Input>,
     call_in: Option<Input>,
     headphones_in: Option<Input>,
@@ -293,6 +296,8 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
 
     let mut steps = Vec::new();
     let mut applications = Vec::new();
+    let mut port_meters = Vec::new();
+    let mut port_buffers = Vec::new();
     let mut mix_meters = Vec::new();
     let mut input_meters = Vec::new();
     let mut inputs = Vec::new();
@@ -329,6 +334,8 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
             NodeKind::Application { application } => {
                 out_buf.insert(&node.id, nbufs);
                 applications.push((application.source_key(), nbufs));
+                port_meters.push((Endpoint::new(&node.id, "out"), MeterBank::default()));
+                port_buffers.push(nbufs);
                 max_lat.push(0);
                 nbufs += 1;
             }
@@ -354,6 +361,14 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 let input = g.links_to(&node.id).next().map(|l| input_of(l, &out_buf));
                 let out = nbufs;
                 nbufs += 1;
+                if slot.is_none() {
+                    for id in run {
+                        for port in ["in", "out"] {
+                            port_meters.push((Endpoint::new(id, port), MeterBank::default()));
+                            port_buffers.push(out);
+                        }
+                    }
+                }
                 let lane_lat = if slot.is_some() {
                     plan.map_or(0, |p| p.max_latency as u64)
                 } else {
@@ -409,6 +424,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     }
     let call_in = g.links_to(CALL).next().map(|l| input_of(l, &out_buf));
     let headphones_in = g.links_to(HEADPHONES).next().map(|l| input_of(l, &out_buf));
+    for (node, port) in [(BOARD, "headphones"), (CALL, "in"), (HEADPHONES, "in")] {
+        port_meters.push((Endpoint::new(node, port), MeterBank::default()));
+    }
+    port_buffers.push(HEADPHONES_BUF);
     let buf = || [vec![0.0f32; MAX_BLOCK], vec![0.0f32; MAX_BLOCK]];
     Ok(CompiledGraph {
         revision: g.revision,
@@ -420,9 +439,14 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
         input_writers: (0..input_meters.len())
             .map(|_| MeterWriter::default())
             .collect(),
+        port_writers: (0..port_meters.len())
+            .map(|_| MeterWriter::default())
+            .collect(),
+        port_buffers,
         meters: Arc::new(GraphMeters {
             outputs: mix_meters,
             inputs: input_meters,
+            ports: port_meters,
         }),
         inputs,
         call_in,
@@ -624,5 +648,19 @@ impl CompiledGraph {
         let [hl, hr] = &mut self.headphones_out;
         hl[..n].copy_from_slice(&self.tmp[0][..n]);
         hr[..n].copy_from_slice(&self.tmp[1][..n]);
+
+        let port_audio = self
+            .port_buffers
+            .iter()
+            .map(|&b| &self.bufs[b])
+            .chain([&self.call_out, &self.headphones_out]);
+        for ((writer, (_, bank)), [left, right]) in self
+            .port_writers
+            .iter_mut()
+            .zip(&self.meters.ports)
+            .zip(port_audio)
+        {
+            writer.record(bank, MeterId::Output, &left[..n], &right[..n]);
+        }
     }
 }
