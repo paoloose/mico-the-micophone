@@ -34,7 +34,7 @@ use crate::dsp::{
 };
 use crate::fx::{ProcessConfig, ProcessContext, Processor};
 use crate::{ENGINE_RATE, MAX_BLOCK, ms_to_frames};
-use graph::{CompiledGraph, LaneTable, Sources};
+use graph::{CompiledGraph, GraphMeters, LaneTable, Sources};
 use voice::{PlayheadCell, Voice, VoiceStatus};
 
 /// Crossfade between two routing graphs (10 ms).
@@ -133,7 +133,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
     }
     let default =
         graph::compile(&mico_graph::default_graph(), &[]).expect("the default graph compiles");
-    let mix_meters = default.mix_meters.clone();
+    let graph_meters = default.meters.clone();
     let rt = EngineRt {
         cmd_rx,
         ev_tx,
@@ -168,7 +168,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         ev_rx,
         garbage_rx,
         shared,
-        mix_meters,
+        graph_meters,
     };
     (ctl, rt)
 }
@@ -179,7 +179,7 @@ pub struct EngineController {
     ev_rx: rtrb::Consumer<Event>,
     garbage_rx: rtrb::Consumer<Garbage>,
     shared: Arc<Shared>,
-    mix_meters: Arc<[(String, MeterBank)]>,
+    graph_meters: Arc<GraphMeters>,
 }
 
 impl std::fmt::Debug for EngineController {
@@ -191,15 +191,15 @@ impl std::fmt::Debug for EngineController {
 impl EngineController {
     /// Queues a command. Returns it back if the queue is full.
     pub fn send(&mut self, cmd: Command) -> Result<(), Command> {
-        let mix_meters = match &cmd {
-            Command::SetGraph(graph) => Some(graph.mix_meters.clone()),
+        let graph_meters = match &cmd {
+            Command::SetGraph(graph) => Some(graph.meters.clone()),
             _ => None,
         };
         self.cmd_tx
             .push(cmd)
             .map_err(|rtrb::PushError::Full(c)| c)?;
-        if let Some(meters) = mix_meters {
-            self.mix_meters = meters;
+        if let Some(meters) = graph_meters {
+            self.graph_meters = meters;
         }
         Ok(())
     }
@@ -275,7 +275,16 @@ impl EngineController {
 
     /// Reads the summed signal at each Mix node by its routing ID.
     pub fn mix_meters(&self) -> impl Iterator<Item = (&str, crate::dsp::MeterReading)> {
-        self.mix_meters
+        self.graph_meters
+            .outputs
+            .iter()
+            .map(|(id, bank)| (id.as_str(), bank.read().output))
+    }
+
+    /// Reads each input's contribution to its mix, after cable gain and delay compensation.
+    pub fn mix_input_meters(&self) -> impl Iterator<Item = (&str, crate::dsp::MeterReading)> {
+        self.graph_meters
+            .inputs
             .iter()
             .map(|(id, bank)| (id.as_str(), bank.read().output))
     }

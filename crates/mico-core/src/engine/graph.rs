@@ -217,12 +217,18 @@ pub(super) struct Sources<'a> {
     pub hear_myself: &'a [f32],
 }
 
+pub(super) struct GraphMeters {
+    pub(super) outputs: Vec<(String, MeterBank)>,
+    pub(super) inputs: Vec<(String, MeterBank)>,
+}
+
 /// A graph ready for the audio thread. Built (and dropped) on the control thread.
 pub struct CompiledGraph {
     revision: u64,
     steps: Vec<Step>,
-    pub(super) mix_meters: Arc<[(String, MeterBank)]>,
+    pub(super) meters: Arc<GraphMeters>,
     mix_writers: Vec<MeterWriter>,
+    input_writers: Vec<MeterWriter>,
     inputs: Vec<Input>,
     call_in: Option<Input>,
     headphones_in: Option<Input>,
@@ -284,6 +290,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
 
     let mut steps = Vec::new();
     let mut mix_meters = Vec::new();
+    let mut input_meters = Vec::new();
     let mut inputs = Vec::new();
     let mut delays = Vec::new();
     let mut delay_bytes = 0;
@@ -353,6 +360,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                     let inp = input_of(l, &out_buf);
                     mix_max = mix_max.max(max_lat[inp.src]);
                     inputs.push(inp);
+                    input_meters.push((l.id.clone(), MeterBank::default()));
                 }
                 for inp in &mut inputs[from..] {
                     if mix_max > 0 {
@@ -398,7 +406,13 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
         mix_writers: (0..mix_meters.len())
             .map(|_| MeterWriter::default())
             .collect(),
-        mix_meters: mix_meters.into(),
+        input_writers: (0..input_meters.len())
+            .map(|_| MeterWriter::default())
+            .collect(),
+        meters: Arc::new(GraphMeters {
+            outputs: mix_meters,
+            inputs: input_meters,
+        }),
         inputs,
         call_in,
         headphones_in,
@@ -539,6 +553,13 @@ impl CompiledGraph {
                         let inp = self.inputs[j];
                         let delay = (target - self.lat[inp.src]) as usize;
                         self.feed(Some(inp), delay, src, n);
+                        let [l, r] = &self.tmp;
+                        self.input_writers[j].record(
+                            &self.meters.inputs[j].1,
+                            MeterId::Output,
+                            &l[..n],
+                            &r[..n],
+                        );
                         let [ol, or] = &mut self.bufs[out];
                         for ((o, p), (a, b)) in ol[..n]
                             .iter_mut()
@@ -551,7 +572,7 @@ impl CompiledGraph {
                     }
                     let [l, r] = &self.bufs[out];
                     self.mix_writers[meter].record(
-                        &self.mix_meters[meter].1,
+                        &self.meters.outputs[meter].1,
                         MeterId::Output,
                         &l[..n],
                         &r[..n],

@@ -682,9 +682,23 @@ impl MicoApp {
                             ),
                             NodeKind::Mix => {
                                 ui.separator();
-                                ui.strong("Input gains");
+                                ui.strong("Inputs");
                                 for cable in graph.links_to(&id) {
-                                    self.cable_gain(ui, cable, &port_title(graph, &cable.from));
+                                    let source = port_title(graph, &cable.from);
+                                    ui.horizontal(|ui| {
+                                        // Keep the gain visible even when the source name is long.
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                self.cable_gain(ui, cable, "Gain");
+                                                ui.add(egui::Label::new(&source).truncate())
+                                                    .on_hover_text(&source);
+                                            },
+                                        );
+                                    });
+                                    if let Some(level) = self.meters.mix_inputs.get(&cable.id) {
+                                        crate::app::meter(ui, level.peak, level.rms, &source);
+                                    }
                                 }
                             }
                         }
