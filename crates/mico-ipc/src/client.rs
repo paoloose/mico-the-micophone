@@ -400,7 +400,7 @@ mod tests {
             .request(Request::Play {
                 clip: "x".into(),
                 gain_db: None,
-                route: None,
+                board: None,
             })
             .unwrap_err();
         assert_eq!(e.code(), Some(ErrorCode::ClipNotFound));
@@ -424,7 +424,7 @@ mod tests {
             Request::Play {
                 clip: "y".into(),
                 gain_db: None,
-                route: None,
+                board: None,
             },
             Duration::from_secs(2),
         );

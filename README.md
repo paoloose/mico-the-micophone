@@ -49,7 +49,7 @@ The window is a workspace of sections:
   within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
   or by dropping them onto the window. Repeated presses start independent instances by default.
   Set **Pressing again** in the pad editor to restart or toggle instead.
-- **Now Playing**: pause, seek, loop, adjust the level and route, or stop each playing instance.
+- **Now Playing**: pause, seek, loop, adjust the level, or stop each playing instance.
   Long files stream from disk, so you can play from two positions in the same file.
 - **Plugins**: one section per active plugin instance, with its controls.
 
@@ -117,7 +117,9 @@ mico level                           # show all levels
 mico devices                         # list microphones and outputs
 mico mic <device-name>               # choose the real mic ("default" or "none" also work)
 mico monitor <device-name>           # where you hear clips
-mico set airhorn --gain -3 --route mic --retrigger toggle
+mico set airhorn --gain -3 --board board-private --retrigger toggle
+mico node                            # the patch: nodes, levels and cables
+mico node set board --gain -6        # a node's level in dB (also: on / off; --pan, --name)
 mico status                          # what's going on
 mico plugins                         # installed effect plugins
 mico fx add "Input Sensitivity"      # add an effect (mico fx: list them with their controls)
@@ -175,7 +177,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | | |
 |---|---|
 | PipeWire backend (virtual mic, mic capture, headphone monitor) | ✅ |
-| Soundboard: import, play, stop, per-clip volume / route / retrigger | ✅ |
+| Soundboard: import, play, stop, per-clip volume / board / retrigger | ✅ |
 | Loudness normalisation of clips, output limiter (no clipping) | ✅ |
 | Survives mic unplug/replug and PipeWire restarts | ✅ |
 | CLI (`mico`) and window (`mico-gui`) | ✅ |

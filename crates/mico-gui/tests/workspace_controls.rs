@@ -8,8 +8,7 @@ use egui_kittest::{
 };
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
-    BoardEdit, ClipInfo, Event, PlaybackInfo, PlaybackState, Request, RetriggerName, RouteName,
-    Transport,
+    BoardEdit, ClipInfo, Event, PlaybackInfo, PlaybackState, Request, RetriggerName, Transport,
 };
 
 #[derive(Clone, Default)]
@@ -49,7 +48,7 @@ fn clip(bank: &str) -> ClipInfo {
         file: "bed.wav".into(),
         gain_db: -6.0,
         retrigger: RetriggerName::Overlap,
-        route: RouteName::Monitor,
+        board: "board".into(),
         bank: bank.into(),
         emoji: Some("🌙".into()),
         color: None,
@@ -149,7 +148,7 @@ fn creates_a_named_bank_and_drags_a_pad_to_it() {
     assert!(link.sent.borrow().contains(&Request::Play {
         clip: "bed".into(),
         gain_db: None,
-        route: None,
+        board: None,
     }));
 }
 
@@ -167,7 +166,7 @@ fn an_overlapping_pad_has_independent_transport_rows() {
         state: PlaybackState::Playing,
         looping: false,
         gain_db: -6.0,
-        route: RouteName::Monitor,
+        board: "board".into(),
         underruns: 0,
     };
     link.emit(Event::Playbacks {

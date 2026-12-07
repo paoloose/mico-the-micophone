@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mico_ipc::{Client, ErrorCode, MuteTarget, Request, Response, RouteName, Switch, Target};
+use mico_ipc::{Client, ErrorCode, MuteTarget, Request, Response, Switch, Target};
 use mico_testkit::signal::{glitches, peak, sine, tone_db};
 use mico_testkit::stack::wait_until;
 use mico_testkit::{AudioStack, StackKind, StackOptions};
@@ -45,6 +45,28 @@ fn config(extra: &str) -> String {
     format!(
         "config_version = 1\n[audio]\nmic = \"test_mic\"\nmonitor = \"none\"\n{extra}\n[mix]\nclips_to_mic_db = 0.0\nclips_to_monitor_db = 0.0\n[clips]\nnormalize = false\n"
     )
+}
+
+/// Adds a Soundboard `private` wired only to the headphones.
+fn add_private_board(c: &mut Client) {
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    let mut graph = info.graph.clone();
+    graph.nodes.push(mico_graph::Node::new(
+        "private",
+        mico_graph::NodeKind::soundboard(),
+    ));
+    graph.connect(
+        &mico_graph::Endpoint::new("private", "out"),
+        &mico_graph::Endpoint::new(mico_graph::HEADPHONES, "in"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: info.graph.revision,
+        graph,
+        accept_warnings: false,
+    })
+    .unwrap();
 }
 
 fn connect(socket: &Path) -> Client {
@@ -204,7 +226,7 @@ fn clips_play_into_the_virtual_mic() {
         c.request(Request::Play {
             clip: "beep".into(),
             gain_db: None,
-            route: None
+            board: None
         })
         .unwrap(),
         Response::Played { playback: Some(_) }
@@ -232,14 +254,14 @@ fn unknown_clip_is_reported() {
         .request(Request::Play {
             clip: "nope".into(),
             gain_db: None,
-            route: None,
+            board: None,
         })
         .unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::ClipNotFound));
 }
 
 #[test]
-fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
+fn monitor_hears_clips_but_not_the_voice_and_a_private_board_stays_off_the_call() {
     let Some(stack) = stack() else { return };
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
     stack.null_sink("test_phones").unwrap();
@@ -250,6 +272,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
         )
         .unwrap();
     let mut c = connect(&d.socket);
+    add_private_board(&mut c);
     let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 1.5);
     import(&mut c, &clip, "beep");
     assert!(
@@ -263,7 +286,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
     c.request(Request::Play {
         clip: "beep".into(),
         gain_db: None,
-        route: Some(RouteName::Monitor),
+        board: Some("private".into()),
     })
     .unwrap();
     let phones_audio = stack.record("test_phones", 1.5, true).unwrap();
@@ -282,7 +305,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
     );
     assert!(
         tone_db(&mic_audio[0], CLIP_HZ) < -60.0,
-        "monitor-only clip leaked into the call"
+        "private clip leaked into the call"
     );
 }
 
@@ -386,7 +409,7 @@ fn unplugging_the_mic_keeps_the_virtual_mic_and_replugging_restores_it() {
     c.request(Request::Play {
         clip: "beep".into(),
         gain_db: None,
-        route: None,
+        board: None,
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(1300));
@@ -942,6 +965,7 @@ fn streamed_playback_instances_keep_independent_transport() {
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
     let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
     let mut c = connect(&d.socket);
+    add_private_board(&mut c);
     let bg = write_clip(stack.dir(), "bed", CLIP_HZ, CLIP_DB - 6.0, 62.0);
     import(&mut c, &bg, "bed");
     c.request(Request::UpdateClip {
@@ -953,11 +977,11 @@ fn streamed_playback_instances_keep_independent_transport() {
     })
     .unwrap();
 
-    let start = |c: &mut Client, route| match c
+    let start = |c: &mut Client, board: Option<&str>| match c
         .request(Request::Play {
             clip: "bed".into(),
             gain_db: None,
-            route: Some(route),
+            board: board.map(Into::into),
         })
         .unwrap()
     {
@@ -974,21 +998,14 @@ fn streamed_playback_instances_keep_independent_transport() {
         Response::Playbacks { playbacks } => playbacks,
         reply => panic!("unexpected reply {reply:?}"),
     };
-    let mic = start(&mut c, RouteName::Mic);
-    let local = start(&mut c, RouteName::Monitor);
+    let mic = start(&mut c, None);
+    let local = start(&mut c, Some("private"));
     assert_ne!(mic, local);
     change(&mut c, local, Transport::Pause);
     change(&mut c, local, Transport::Seek { secs: 37.5 });
     change(&mut c, mic, Transport::Seek { secs: 61.75 });
     change(&mut c, mic, Transport::Loop { on: true });
     change(&mut c, mic, Transport::Gain { db: -4.0 });
-    change(
-        &mut c,
-        mic,
-        Transport::Route {
-            route: RouteName::Both,
-        },
-    );
 
     // A reconnect gets the full snapshot, including the paused instance's seek.
     let mut second = connect(&d.socket);
@@ -1005,10 +1022,11 @@ fn streamed_playback_instances_keep_independent_transport() {
     assert_eq!(playbacks.len(), 2);
     let a = playbacks.iter().find(|p| p.id == mic).unwrap();
     assert_eq!(a.gain_db, -4.0);
-    assert_eq!(a.route, RouteName::Both);
+    assert_eq!(a.board, "board");
     assert!(a.looping);
     let b = playbacks.iter().find(|p| p.id == local).unwrap();
     assert_eq!(b.state, PlaybackState::Paused);
+    assert_eq!(b.board, "private");
     assert_eq!(b.position_secs, 37.5);
     let end = std::time::Instant::now() + Duration::from_secs(4);
     loop {
@@ -1066,7 +1084,7 @@ fn streamed_playback_instances_keep_independent_transport() {
 }
 
 #[test]
-fn protocol_1_1_keeps_the_original_play_reply() {
+fn protocol_1_clients_are_told_to_update() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1074,58 +1092,33 @@ fn protocol_1_1_keeps_the_original_play_reply() {
 
     let Some(stack) = stack() else { return };
     let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
-    let mut c = connect(&d.socket);
-    import(
-        &mut c,
-        &write_clip(stack.dir(), "ping", CLIP_HZ, CLIP_DB, 0.1),
-        "ping",
-    );
-
+    let _c = connect(&d.socket);
     let mut old = BufReader::new(UnixStream::connect(&d.socket).unwrap());
     old.get_ref()
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let mut send = |id, req| {
-        writeln!(
-            old.get_mut(),
-            "{}",
-            encode(&RequestEnvelope {
-                v: ENVELOPE_VERSION,
-                id,
-                req
-            })
-            .trim_end()
-        )
-        .unwrap();
-        let mut line = String::new();
-        old.read_line(&mut line).unwrap();
-        decode::<ServerEnvelope>(&line).unwrap().ok
-    };
-    assert!(matches!(
-        send(
-            1,
-            Request::Hello {
-                proto: Proto { major: 1, minor: 1 },
-                client: "legacy".into()
-            }
-        ),
-        Some(Response::Welcome { .. })
-    ));
-    assert_eq!(
-        send(
-            2,
-            Request::Play {
-                clip: "ping".into(),
-                gain_db: None,
-                route: None
-            }
-        ),
-        Some(Response::Ok)
-    );
+    writeln!(
+        old.get_mut(),
+        "{}",
+        encode(&RequestEnvelope {
+            v: ENVELOPE_VERSION,
+            id: 1,
+            req: Request::Hello {
+                proto: Proto { major: 1, minor: 5 },
+                client: "legacy".into(),
+            },
+        })
+        .trim_end()
+    )
+    .unwrap();
+    let mut line = String::new();
+    old.read_line(&mut line).unwrap();
+    let reply = decode::<ServerEnvelope>(&line).unwrap();
+    assert_eq!(reply.err.map(|e| e.code), Some(ErrorCode::ProtocolMismatch));
 }
 
 #[test]
-fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
+fn a_private_board_stays_private_through_apply_and_host_crash() {
     let Some(stack) = stack() else { return };
     build_effects();
     stack.null_sink("test_phones").unwrap();
@@ -1139,24 +1132,17 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
     let mut c = connect(&d.socket);
     let plugin = mico_fx::hints::INPUT_SENSITIVITY;
     wait_plugin(&mut c, plugin);
+    add_private_board(&mut c);
     let Response::Graph(original) = c.request(Request::GetGraph).unwrap() else {
         panic!("expected routing snapshot");
     };
     let revision = original.graph.revision;
     let mut graph = original.graph.clone();
+    let private_cable = graph.links_from("private").next().unwrap().id.clone();
     mico_graph::insert_on_link(
         &mut graph,
-        "board-headphones",
-        mico_graph::Node::new(
-            "board-gate",
-            mico_graph::NodeKind::Plugin {
-                plugin: plugin.into(),
-                source: None,
-                sidechain: false,
-                enabled: true,
-                params: Default::default(),
-            },
-        ),
+        &private_cable,
+        mico_graph::Node::new("board-gate", mico_graph::NodeKind::plugin(plugin)),
     )
     .unwrap();
     let apply = |graph, base_revision| Request::ApplyGraph {
@@ -1174,14 +1160,14 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
             .code(),
         Some(ErrorCode::Conflict)
     );
-    let mut unconfirmed = applied.graph.clone();
-    unconfirmed.links.push(mico_graph::Link::new(
-        "private-to-call-test",
-        ("board", "headphones"),
-        ("call-mix", "in"),
+    let mut invalid = applied.graph.clone();
+    invalid.links.push(mico_graph::Link::new(
+        "into-nothing",
+        ("private", "out"),
+        ("nowhere", "in"),
     ));
     assert_eq!(
-        c.request(apply(unconfirmed, applied.graph.revision))
+        c.request(apply(invalid, applied.graph.revision))
             .unwrap_err()
             .code(),
         Some(ErrorCode::InvalidGraph)
@@ -1201,7 +1187,7 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
     c.request(Request::Play {
         clip: "private tone".into(),
         gain_db: None,
-        route: Some(RouteName::Monitor),
+        board: Some("private".into()),
     })
     .unwrap();
     let headphones = stack.record("test_phones", 0.9, true).unwrap();
@@ -1516,7 +1502,7 @@ fn vst3_sidechain_receives_its_own_routing_cable() {
     c.request(Request::Play {
         clip: "aux".into(),
         gain_db: None,
-        route: None,
+        board: None,
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(2_200));

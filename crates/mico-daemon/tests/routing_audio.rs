@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use mico_graph::{CALL_MIX, Endpoint, Graph, Link, MIC, Node, NodeKind};
+use mico_graph::{CALL, Endpoint, Graph, Link, MIC, Node, NodeKind};
 use mico_ipc::{Client, EffectStatus, Event, GraphInfo, Request, Response, Topic};
 use mico_testkit::fixtures::{self, GATE_OFF, GATE_ON};
 use mico_testkit::signal::{sine, tone_db};
@@ -200,7 +200,7 @@ fn application_node_taps_only_the_selected_app_and_reconnects() {
     graph.links.push(Link::new(
         "app-call",
         ("selected-player", "out"),
-        (CALL_MIX, "in"),
+        (CALL, "in"),
     ));
     let applied = apply(&mut client, graph);
 
@@ -302,18 +302,26 @@ fn migrated_routing_aligns_parallel_paths_and_rewiring_survives_restart() {
     let (mut daemon, mut client) = start(&stack, &bin, &config);
     let mut graph = routing(&mut client).graph;
     assert_eq!(mico_graph::mic_chain(&graph).unwrap(), [GATE_ON, GATE_OFF]);
+    let gate_off = graph.node(GATE_OFF).unwrap();
+    assert!(!gate_off.enabled);
     assert!(matches!(
-        &graph.node(GATE_OFF).unwrap().kind,
-        NodeKind::Plugin { enabled: false, params, .. } if params["0"] == -6.0
+        &gate_off.kind,
+        NodeKind::Plugin { params, .. } if params["0"] == -6.0
     ));
+    let hear = graph.link("hear-myself").unwrap();
     assert_eq!(
-        graph.link(mico_graph::HEAR_MYSELF).unwrap().from.node,
-        GATE_OFF,
+        hear.from.node, GATE_OFF,
         "legacy monitoring taps after the plugins"
     );
+    assert_eq!(hear.gain_db, -12.0, "the old hear-myself level");
+    // the headphones-only and call-only clips got their own boards
+    for board in [mico_graph::BOARD_PRIVATE, mico_graph::BOARD_CALL_ONLY] {
+        assert!(graph.node(board).is_some(), "{board}");
+    }
     let upgraded = mico_config::load_config(&config_path).unwrap();
-    assert_eq!(upgraded.value.config_version, 3);
+    assert_eq!(upgraded.value.config_version, mico_config::CONFIG_VERSION);
     assert!(upgraded.value.effects.mic.is_empty());
+    assert!(upgraded.value.mix.is_none(), "levels moved onto the patch");
     assert!(config_home.join("mico/routing.toml").is_file());
     assert_recorded_level(&stack, INPUT_DB, "migrated plugin chain");
 
@@ -323,7 +331,7 @@ fn migrated_routing_aligns_parallel_paths_and_rewiring_survives_restart() {
         .find(|link| link.id == "mic-call")
         .unwrap();
     wet.gain_db = HALF_DB;
-    let mut dry = Link::new("dry-parallel", (MIC, "out"), (CALL_MIX, "in"));
+    let mut dry = Link::new("dry-parallel", (MIC, "out"), (CALL, "in"));
     dry.gain_db = HALF_DB;
     graph.links.push(dry);
     let mut parallel = apply(&mut client, graph);

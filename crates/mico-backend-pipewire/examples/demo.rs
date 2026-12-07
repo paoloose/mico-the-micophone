@@ -7,7 +7,7 @@ use std::time::Duration;
 use mico_backend::{BackendConfig, DeviceSelector};
 use mico_backend_pipewire::PipeWireBackend;
 use mico_core::clip::{ClipData, ClipId};
-use mico_core::engine::{Command, EngineConfig, Retrigger, Route, VoiceKey, new_engine};
+use mico_core::engine::{Command, EngineConfig, Retrigger, VoiceKey, new_engine};
 
 fn main() {
     let (mut ctl, rt) = new_engine(EngineConfig::default());
@@ -29,7 +29,7 @@ fn main() {
         source: Arc::new(ClipData::mono(ClipId(1), tone)).into(),
         gain: 1.0,
         retrigger: Retrigger::Restart,
-        route: Route::MIC_ONLY,
+        board: 0,
     })
     .unwrap();
     for _ in 0..40 {

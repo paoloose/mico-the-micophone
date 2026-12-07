@@ -1,7 +1,7 @@
 //! Playback instances (Now Playing): the daemon's transport state.
 //!
 //! Every play request starts an instance with a fresh [`PlaybackId`] (never reused while the
-//! daemon runs). The daemon owns the instance's state: pause, loop, gain and route change
+//! daemon runs). The daemon owns the instance's state: pause, loop and gain change
 //! when a `transport` request is accepted. The engine supplies what only it knows: where
 //! each instance is (frames played, read lock-free from
 //! [`EngineController::playheads`]), whether a streamed instance is waiting for the disk,
@@ -24,7 +24,7 @@ use mico_core::engine::{
 };
 use mico_ipc::{
     ErrorCode, Event, PlaybackId, PlaybackInfo, PlaybackState, Position, Preparing, Response,
-    RouteName, ServerEnvelope, Topic, Transport,
+    ServerEnvelope, Topic, Transport,
 };
 use mico_soundboard::{PlayOutcome, Started};
 
@@ -42,7 +42,7 @@ struct Instance {
     duration_secs: f64,
     looping: bool,
     gain_db: f32,
-    route: RouteName,
+    board: String,
     underruns: u32,
 }
 
@@ -56,7 +56,7 @@ impl Instance {
             duration_secs: self.duration_secs,
             looping: self.looping,
             gain_db: self.gain_db,
-            route: self.route,
+            board: self.board.clone(),
             underruns: self.underruns,
         }
     }
@@ -93,10 +93,6 @@ impl Default for Playbacks {
     }
 }
 
-fn route_op(r: RouteName) -> mico_core::engine::Route {
-    mico_soundboard::route(mico_soundboard::route_str(r))
-}
-
 impl Playbacks {
     /// A fresh id for the next instance.
     pub fn allocate(&mut self) -> PlaybackId {
@@ -127,7 +123,7 @@ impl Playbacks {
                 duration_secs: s.duration_secs,
                 looping: false,
                 gain_db: s.gain_db,
-                route: s.route,
+                board: s.board.clone(),
                 underruns: 0,
             },
         );
@@ -210,10 +206,6 @@ impl Playbacks {
                     linear: db_to_lin(i.gain_db),
                 }
             }
-            Transport::Route { route } => {
-                i.route = *route;
-                PlaybackOp::Route(route_op(*route))
-            }
             Transport::Stop => {
                 i.state = PlaybackState::Stopping;
                 PlaybackOp::Stop
@@ -290,13 +282,13 @@ impl Controller {
         rid: u64,
         clip: &str,
         gain_db: Option<f32>,
-        route: Option<RouteName>,
+        board: Option<&str>,
     ) -> ServerEnvelope {
         let id = self.playbacks.allocate();
         let playbacks = &self.playbacks;
         let r = self
             .soundboard
-            .play(&mut self.engine, clip, gain_db, route, id, &|c| {
+            .play(&mut self.engine, clip, gain_db, board, id, &|c| {
                 playbacks.live(c)
             });
         match r {
@@ -443,7 +435,7 @@ mod tests {
             key: VoiceKey(key),
             duration_secs: 10.0,
             gain_db: -3.0,
-            route: RouteName::Both,
+            board: "board".into(),
             streamed: false,
         }
     }

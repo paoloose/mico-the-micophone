@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn monitor_feed_carries_clips() {
         use mico_core::clip::{ClipData, ClipId};
-        use mico_core::engine::{Command, Retrigger, Route, VoiceKey};
+        use mico_core::engine::{Command, Retrigger, VoiceKey};
         let (mut ectl, rt) = new_engine(EngineConfig::default());
         let (mut tick, mut tctl) = tick(rt);
         let mut mon = tctl.new_monitor_feed();
@@ -448,7 +448,7 @@ mod tests {
             source: std::sync::Arc::new(ClipData::mono(ClipId(1), vec![0.25; 48_000])).into(),
             gain: 1.0,
             retrigger: Retrigger::Restart,
-            route: Route::BOTH,
+            board: 0,
         })
         .unwrap();
         let mut out = vec![0.0f32; 512];
@@ -459,7 +459,9 @@ mod tests {
             mon.pull_interleaved(&mut heard);
             got = heard[511];
         }
-        assert!((got - 0.25).abs() < 1e-6);
+        // the default patch sends clips to the headphones at -6 dB
+        let want = 0.25 * mico_core::dsp::db_to_lin(-6.0);
+        assert!((got - want).abs() < 1e-6, "got {got}, want {want}");
     }
 
     #[test]

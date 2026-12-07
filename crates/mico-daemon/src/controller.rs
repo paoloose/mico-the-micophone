@@ -16,24 +16,19 @@ use mico_bridge::Catalog;
 use mico_clip::ImportOptions;
 use mico_config::Config;
 use mico_core::ENGINE_RATE;
-use mico_core::dsp::db_to_lin;
 use mico_core::engine::{
-    Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, new_engine,
-    ramp_frames,
+    Command, EngineConfig, EngineController, Event as EngineEvent, new_engine,
 };
 use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
     Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginInfo, PluginList,
-    PluginProblem, Request, Response, ServerEnvelope, Status, Switch, Target, Topic,
+    PluginProblem, Request, Response, ServerEnvelope, Status, Target, Topic,
 };
 use mico_soundboard::Soundboard;
 
 use crate::routing::Routing;
 use crate::server::ClientId;
 use crate::{Backend, DaemonOptions, StartBackend};
-
-/// Ramp for level changes made by users.
-const LEVEL_RAMP_MS: f32 = 30.0;
 
 pub enum Msg {
     Connected {
@@ -249,15 +244,18 @@ impl Controller {
         );
         warnings.extend(library_warning);
 
-        // the graph, migrated from the v0.1 mic effects on the first start
-        let (routing, took_over, routing_warning) = Routing::load(
-            opts.paths.routing_file.clone(),
-            &config.effects.mic,
-            config_writable,
-        );
+        // the patch, migrated from what older profiles kept in the config and library
+        let legacy = mico_config::routing::LegacyProfile {
+            effects: &config.effects.mic,
+            levels: config.mix.as_ref().map(Into::into).unwrap_or_default(),
+            routes: soundboard.legacy_routes(),
+        };
+        let (routing, took_over, routing_warning) =
+            Routing::load(opts.paths.routing_file.clone(), &legacy, config_writable);
         warnings.extend(routing_warning);
-        if took_over {
+        if took_over && (!config.effects.mic.is_empty() || config.mix.is_some()) {
             config.effects.mic.clear();
+            config.mix = None;
             if let Err(e) = mico_config::save_config(&opts.paths.config_file, &config) {
                 warnings.push(e.to_string());
             }
@@ -301,8 +299,8 @@ impl Controller {
             playbacks: playback::Playbacks::default(),
         };
         c.start_scan();
-        c.apply_levels(0);
         c.routing.engine_started(&mut c.engine, c.fx.as_mut());
+        c.soundboard.set_boards(c.routing.boards());
         c.start_backend(rt)?;
         Ok(c)
     }
@@ -343,34 +341,6 @@ impl Controller {
                 Ok(())
             }
             Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// Sends every level and mute from the config to the engine.
-    fn apply_levels(&mut self, ramp: u32) {
-        let m = self.config.mix.clone();
-        let levels = [
-            (GainTarget::MicIn, m.mic_db),
-            (GainTarget::ClipsToMic, m.clips_to_mic_db),
-            (GainTarget::ClipsToMonitor, m.clips_to_monitor_db),
-            (GainTarget::MicToMonitor, m.mic_to_monitor_db),
-            (GainTarget::Master, m.master_db),
-            (GainTarget::MonitorMaster, m.monitor_db),
-        ];
-        for (t, db) in levels {
-            let _ = self.engine.send(Command::SetGain {
-                target: t,
-                linear: db_to_lin(db),
-                ramp_frames: ramp,
-            });
-        }
-        for (t, muted) in [
-            (GainTarget::MicIn, m.mic_muted),
-            (GainTarget::ClipsToMic, m.clips_muted),
-            (GainTarget::ClipsToMonitor, m.clips_muted),
-            (GainTarget::MonitorMaster, m.monitor_muted),
-        ] {
-            let _ = self.engine.send(Command::SetMute { target: t, muted });
         }
     }
 
@@ -527,7 +497,6 @@ impl Controller {
             .engine_started(&mut self.engine, self.fx.as_mut());
         self.soundboard.engine_restarted();
         self.playbacks_restarted();
-        self.apply_levels(0);
         match self.start_backend(rt) {
             Ok(()) => tracing::info!("audio backend restarted"),
             Err(e) => {
@@ -756,20 +725,8 @@ impl Controller {
             Request::Play {
                 clip,
                 gain_db,
-                route,
-            } => {
-                let reply = self.request_play(rid, &clip, gain_db, route);
-                if self
-                    .clients
-                    .get(&client)
-                    .is_some_and(|c| c.protocol_minor < 2)
-                    && matches!(reply.ok, Some(Response::Played { .. }))
-                {
-                    ok(Response::Ok)
-                } else {
-                    Some(reply)
-                }
-            }
+                board,
+            } => Some(self.request_play(rid, &clip, gain_db, board.as_deref())),
             Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
                 Ok(()) => {
                     self.playbacks_stopped(Some(&clip));
@@ -789,69 +746,6 @@ impl Controller {
                 Some(self.request_transport(rid, playback, action))
             }
             Request::CancelImport { clip } => Some(self.request_cancel_import(rid, &clip)),
-            Request::SetLevel { target, db } => {
-                let db = if db.is_nan() {
-                    0.0
-                } else {
-                    db.clamp(-200.0, 24.0)
-                };
-                let (gt, field) = match target {
-                    Target::Mic => (GainTarget::MicIn, &mut self.config.mix.mic_db),
-                    Target::ClipsToMic => {
-                        (GainTarget::ClipsToMic, &mut self.config.mix.clips_to_mic_db)
-                    }
-                    Target::ClipsToMonitor => (
-                        GainTarget::ClipsToMonitor,
-                        &mut self.config.mix.clips_to_monitor_db,
-                    ),
-                    Target::MicToMonitor => (
-                        GainTarget::MicToMonitor,
-                        &mut self.config.mix.mic_to_monitor_db,
-                    ),
-                    Target::Master => (GainTarget::Master, &mut self.config.mix.master_db),
-                    Target::Monitor => (GainTarget::MonitorMaster, &mut self.config.mix.monitor_db),
-                };
-                *field = if db <= -120.0 { f32::NEG_INFINITY } else { db };
-                let _ = self.engine.send(Command::SetGain {
-                    target: gt,
-                    linear: db_to_lin(*field),
-                    ramp_frames: ramp_frames(LEVEL_RAMP_MS),
-                });
-                if matches!(target, Target::MicToMonitor | Target::Monitor) {
-                    self.mic_hold_changed();
-                }
-                self.save_config();
-                self.state_dirty = true;
-                ok(Response::Ok)
-            }
-            Request::SetMute { target, state } => {
-                let m = &mut self.config.mix;
-                let flag = match target {
-                    MuteTarget::Mic => &mut m.mic_muted,
-                    MuteTarget::Clips => &mut m.clips_muted,
-                    MuteTarget::Monitor => &mut m.monitor_muted,
-                };
-                *flag = match state {
-                    Switch::On => true,
-                    Switch::Off => false,
-                    Switch::Toggle => !*flag,
-                };
-                let muted = *flag;
-                let targets: &[GainTarget] = match target {
-                    MuteTarget::Mic => &[GainTarget::MicIn],
-                    MuteTarget::Clips => &[GainTarget::ClipsToMic, GainTarget::ClipsToMonitor],
-                    MuteTarget::Monitor => &[GainTarget::MonitorMaster],
-                };
-                for t in targets {
-                    let _ = self.engine.send(Command::SetMute { target: *t, muted });
-                }
-                if matches!(target, MuteTarget::Monitor) {
-                    self.mic_hold_changed();
-                }
-                self.save_config();
-                self.state_dirty = true;
-                ok(Response::Ok)
-            }
             Request::ListDevices => ok(Response::Devices {
                 devices: self.devices.iter().map(device).collect(),
             }),
@@ -889,6 +783,9 @@ impl Controller {
                 effects: self.fx.as_ref().map(|f| f.info()).unwrap_or_default(),
             }),
             Request::GetGraph
+            | Request::SetNode { .. }
+            | Request::SetLevel { .. }
+            | Request::SetMute { .. }
             | Request::CheckGraph { .. }
             | Request::ApplyGraph { .. }
             | Request::AddEffect { .. }
@@ -1041,6 +938,7 @@ impl Controller {
             return ServerEnvelope::err(rid, ErrorCode::BadRequest, "not a routing request");
         };
         self.fx_tick();
+        self.soundboard.set_boards(self.routing.boards());
         if changed {
             self.mic_hold_changed();
             if let Some(previous) = previous_applications {
@@ -1084,21 +982,14 @@ impl Controller {
     }
 
     fn mic_open_policy(&self) -> MicOpen {
-        use mico_graph::{Endpoint, HEADPHONES, LinkLevel, MIC};
+        use mico_graph::{Endpoint, HEADPHONES, MIC};
 
-        let mix = &self.config.mix;
+        // you hear yourself: the mic reaches an Output that plays
         let monitor_needs_mic = self.monitor.is_some()
-            && !mix.monitor_muted
-            && mix.monitor_db.is_finite()
-            && self.routing.graph().reaches_through(
-                &Endpoint::new(MIC, "out"),
-                HEADPHONES,
-                |link| {
-                    link.gain_db.is_finite()
-                        && (link.level != Some(LinkLevel::MicToMonitor)
-                            || mix.mic_to_monitor_db.is_finite())
-                },
-            );
+            && self
+                .routing
+                .graph()
+                .audible(&Endpoint::new(MIC, "out"), HEADPHONES);
         if !self.mic_holders.is_empty() || monitor_needs_mic {
             MicOpen::Always
         } else {
@@ -1132,7 +1023,7 @@ impl Controller {
     }
 
     fn status(&self) -> Status {
-        let m = &self.config.mix;
+        let r = &self.routing;
         Status {
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             backend: self.opts.backend.to_string(),
@@ -1141,35 +1032,16 @@ impl Controller {
             virtual_mic_node: BackendConfig::default().node_name,
             mic: self.mic.as_ref().map(device),
             monitor: self.monitor.as_ref().map(device),
-            mic_muted: m.mic_muted,
-            clips_muted: m.clips_muted,
-            monitor_muted: m.monitor_muted,
-            levels: vec![
-                Level {
-                    target: Target::Mic,
-                    db: m.mic_db,
-                },
-                Level {
-                    target: Target::ClipsToMic,
-                    db: m.clips_to_mic_db,
-                },
-                Level {
-                    target: Target::ClipsToMonitor,
-                    db: m.clips_to_monitor_db,
-                },
-                Level {
-                    target: Target::MicToMonitor,
-                    db: m.mic_to_monitor_db,
-                },
-                Level {
-                    target: Target::Master,
-                    db: m.master_db,
-                },
-                Level {
-                    target: Target::Monitor,
-                    db: m.monitor_db,
-                },
-            ],
+            mic_muted: r.muted(MuteTarget::Mic),
+            clips_muted: r.muted(MuteTarget::Clips),
+            monitor_muted: r.muted(MuteTarget::Monitor),
+            levels: Target::ALL
+                .into_iter()
+                .map(|target| Level {
+                    target,
+                    db: r.level(target),
+                })
+                .collect(),
             consumers: self.consumers,
             latency_ms: (self.engine.latency_frames() + self.config.audio.latency_frames) as f32
                 * 1000.0

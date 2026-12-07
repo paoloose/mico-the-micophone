@@ -8,7 +8,7 @@ use std::time::Duration;
 use mico_clip::ImportOptions;
 use mico_config::Paths;
 use mico_core::engine::{EngineConfig, EngineController, EngineIo, EngineRt, Event, new_engine};
-use mico_ipc::{ClipPatch, RouteName};
+use mico_ipc::ClipPatch;
 use mico_soundboard::{Error, LoadResult, PlayOutcome, Soundboard};
 
 const BLOCK: usize = 256;
@@ -65,7 +65,31 @@ impl Rig {
             Box::new(move |clip, result| tx.send((clip, result)).is_ok()),
         );
         assert_eq!(warning, None);
-        let (ctl, rt) = new_engine(EngineConfig::default());
+        // the default patch at unity plus a board only you hear
+        let mut patch = mico_graph::default_graph();
+        for l in &mut patch.links {
+            l.gain_db = 0.0;
+        }
+        patch.nodes.push(mico_graph::Node::new(
+            "private",
+            mico_graph::NodeKind::soundboard(),
+        ));
+        patch.connect(
+            &mico_graph::Endpoint::new("private", "out"),
+            &mico_graph::Endpoint::new(mico_graph::HEADPHONES, "in"),
+        );
+        let slots = mico_core::engine::graph::Slots::for_graph(&patch);
+        let mut sb = sb;
+        sb.set_boards(
+            patch
+                .boards()
+                .map(|b| (b.id.clone(), slots.board(&b.id).unwrap()))
+                .collect(),
+        );
+        let (ctl, rt) = new_engine(EngineConfig {
+            patch,
+            ..EngineConfig::default()
+        });
         Rig {
             _dir: dir,
             paths,
@@ -156,15 +180,13 @@ fn imported_clip_plays_and_is_tracked_as_playing() {
 }
 
 #[test]
-fn route_override_and_stop() {
+fn board_override_and_stop() {
     let mut r = Rig::new();
     let id = r.import("long", 2.0);
-    r.sb.play(&mut r.ctl, &id, None, Some(RouteName::Monitor), 1, &|_| {
-        false
-    })
-    .unwrap();
+    r.sb.play(&mut r.ctl, &id, None, Some("private"), 1, &|_| false)
+        .unwrap();
     r.run(8);
-    assert_eq!(r.mic_peak, 0.0, "monitor only");
+    assert_eq!(r.mic_peak, 0.0, "headphones only");
     assert!(r.monitor_peak > 0.1);
 
     r.sb.stop(&mut r.ctl, "long").unwrap();

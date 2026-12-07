@@ -1,16 +1,7 @@
 use super::*;
 
 fn plugin(id: &str) -> Node {
-    Node::new(
-        id,
-        NodeKind::Plugin {
-            plugin: format!("clap:test.{id}"),
-            source: None,
-            sidechain: false,
-            enabled: true,
-            params: BTreeMap::new(),
-        },
-    )
+    Node::new(id, NodeKind::plugin(format!("clap:test.{id}")))
 }
 
 fn legacy(ids: &[&str]) -> Vec<LegacyEffect> {
@@ -28,39 +19,192 @@ fn codes(g: &Graph) -> Vec<ProblemCode> {
     validate(g).into_iter().map(|p| p.code).collect()
 }
 
+fn hear_myself() -> LegacyLevels {
+    LegacyLevels {
+        mic_to_monitor_db: -12.0,
+        ..LegacyLevels::default()
+    }
+}
+
 #[test]
-fn default_graph_is_valid_and_private() {
+fn default_graph_is_three_cables() {
     let g = default_graph();
     assert_eq!(validate(&g), vec![]);
-    assert!(!g.reaches(&Endpoint::new(BOARD, "headphones"), CALL));
-    assert!(g.reaches(&Endpoint::new(BOARD, "call"), CALL));
-    assert!(g.reaches(&Endpoint::new(MIC, "out"), HEADPHONES));
+    assert_eq!(g.links.len(), 3);
+    assert!(g.reaches(&Endpoint::new(MIC, "out"), CALL));
+    assert!(!g.reaches(&Endpoint::new(MIC, "out"), HEADPHONES));
+    assert!(g.reaches(&Endpoint::new(BOARD, "out"), CALL));
+    assert!(g.reaches(&Endpoint::new(BOARD, "out"), HEADPHONES));
+    assert_eq!(g.node(HEADPHONES).unwrap().title(), "Headphones");
     assert_eq!(mic_chain(&g).unwrap(), Vec::<String>::new());
 }
 
 #[test]
-fn legacy_chain_keeps_order_params_bypass_and_wet_monitor() {
-    let g = from_legacy(&legacy(&["a", "b", "c"]));
+fn legacy_profile_keeps_order_params_bypass_levels_and_wet_monitor() {
+    let levels = LegacyLevels {
+        mic_db: -2.0,
+        clips_to_mic_db: -6.0,
+        clips_to_monitor_db: -9.0,
+        master_db: -1.0,
+        monitor_muted: true,
+        ..hear_myself()
+    };
+    let g = from_legacy(&legacy(&["a", "b", "c"]), &levels, LegacyRoutes::default());
     assert_eq!(validate(&g), vec![]);
     assert_eq!(mic_chain(&g).unwrap(), ["a", "b", "c"]);
-    let NodeKind::Plugin {
-        enabled, params, ..
-    } = &g.node("b").unwrap().kind
-    else {
+    let b = g.node("b").unwrap();
+    assert!(!b.enabled);
+    let NodeKind::Plugin { params, .. } = &b.kind else {
         panic!()
     };
-    assert!(!enabled);
     assert_eq!(params["threshold"], -45.0);
+    // no default mixes are left: the outputs sum
+    assert!(g.nodes.iter().all(|n| n.kind != NodeKind::Mix));
+    assert_eq!(g.node(MIC).unwrap().kind.gain_db(), Some(-2.0));
+    assert_eq!(g.node(CALL).unwrap().kind.gain_db(), Some(-1.0));
+    assert!(!g.node(HEADPHONES).unwrap().enabled);
     // the call and "hear myself" both leave the last effect
-    let hear = g.link(HEAR_MYSELF).unwrap();
+    let hear = g.link("hear-myself").unwrap();
     assert_eq!(hear.from, Endpoint::new("c", "out"));
-    assert_eq!(hear.level, Some(LinkLevel::MicToMonitor));
-    assert_eq!(g.link("mic-call").unwrap().from, Endpoint::new("c", "out"));
+    assert_eq!(hear.to, Endpoint::new(HEADPHONES, "in"));
+    assert_eq!(hear.gain_db, -12.0);
+    let call = g.link("mic-call").unwrap();
+    assert_eq!(
+        (&call.from, &call.to.node),
+        (&Endpoint::new("c", "out"), &CALL.into())
+    );
+    assert_eq!(g.link("board-call").unwrap().gain_db, -6.0);
+    let hp = g.link("board-headphones").unwrap();
+    assert_eq!((hp.from.port.as_str(), hp.gain_db), ("out", -9.0));
+    // TOML round trip keeps it
+    let back: Graph = toml::from_str(&toml::to_string(&g).unwrap()).unwrap();
+    assert_eq!(back, g);
+}
+
+#[test]
+fn hear_myself_off_leaves_no_cable() {
+    let g = from_legacy(&[], &LegacyLevels::default(), LegacyRoutes::default());
+    assert!(g.link("hear-myself").is_none());
+    assert_eq!(validate(&g), vec![]);
+    // a v0.1 profile with default levels is the fresh-install patch
+    assert_eq!(g.structure(), default_graph().structure());
+}
+
+#[test]
+fn one_sided_clips_get_their_own_boards() {
+    let routes = LegacyRoutes {
+        mic_only: true,
+        monitor_only: true,
+    };
+    let g = from_legacy(&[], &LegacyLevels::default(), routes);
+    assert_eq!(validate(&g), vec![]);
+    let private = Endpoint::new(BOARD_PRIVATE, "out");
+    assert!(g.reaches(&private, HEADPHONES) && !g.reaches(&private, CALL));
+    let call_only = Endpoint::new(BOARD_CALL_ONLY, "out");
+    assert!(g.reaches(&call_only, CALL) && !g.reaches(&call_only, HEADPHONES));
+    let private_gain = g.links_from(BOARD_PRIVATE).next().unwrap().gain_db;
+    assert_eq!(private_gain, -6.0);
+    assert_eq!(g.boards().count(), 3);
+}
+
+#[test]
+fn one_sided_board_feeding_an_effect_gets_a_mixer() {
+    // v1: board:headphones → plugin → headphones mix
+    let mut g = v1_default_graph();
+    insert_on_link(&mut g, "board-headphones", plugin("fx")).unwrap();
+    let routes = LegacyRoutes {
+        monitor_only: true,
+        ..LegacyRoutes::default()
+    };
+    migrate_v1(&mut g, &LegacyLevels::default(), routes);
+    assert_eq!(validate(&g), vec![]);
+    let into_fx: Vec<_> = g.links_to("fx").collect();
+    assert_eq!(into_fx.len(), 1);
+    let mixer = &into_fx[0].from.node;
+    assert_eq!(g.node(mixer).unwrap().kind, NodeKind::Mix);
+    assert!(g.reaches(&Endpoint::new(BOARD_PRIVATE, "out"), "fx"));
+    assert!(g.reaches(&Endpoint::new(BOARD, "out"), "fx"));
+}
+
+#[test]
+fn a_v1_routing_file_loads_and_migrates() {
+    let v1 = r#"
+        revision = 7
+        [[node]]
+        id = "mic"
+        kind = "microphone"
+        [[node]]
+        id = "board"
+        kind = "soundboard"
+        [[node]]
+        id = "gate"
+        kind = "plugin"
+        plugin = "clap:test.gate"
+        enabled = false
+        params = { threshold = -40.0 }
+        [[node]]
+        id = "call-mix"
+        kind = "mix"
+        label = "Call mix"
+        [[node]]
+        id = "headphones-mix"
+        kind = "mix"
+        [[node]]
+        id = "call"
+        kind = "mico_mic"
+        [[node]]
+        id = "headphones"
+        kind = "headphones"
+        [[link]]
+        id = "mic-gate"
+        from = "mic:out"
+        to = "gate:in"
+        [[link]]
+        id = "mic-call"
+        from = "gate:out"
+        to = "call-mix:in"
+        gain_db = -2.0
+        [[link]]
+        id = "board-call"
+        from = "board:call"
+        to = "call-mix:in"
+        [[link]]
+        id = "call-out"
+        from = "call-mix:out"
+        to = "call:in"
+        [[link]]
+        id = "board-headphones"
+        from = "board:headphones"
+        to = "headphones-mix:in"
+        [[link]]
+        id = "hear-myself"
+        from = "gate:out"
+        to = "headphones-mix:in"
+        level = "mic_to_monitor"
+        [[link]]
+        id = "headphones-out"
+        from = "headphones-mix:out"
+        to = "headphones:in"
+    "#;
+    let mut g: Graph = toml::from_str(v1).unwrap();
+    assert!(codes(&g).contains(&ProblemCode::BadLevel));
+    assert!(!g.node("gate").unwrap().enabled);
+    migrate_v1(&mut g, &hear_myself(), LegacyRoutes::default());
+    assert_eq!(validate(&g), vec![]);
+    assert_eq!(g.revision, 7);
+    assert_eq!(g.link("mic-call").unwrap().to, Endpoint::new(CALL, "in"));
+    assert_eq!(g.link("mic-call").unwrap().gain_db, -2.0);
+    assert_eq!(g.link("hear-myself").unwrap().gain_db, -12.0);
+    assert!(!toml::to_string(&g).unwrap().contains("level"));
 }
 
 #[test]
 fn chain_edits_round_trip() {
-    let mut g = from_legacy(&legacy(&["a", "b", "c"]));
+    let mut g = from_legacy(
+        &legacy(&["a", "b", "c"]),
+        &hear_myself(),
+        LegacyRoutes::default(),
+    );
     chain_move(&mut g, "c", 0).unwrap();
     assert_eq!(mic_chain(&g).unwrap(), ["c", "a", "b"]);
     chain_move(&mut g, "c", 9).unwrap();
@@ -71,21 +215,26 @@ fn chain_edits_round_trip() {
         chain_remove(&mut g, id).unwrap();
         assert_eq!(validate(&g), vec![], "after removing {id}");
     }
-    let d = default_graph();
-    assert_eq!(g.link(HEAR_MYSELF).unwrap().from, Endpoint::new(MIC, "out"));
-    assert_eq!(g.nodes.len(), d.nodes.len());
-    assert_eq!(g.links.len(), d.links.len());
+    assert_eq!(
+        g.link("hear-myself").unwrap().from,
+        Endpoint::new(MIC, "out")
+    );
+    assert_eq!(g.nodes.len(), default_graph().nodes.len());
 }
 
 #[test]
 fn branched_chain_is_ambiguous_with_a_way_out() {
-    let mut g = from_legacy(&legacy(&["a"]));
-    // parallel branch: mic → p → call mix
+    let mut g = from_legacy(
+        &legacy(&["a"]),
+        &LegacyLevels::default(),
+        LegacyRoutes::default(),
+    );
+    // parallel branch: mic → p → Mico Mic
     g.nodes.push(plugin("p"));
     g.links
         .push(Link::new("branch-in", (MIC, "out"), ("p", "in")));
     g.links
-        .push(Link::new("branch-out", ("p", "out"), (CALL_MIX, "in")));
+        .push(Link::new("branch-out", ("p", "out"), (CALL, "in")));
     assert_eq!(validate(&g), vec![]);
     let e = mic_chain(&g).unwrap_err();
     assert!(
@@ -99,7 +248,11 @@ fn branched_chain_is_ambiguous_with_a_way_out() {
 
 #[test]
 fn rejects_cycles_missing_endpoints_and_double_inputs() {
-    let mut g = from_legacy(&legacy(&["a", "b"]));
+    let mut g = from_legacy(
+        &legacy(&["a", "b"]),
+        &LegacyLevels::default(),
+        LegacyRoutes::default(),
+    );
     g.links.push(Link::new("loop", ("b", "out"), ("a", "in")));
     let c = codes(&g);
     assert!(c.contains(&ProblemCode::InputTaken), "{c:?}");
@@ -111,43 +264,103 @@ fn rejects_cycles_missing_endpoints_and_double_inputs() {
     assert!(cyc.node.is_some());
 
     let mut g = default_graph();
-    g.links
-        .push(Link::new("x", ("ghost", "out"), (CALL_MIX, "in")));
-    g.links
-        .push(Link::new("y", (BOARD, "nope"), (CALL_MIX, "in")));
-    g.links
-        .push(Link::new("z", (CALL_MIX, "out"), (MIC, "out")));
+    g.links.push(Link::new("x", ("ghost", "out"), (CALL, "in")));
+    g.links.push(Link::new("y", (BOARD, "nope"), (CALL, "in")));
+    g.links.push(Link::new("z", (CALL, "in"), (MIC, "out")));
     let p = validate(&g);
-    assert!(
-        p.iter()
-            .any(|p| p.code == ProblemCode::UnknownNode && p.link.as_deref() == Some("x"))
-    );
-    assert!(
-        p.iter()
-            .any(|p| p.code == ProblemCode::UnknownPort && p.link.as_deref() == Some("y"))
-    );
-    assert!(
-        p.iter()
-            .any(|p| p.code == ProblemCode::UnknownPort && p.link.as_deref() == Some("z"))
-    );
+    for (code, link) in [
+        (ProblemCode::UnknownNode, "x"),
+        (ProblemCode::UnknownPort, "y"),
+        (ProblemCode::UnknownPort, "z"),
+    ] {
+        assert!(
+            p.iter()
+                .any(|p| p.code == code && p.link.as_deref() == Some(link)),
+            "{code:?} {link}: {p:?}"
+        );
+    }
 
     let mut g = default_graph();
-    g.nodes.retain(|n| n.id != HEADPHONES);
+    g.nodes.retain(|n| n.id != CALL);
     assert!(codes(&g).contains(&ProblemCode::MissingNode));
 }
 
 #[test]
-fn private_clips_to_call_is_a_warning() {
+fn outputs_sum_and_fan_out_and_most_nodes_are_optional() {
     let mut g = default_graph();
-    g.links
-        .push(Link::new("leak", (BOARD, "headphones"), (CALL_MIX, "in")));
-    let p = validate(&g);
-    assert_eq!(p.len(), 1);
-    assert_eq!(p[0].severity, Severity::Warning);
-    assert_eq!(p[0].code, ProblemCode::PrivateToCall);
-    assert_eq!(p[0].link.as_deref(), Some("leak"));
-    assert!(!applicable(&p, false));
-    assert!(applicable(&p, true));
+    let second = g.add_node(NodeKind::soundboard());
+    assert_eq!(second, "board-1");
+    g.connect(&Endpoint::new(&second, "out"), &Endpoint::new(CALL, "in"));
+    g.connect(
+        &Endpoint::new(&second, "out"),
+        &Endpoint::new(HEADPHONES, "in"),
+    );
+    let fx = g.add_node(NodeKind::plugin("clap:test.fx"));
+    let gain = g.add_node(NodeKind::gain());
+    let meter = g.add_node(NodeKind::Meter);
+    g.add_node(NodeKind::Note {
+        text: "hello".into(),
+    });
+    g.connect(&Endpoint::new(MIC, "out"), &Endpoint::new(&fx, "in"));
+    g.connect(&Endpoint::new(&fx, "out"), &Endpoint::new(&gain, "in"));
+    g.connect(&Endpoint::new(&gain, "out"), &Endpoint::new(&meter, "in"));
+    assert_eq!(validate(&g), vec![]);
+    // an ordinary input keeps one cable: connecting again replaces it
+    g.connect(&Endpoint::new(BOARD, "out"), &Endpoint::new(&fx, "in"));
+    assert_eq!(g.links_to(&fx).count(), 1);
+    assert_eq!(validate(&g), vec![]);
+    // removing an effect bridges its input to what it fed
+    g.remove_node(&fx);
+    assert!(g.reaches(&Endpoint::new(BOARD, "out"), &meter));
+    // the Microphone and the Output can go; Mico Mic cannot
+    g.remove_node(MIC);
+    g.remove_node(HEADPHONES);
+    assert_eq!(validate(&g), vec![]);
+    assert_eq!(g.add_node(NodeKind::microphone()), MIC);
+    assert_eq!(g.add_node(NodeKind::microphone()), "mic-1");
+    assert!(codes(&g).contains(&ProblemCode::DuplicateNode));
+}
+
+#[test]
+fn levels_and_pan_are_checked() {
+    let mut g = default_graph();
+    g.node_mut(MIC).unwrap().kind.set_gain_db(30.0);
+    let pan = g.add_node(NodeKind::Pan { pan: 2.0 });
+    let p = codes(&g);
+    assert!(p.contains(&ProblemCode::BadGain), "{p:?}");
+    assert!(p.contains(&ProblemCode::BadLevel), "{p:?}");
+    g.node_mut(MIC).unwrap().kind.set_gain_db(f32::NEG_INFINITY);
+    g.node_mut(&pan).unwrap().kind = NodeKind::Pan { pan: -1.0 };
+    assert_eq!(validate(&g), vec![]);
+}
+
+#[test]
+fn structure_ignores_live_settings() {
+    let a = default_graph();
+    let mut b = a.clone();
+    b.revision = 9;
+    b.node_mut(MIC).unwrap().enabled = false;
+    b.node_mut(BOARD).unwrap().kind.set_gain_db(-4.0);
+    b.node_mut(HEADPHONES).unwrap().label = Some("Desk".into());
+    assert_eq!(a.structure(), b.structure());
+    b.link_mut("board-call").unwrap().gain_db = 0.0;
+    assert_ne!(a.structure(), b.structure());
+}
+
+#[test]
+fn audible_follows_enabled_nodes_and_finite_gains() {
+    let mut g = default_graph();
+    let mic = Endpoint::new(MIC, "out");
+    assert!(g.audible(&mic, CALL));
+    let fx = g.add_node(NodeKind::plugin("clap:test.fx"));
+    insert_on_link(&mut g, "mic-call", Node::new("g2", NodeKind::gain())).unwrap();
+    g.node_mut(&fx).unwrap().enabled = false;
+    assert!(g.audible(&mic, CALL));
+    g.node_mut("g2").unwrap().enabled = false;
+    assert!(!g.audible(&mic, CALL));
+    g.node_mut("g2").unwrap().enabled = true;
+    g.link_mut("mic-call").unwrap().gain_db = f32::NEG_INFINITY;
+    assert!(!g.audible(&mic, CALL));
 }
 
 #[test]
@@ -157,12 +370,22 @@ fn budget_limits() {
         chain_insert(&mut g, i, plugin(&format!("p{i}"))).unwrap();
     }
     assert!(codes(&g).contains(&ProblemCode::TooLarge));
+    let mut g = default_graph();
+    for _ in 0..MAX_BOARDS {
+        g.add_node(NodeKind::soundboard());
+    }
+    assert!(codes(&g).contains(&ProblemCode::TooLarge));
 }
 
 #[test]
 fn toml_and_json_round_trip() {
-    let mut g = from_legacy(&legacy(&["a", "b"]));
-    g.link_mut_for_test("mic-call").gain_db = f32::NEG_INFINITY;
+    let mut g = from_legacy(
+        &legacy(&["a", "b"]),
+        &hear_myself(),
+        LegacyRoutes::default(),
+    );
+    g.link_mut("mic-call").unwrap().gain_db = f32::NEG_INFINITY;
+    g.node_mut(MIC).unwrap().kind.set_gain_db(f32::NEG_INFINITY);
     let t = toml::to_string(&g).unwrap();
     assert!(
         t.contains("[[node]]") && t.contains("kind = \"plugin\""),
@@ -170,17 +393,16 @@ fn toml_and_json_round_trip() {
     );
     let back: Graph = toml::from_str(&t).unwrap();
     assert_eq!(back.link("mic-call").unwrap().gain_db, f32::NEG_INFINITY);
+    assert_eq!(
+        back.node(MIC).unwrap().kind.gain_db(),
+        Some(f32::NEG_INFINITY)
+    );
     assert_eq!(mic_chain(&back).unwrap(), ["a", "b"]);
+    assert!(!back.node("b").unwrap().enabled);
     let j = serde_json::to_string(&g).unwrap();
     let back: Graph = serde_json::from_str(&j).unwrap();
     assert_eq!(mic_chain(&back).unwrap(), ["a", "b"]);
     assert!(j.contains("\"from\":\"mic:out\""));
-}
-
-impl Graph {
-    fn link_mut_for_test(&mut self, id: &str) -> &mut Link {
-        self.links.iter_mut().find(|l| l.id == id).unwrap()
-    }
 }
 
 #[test]
@@ -212,20 +434,12 @@ fn legacy_vocoders_use_default_settings_and_custom_settings_round_trip() {
 }
 
 #[test]
-fn send_to_headphones_keeps_a_custom_feed() {
+fn send_to_headphones_adds_one_cable() {
     let mut graph = default_graph();
-    let original_feed = graph
-        .links
-        .iter_mut()
-        .find(|l| l.id == "headphones-out")
-        .unwrap();
-    original_feed.from = Endpoint::new(BOARD, "headphones");
-    original_feed.gain_db = -8.0;
     let source = Endpoint::new(MIC, "out");
     send_to_headphones(&mut graph, &source).unwrap();
-    let original_feed = graph.link("headphones-out").unwrap();
-    assert_eq!(original_feed.from, Endpoint::new(BOARD, "headphones"));
-    assert_eq!(original_feed.gain_db, -8.0);
+    send_to_headphones(&mut graph, &source).unwrap();
+    assert_eq!(graph.links_to(HEADPHONES).count(), 2);
     assert!(graph.reaches(&source, HEADPHONES));
     assert!(validate(&graph).is_empty());
 }

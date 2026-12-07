@@ -11,7 +11,7 @@ use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use common::*;
 use mico_core::clip::ClipId;
 use mico_core::engine::{
-    Command, EngineConfig, EngineIo, GainTarget, PlaybackOp, Retrigger, Route, VoiceKey, new_engine,
+    Command, EngineConfig, EngineIo, PlaybackOp, Retrigger, VoiceKey, new_engine,
 };
 use mico_core::fx::Processor;
 use mico_core::fx::builtin::{Gain, Limiter};
@@ -63,17 +63,18 @@ fn real_time_path_does_not_allocate() {
                 gain: 1.5,
                 retrigger: [Retrigger::Restart, Retrigger::Overlap, Retrigger::Toggle]
                     [round as usize % 3],
-                route: Route::BOTH,
+                board: (playback % 2) as u8,
             });
         }
-        let _ = ctl.send(Command::SetGain {
-            target: GainTarget::ClipsToMic,
-            linear: 0.7,
+        let _ = ctl.send(Command::SetSlot {
+            slot: 1,
+            gains: [0.7, 0.6],
             ramp_frames: 300,
         });
-        let _ = ctl.send(Command::SetMute {
-            target: GainTarget::MicIn,
-            muted: round % 2 == 0,
+        let _ = ctl.send(Command::SetSlot {
+            slot: 0,
+            gains: [if round % 2 == 0 { 0.0 } else { 1.0 }; 2],
+            ramp_frames: 480,
         });
         let _ = ctl.send(Command::SetMicPresent(round % 3 != 0));
         let proc: Option<Box<dyn Processor>> = match round % 3 {
@@ -84,7 +85,7 @@ fn real_time_path_does_not_allocate() {
         // lanes and graph switches, sometimes several in one block
         let slot = (round % 4) as u8;
         let _ = ctl.set_lane(slot + 4, proc);
-        let cable = ["mic-call", "board-call", "call-out", "headphones-out"][round as usize % 4];
+        let cable = ["mic-call", "board-call", "board-headphones", "mic-call"][round as usize % 4];
         let _ = ctl.set_graph(graph_with(Some(cable), Some(slot + 4)));
         if round % 3 == 0 {
             let _ = ctl.set_graph(graph_with(None, None));
@@ -98,7 +99,7 @@ fn real_time_path_does_not_allocate() {
             source: src.into(),
             gain: 1.0,
             retrigger: Retrigger::Overlap,
-            route: Route::BOTH,
+            board: (playback % 2) as u8,
         });
         fillers.push((fill, 0u64));
         for (fill, pos) in fillers.iter_mut() {
@@ -124,7 +125,6 @@ fn real_time_path_does_not_allocate() {
             PlaybackOp::Seek { frame: 300 },
             PlaybackOp::Loop(true),
             PlaybackOp::Gain { linear: 0.5 },
-            PlaybackOp::Route(Route::MIC_ONLY),
             PlaybackOp::Loop(false),
             PlaybackOp::Stop,
         ]

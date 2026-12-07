@@ -4,11 +4,9 @@ use std::{
 };
 
 use egui::{RichText, Ui};
-use mico_ipc::{
-    ClipInfo, PlaybackId, PlaybackInfo, PlaybackState, Position, Request, RouteName, Transport,
-};
+use mico_ipc::{ClipInfo, PlaybackId, PlaybackInfo, PlaybackState, Position, Request, Transport};
 
-use crate::{app::route_label, icons::Icon, theme};
+use crate::{icons::Icon, theme};
 
 struct Row {
     info: PlaybackInfo,
@@ -168,23 +166,6 @@ impl NowPlaying {
                         if Icon::Stop.button(ui, "Stop").clicked() {
                             send(Transport::Stop);
                         }
-                        let mut route = row.info.route;
-                        egui::ComboBox::from_label("Route")
-                            .selected_text(route_label(route))
-                            .show_ui(ui, |ui| {
-                                for destination in
-                                    [RouteName::Both, RouteName::Mic, RouteName::Monitor]
-                                {
-                                    ui.selectable_value(
-                                        &mut route,
-                                        destination,
-                                        route_label(destination),
-                                    );
-                                }
-                            });
-                        if route != row.info.route {
-                            send(Transport::Route { route });
-                        }
                         ui.spacing_mut().slider_width = 70.0;
                         let g = ui.add(
                             egui::Slider::new(&mut gain, -60.0..=24.0)
@@ -248,7 +229,7 @@ mod tests {
             duration_secs: 3600.0,
             looping: false,
             gain_db: 0.0,
-            route: RouteName::Both,
+            board: "board".into(),
             underruns: 0,
         };
         let mut player = NowPlaying::default();

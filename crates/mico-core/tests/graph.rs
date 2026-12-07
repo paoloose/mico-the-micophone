@@ -1,55 +1,62 @@
-//! The routing graph at run time: lanes, mixes, delay compensation and graph switches.
+//! The patch at run time: lanes, sums, gain slots, delay compensation and graph switches.
 
 mod common;
 
 use common::*;
-use mico_core::engine::graph::{LanePlan, compile, lanes};
-use mico_core::engine::{
-    Command, EngineConfig, GRAPH_XFADE_FRAMES, GainTarget, Retrigger, Route, VoiceKey, new_engine,
-};
+use mico_core::engine::graph::{LanePlan, Slots, compile, lanes};
+use mico_core::engine::{Command, GRAPH_XFADE_FRAMES, Retrigger, VoiceKey};
 use mico_core::fx::builtin::{Gain, Limiter};
 use mico_core::fx::{
     AudioBlock, ParamId, ProcessContext, Processor, ProcessorDescriptor, ProcessorKind,
 };
-use mico_graph::{Graph, Link, Node, NodeKind};
+use mico_graph::{CALL, Endpoint, Graph, HEADPHONES, Link, MIC, Node, NodeKind};
 
 const LAT: usize = 72; // default limiter lookahead
 
 fn harness() -> Harness {
-    Harness::new(new_engine(EngineConfig::default()))
+    engine_with(unity())
+}
+
+fn play(board: u8, samples: Vec<f32>) -> Command {
+    Command::Play {
+        key: VoiceKey(1),
+        playback: 0,
+        source: clip(1, samples).into(),
+        gain: 1.0,
+        retrigger: Retrigger::Restart,
+        board,
+    }
+}
+
+/// The unity patch plus "hear myself": the microphone into the headphones at `db`.
+fn hearing_myself(db: f32) -> Graph {
+    let mut g = unity();
+    let id = g.connect(&Endpoint::new(MIC, "out"), &Endpoint::new(HEADPHONES, "in"));
+    g.link_mut(&id).unwrap().gain_db = db;
+    g
 }
 
 #[test]
-fn mix_meter_reads_the_weighted_sum_before_outgoing_gain() {
-    let mut h = harness();
-    let mut graph = mico_graph::default_graph();
-    for link in &mut graph.links {
-        match link.id.as_str() {
-            "board-call" => link.gain_db = -12.0412,
-            "call-out" => link.gain_db = f32::NEG_INFINITY,
-            _ => {}
-        }
-    }
-    h.ctl.set_graph(compile(&graph, &[]).unwrap()).unwrap();
-    h.send(Command::Play {
-        key: VoiceKey(1),
-        playback: 0,
-        source: clip(1, vec![0.25; 5000]).into(),
-        gain: 1.0,
-        retrigger: Retrigger::Restart,
-        route: Route::MIC_ONLY,
-    });
+fn sums_meter_each_cable_and_the_total_after_the_level() {
+    let mut g = unity();
+    g.link_mut("board-call").unwrap().gain_db = -12.0412;
+    let mut h = engine_with(g.clone());
+    h.send(play(0, vec![0.25; 5000]));
     h.run(&[0.125; 2048], 256);
     h.ctl.mix_meters().for_each(drop);
     h.ctl.mix_input_meters().for_each(drop);
     h.ctl.meters();
     h.run(&[0.125; 1024], 256);
-    let meters: std::collections::BTreeMap<_, _> = h.ctl.mix_meters().collect();
-    let call = meters[mico_graph::CALL_MIX];
+    let sums: std::collections::BTreeMap<_, _> = h.ctl.mix_meters().collect();
+    let call = sums[CALL];
     assert!((call.rms_db[0] - mico_core::dsp::lin_to_db(0.1875)).abs() < 0.01);
-    assert_eq!(call.rms_db, call.peak_db);
+    assert!((sums[HEADPHONES].rms_db[0] - mico_core::dsp::lin_to_db(0.25)).abs() < 0.01);
     let inputs: std::collections::BTreeMap<_, _> = h.ctl.mix_input_meters().collect();
-    for (id, expected) in [("mic-call", 0.125), ("board-call", 0.0625)] {
+    for (id, expected) in [
+        ("mic-call", 0.125),
+        ("board-call", 0.0625),
+        ("board-headphones", 0.25),
+    ] {
         for channel in inputs[id].rms_db {
             assert!(
                 (channel - mico_core::dsp::lin_to_db(expected)).abs() < 0.01,
@@ -57,12 +64,20 @@ fn mix_meter_reads_the_weighted_sum_before_outgoing_gain() {
             );
         }
     }
-    assert_eq!(inputs["board-headphones"].rms_db, [f32::NEG_INFINITY; 2]);
-    assert!(!inputs.contains_key("call-out"));
-    assert_eq!(
-        meters[mico_graph::HEADPHONES_MIX].rms_db,
-        [f32::NEG_INFINITY; 2]
-    );
+    // Mico Mic's level acts after the cables: its sum reads silence, its cables do not
+    h.send(Command::SetSlot {
+        slot: slot(&g, CALL),
+        gains: [0.0; 2],
+        ramp_frames: 0,
+    });
+    h.run(&[0.125; 1024], 256);
+    h.ctl.mix_input_meters().for_each(drop);
+    h.ctl.meters();
+    h.run(&[0.125; 1024], 256);
+    let sums: std::collections::BTreeMap<_, _> = h.ctl.mix_meters().collect();
+    assert_eq!(sums[CALL].rms_db, [f32::NEG_INFINITY; 2]);
+    let inputs: std::collections::BTreeMap<_, _> = h.ctl.mix_input_meters().collect();
+    assert!(inputs["mic-call"].rms_db[0] > -20.0);
     assert_eq!(h.ctl.meters().output.peak_db, [f32::NEG_INFINITY; 2]);
 }
 
@@ -74,16 +89,7 @@ fn gain_proc(db: f32) -> Box<dyn Processor> {
 }
 
 fn plugin(id: &str) -> Node {
-    Node::new(
-        id,
-        NodeKind::Plugin {
-            plugin: format!("test:{id}"),
-            source: None,
-            sidechain: false,
-            enabled: true,
-            params: Default::default(),
-        },
-    )
+    Node::new(id, NodeKind::plugin(format!("test:{id}")))
 }
 
 /// Delays by `frames` and says so: a plugin with latency.
@@ -165,14 +171,13 @@ impl Processor for Counter {
 #[test]
 fn lanes_are_maximal_serial_runs() {
     // the v0.1 chain: two plugins in a row are one lane
-    let mut g = mico_graph::default_graph();
+    let mut g = unity();
     mico_graph::chain_insert(&mut g, 0, plugin("a")).unwrap();
     mico_graph::chain_insert(&mut g, 1, plugin("b")).unwrap();
     assert_eq!(lanes(&g), vec![vec!["a".to_string(), "b".to_string()]]);
 
     // a split after `a` ends its run; a cable with a gain does too
-    g.links
-        .push(Link::new("x", ("a", "out"), ("call-mix", "in")));
+    g.links.push(Link::new("x", ("a", "out"), (CALL, "in")));
     mico_graph::insert_on_link(&mut g, "x", plugin("c")).unwrap();
     assert_eq!(
         lanes(&g),
@@ -182,7 +187,7 @@ fn lanes_are_maximal_serial_runs() {
             vec!["c".to_string()]
         ]
     );
-    let mut g = mico_graph::default_graph();
+    let mut g = unity();
     mico_graph::chain_insert(&mut g, 0, plugin("a")).unwrap();
     mico_graph::chain_insert(&mut g, 1, plugin("b")).unwrap();
     let ab = g
@@ -196,12 +201,16 @@ fn lanes_are_maximal_serial_runs() {
 
 #[test]
 fn compile_refuses_invalid_graphs_and_reused_slots() {
-    let mut g = mico_graph::default_graph();
+    let mut g = unity();
+    mico_graph::insert_on_link(&mut g, "mic-call", plugin("a")).unwrap();
     g.links
-        .push(Link::new("dup", ("mic", "out"), ("call", "in")));
-    assert!(compile(&g, &[]).is_err(), "call input taken twice");
+        .push(Link::new("dup", ("board", "out"), ("a", "in")));
+    assert!(
+        compile(&g, &[], &Slots::for_graph(&g)).is_err(),
+        "input taken twice"
+    );
 
-    let mut g = mico_graph::default_graph();
+    let mut g = unity();
     mico_graph::insert_on_link(&mut g, "mic-call", plugin("a")).unwrap();
     mico_graph::insert_on_link(&mut g, "board-call", plugin("b")).unwrap();
     let plans: Vec<LanePlan> = lanes(&g)
@@ -212,21 +221,16 @@ fn compile_refuses_invalid_graphs_and_reused_slots() {
             max_latency: 0,
         })
         .collect();
-    assert!(compile(&g, &plans).is_err());
+    assert!(compile(&g, &plans, &Slots::for_graph(&g)).is_err());
 }
 
 #[test]
 fn a_plugin_on_the_call_cable_leaves_hear_myself_dry() {
-    let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::MicToMonitor,
-        linear: 1.0,
-        ramp_frames: 0,
-    });
+    let mut g = hearing_myself(0.0);
+    mico_graph::insert_on_link(&mut g, "mic-call", plugin("fx")).unwrap();
+    let mut h = engine_with(hearing_myself(0.0));
     h.ctl.set_lane(0, Some(gain_proc(-6.0206))).unwrap();
-    h.ctl
-        .set_graph(graph_with(Some("mic-call"), Some(0)))
-        .unwrap();
+    h.ctl.set_graph(compile_with(&g, &[Some(0)])).unwrap();
     h.run(&vec![0.5f32; 4800], 256);
     assert!(
         (h.out.mic[0][4799] - 0.25).abs() < 1e-4,
@@ -242,14 +246,9 @@ fn a_plugin_on_the_call_cable_leaves_hear_myself_dry() {
 #[test]
 fn hear_myself_after_the_plugin_hears_it_processed() {
     // v0.1 behaviour: with effects on, "hear myself" plays the processed voice
-    let mut g = mico_graph::default_graph();
+    let mut g = hearing_myself(-6.0206);
     mico_graph::chain_insert(&mut g, 0, plugin("a")).unwrap();
     let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::MicToMonitor,
-        linear: db_to_lin(-6.0206),
-        ramp_frames: 0,
-    });
     h.ctl.set_lane(2, Some(gain_proc(-6.0206))).unwrap();
     h.ctl.set_graph(compile_with(&g, &[Some(2)])).unwrap();
     h.run(&vec![0.8f32; 4800], 256);
@@ -259,10 +258,6 @@ fn hear_myself_after_the_plugin_hears_it_processed() {
         "{}",
         h.out.mon[0][4799]
     );
-}
-
-fn db_to_lin(db: f32) -> f32 {
-    mico_core::dsp::db_to_lin(db)
 }
 
 #[test]
@@ -281,7 +276,7 @@ fn lane_latency_is_reported() {
         .set_lane(1, Some(Box::new(Limiter::default())))
         .unwrap();
     h.ctl
-        .set_graph(graph_with(Some("call-out"), Some(1)))
+        .set_graph(graph_with(Some("board-call"), Some(1)))
         .unwrap();
     h.run_silent(1024, 256);
     assert_eq!(h.ctl.latency_frames(), (LAT * 2) as u32);
@@ -290,16 +285,18 @@ fn lane_latency_is_reported() {
     assert_eq!(h.ctl.latency_frames(), LAT as u32);
 }
 
-/// Mic split into a delayed plugin branch and a dry branch, merged again: the dry branch is
-/// delayed to match, so the sum is the mic itself (no comb filter), just later.
+/// Mic split into a delayed plugin branch and a dry branch, merged again at Mico Mic: the
+/// dry branch is delayed to match, so the sum is the mic itself (no comb filter), just later.
 #[test]
 fn split_and_merge_is_time_aligned() {
-    let mut g = mico_graph::default_graph();
-    // mic → call-mix stays (dry); a second branch through plugin "d"
-    g.links
-        .push(Link::new("wet", ("mic", "out"), ("call-mix", "in")));
+    let mut g = unity();
+    g.links.push(Link::new("wet", ("mic", "out"), (CALL, "in")));
     mico_graph::insert_on_link(&mut g, "wet", plugin("d")).unwrap();
-    for l in g.links.iter_mut().filter(|l| l.to.node == "call-mix") {
+    for l in g
+        .links
+        .iter_mut()
+        .filter(|l| l.to.node == CALL && l.from.node != "board")
+    {
         l.gain_db = -6.0206;
     }
     const D: usize = 100;
@@ -338,7 +335,7 @@ fn a_lane_keeps_left_and_right_apart() {
         source: (st).into(),
         gain: 1.0,
         retrigger: Retrigger::Restart,
-        route: Route::MIC_ONLY,
+        board: 0,
     });
     h.run_silent(4000, 256);
     assert!(
@@ -354,21 +351,100 @@ fn a_lane_keeps_left_and_right_apart() {
 }
 
 #[test]
-fn headphones_only_clips_stay_off_the_call() {
-    let mut h = harness();
-    let c = clip(1, sine(3150.0, 0.5, 4800));
-    h.send(Command::Play {
-        key: VoiceKey(1),
-        playback: 0,
-        source: (c).into(),
-        gain: 1.0,
-        retrigger: Retrigger::Restart,
-        route: Route::MONITOR_ONLY,
-    });
-    h.run_silent(4800, 256);
+fn a_private_board_stays_off_the_call_through_graph_switches() {
+    let patch = with_private();
+    let private = board(&patch, "private");
+    let mut h = engine_with(patch.clone());
+    h.send(play(private, sine(3150.0, 0.5, 9600)));
+    h.run_silent(2048, 256);
+    let mut g = patch.clone();
+    mico_graph::insert_on_link(&mut g, "mic-call", plugin("fx")).unwrap();
+    h.ctl.set_lane(0, Some(gain_proc(0.0))).unwrap();
+    h.ctl.set_graph(compile_with(&g, &[Some(0)])).unwrap();
+    h.run_silent(2048, 256);
+    h.ctl.set_graph(compile_with(&patch, &[])).unwrap();
+    h.run_silent(2048, 256);
     assert_eq!(peak(&h.out.mic[0]), 0.0);
     assert_eq!(peak(&h.out.mic[1]), 0.0);
     assert!(peak(&h.out.mon[0]) > 0.4);
+}
+
+#[test]
+fn node_levels_ramp_without_recompiling() {
+    let patch = unity();
+    let mut h = engine_with(patch.clone());
+    h.send(play(0, vec![0.5; 9600]));
+    h.run_silent(2000, 100);
+    h.send(Command::SetSlot {
+        slot: slot(&patch, "board"),
+        gains: [0.25; 2],
+        ramp_frames: 960,
+    });
+    h.run_silent(4000, 100);
+    let out = &h.out.mic[0];
+    let max_step = out[LAT + 1000..5000]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(max_step < 0.5 * 0.75 / 960.0 * 1.5, "step {max_step}");
+    assert!((out[4000] - 0.125).abs() < 1e-5);
+}
+
+#[test]
+fn gain_pan_and_disabled_nodes_shape_the_signal() {
+    let mut g = unity();
+    mico_graph::insert_on_link(&mut g, "mic-call", Node::new("level", NodeKind::gain())).unwrap();
+    mico_graph::insert_on_link(
+        &mut g,
+        "board-headphones",
+        Node::new("pan", NodeKind::Pan { pan: 1.0 }),
+    )
+    .unwrap();
+    let meter = g.add_node(NodeKind::Meter);
+    g.connect(&Endpoint::new("level", "out"), &Endpoint::new(&meter, "in"));
+    let slots = Slots::for_graph(&g);
+    let mut h = harness();
+    h.send(Command::SetSlot {
+        slot: slots.gain("level").unwrap(),
+        gains: [0.5; 2],
+        ramp_frames: 0,
+    });
+    h.send(Command::SetSlot {
+        slot: slots.gain("pan").unwrap(),
+        gains: [0.0, 1.0],
+        ramp_frames: 0,
+    });
+    h.send(Command::SetSlot {
+        slot: slots.gain("board").unwrap(),
+        gains: [1.0; 2],
+        ramp_frames: 0,
+    });
+    h.ctl.set_graph(compile_with(&g, &[])).unwrap();
+    h.send(play(0, vec![0.4; 9600]));
+    h.run(&vec![0.5; 4800], 256);
+    assert!(
+        (h.out.mic[0][4000] - (0.25 + 0.4)).abs() < 1e-4,
+        "{}",
+        h.out.mic[0][4000]
+    );
+    assert!(h.out.mon[0][4000].abs() < 1e-6, "panned right");
+    assert!((h.out.mon[1][4000] - 0.4).abs() < 1e-4);
+    let ports: std::collections::BTreeMap<_, _> = h
+        .ctl
+        .port_meters()
+        .map(|(p, m)| (p.to_string(), m))
+        .collect();
+    assert!(
+        (ports[&format!("{meter}:in")].peak_db[0] - mico_core::dsp::lin_to_db(0.25)).abs() < 0.1
+    );
+    // a disabled node is a muted slot
+    h.send(Command::SetSlot {
+        slot: slots.gain("level").unwrap(),
+        gains: [0.0; 2],
+        ramp_frames: 0,
+    });
+    h.run(&vec![0.5; 1024], 256);
+    assert!((h.out.mic[0][4800 + 1000] - 0.4).abs() < 1e-4);
 }
 
 #[test]
@@ -428,7 +504,7 @@ fn a_lane_shared_by_both_graphs_runs_once_per_block() {
     h.run_silent(1024, 256);
     // the same lane on another cable: both graphs use slot 4 during the crossfade
     h.ctl
-        .set_graph(graph_with(Some("call-out"), Some(4)))
+        .set_graph(graph_with(Some("board-call"), Some(4)))
         .unwrap();
     h.run_silent(1024, 256);
     let out = &h.out.mic[0];
@@ -439,9 +515,9 @@ fn a_lane_shared_by_both_graphs_runs_once_per_block() {
 }
 
 #[test]
-fn every_mix_input_is_aligned_even_with_two_lanes() {
+fn every_summed_input_is_aligned_even_with_two_lanes() {
     // board → call through a 50-frame lane, mic → call through a 200-frame lane
-    let mut g: Graph = mico_graph::default_graph();
+    let mut g: Graph = unity();
     mico_graph::insert_on_link(&mut g, "mic-call", plugin("m")).unwrap();
     mico_graph::insert_on_link(&mut g, "board-call", plugin("b")).unwrap();
     let runs = lanes(&g);
@@ -460,14 +536,7 @@ fn every_mix_input_is_aligned_even_with_two_lanes() {
         if with_mic {
             mic.fill(0.5);
         } else {
-            h.send(Command::Play {
-                key: VoiceKey(1),
-                playback: 0,
-                source: (clip(1, vec![0.25; 4096])).into(),
-                gain: 1.0,
-                retrigger: Retrigger::Restart,
-                route: Route::MIC_ONLY,
-            });
+            h.send(play(0, vec![0.25; 4096]));
         }
         h.run(&mic, 256);
         h.out.mic[0][2048..].iter().position(|x| *x != 0.0).unwrap()
@@ -478,56 +547,4 @@ fn every_mix_input_is_aligned_even_with_two_lanes() {
         200 + LAT,
         "the clip waits for the voice"
     );
-}
-
-#[test]
-fn a_lane_switch_cannot_send_the_private_source_to_the_fading_call_path() {
-    let mut h = harness();
-    h.ctl.set_lane(0, Some(gain_proc(0.0))).unwrap();
-    h.ctl
-        .set_graph(graph_with(Some("mic-call"), Some(0)))
-        .unwrap();
-    h.run_silent(1024, 128);
-    h.send(Command::Play {
-        key: VoiceKey(1),
-        playback: 0,
-        source: (clip(1, vec![0.5; 4096])).into(),
-        gain: 1.0,
-        retrigger: Retrigger::Restart,
-        route: Route::MONITOR_ONLY,
-    });
-    h.ctl
-        .set_graph(graph_with(Some("board-headphones"), Some(0)))
-        .unwrap();
-    h.run_silent(1024, 128);
-    assert_eq!(peak(&h.out.mic[0]), 0.0);
-    assert!(peak(&h.out.mon[0]) > 0.49);
-}
-
-#[test]
-fn removing_a_private_to_call_connection_clears_even_the_limiter_history() {
-    let mut h = harness();
-    let mut private = mico_graph::default_graph();
-    private.links.push(Link::new(
-        "private-test",
-        ("board", "headphones"),
-        ("call-mix", "in"),
-    ));
-    h.ctl.set_graph(compile(&private, &[]).unwrap()).unwrap();
-    h.send(Command::Play {
-        key: VoiceKey(1),
-        playback: 0,
-        source: (clip(1, vec![0.5; 4096])).into(),
-        gain: 1.0,
-        retrigger: Retrigger::Restart,
-        route: Route::MONITOR_ONLY,
-    });
-    h.run_silent(1024, 128);
-    assert!(peak(&h.out.mic[0]) > 0.49);
-    h.ctl
-        .set_graph(compile(&mico_graph::default_graph(), &[]).unwrap())
-        .unwrap();
-    h.run_silent(1024, 128);
-    assert_eq!(peak(&h.out.mic[0][1024..]), 0.0);
-    assert!(peak(&h.out.mon[0][1024..]) > 0.49);
 }

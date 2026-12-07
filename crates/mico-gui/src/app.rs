@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText, Ui, Vec2};
 use mico_ipc::{
     ClipInfo, ClipPatch, Device, Event, Meters, MuteTarget, Request, Response, RetriggerName,
-    RouteName, Status, Switch, Target,
+    Status, Switch, Target,
 };
 
 use crate::link::{DaemonLink, Incoming, LinkState, is_audio, pick_audio_files};
@@ -23,7 +23,8 @@ pub struct ClipEditor {
     pub id: String,
     pub name: String,
     pub gain_db: f32,
-    pub route: RouteName,
+    /// The Soundboard node it plays out of.
+    pub board: String,
     pub retrigger: RetriggerName,
     pub hotkey: String,
     pub color: String,
@@ -39,7 +40,7 @@ impl ClipEditor {
             id: c.id.clone(),
             name: c.name.clone(),
             gain_db: c.gain_db,
-            route: c.route,
+            board: c.board.clone(),
             retrigger: c.retrigger,
             hotkey: c.hotkey.clone().unwrap_or_default(),
             emoji: c.emoji.clone().unwrap_or_default(),
@@ -151,12 +152,11 @@ fn fmt_db(db: f32, min: f32) -> String {
     }
 }
 
-pub(crate) fn route_label(r: RouteName) -> &'static str {
-    match r {
-        RouteName::Both => "Call + my headphones",
-        RouteName::Mic => "Call only",
-        RouteName::Monitor => "My headphones only",
-    }
+/// The name of Soundboard `id` in `graph` (its id when it is not in the patch).
+pub(crate) fn board_label(graph: Option<&mico_graph::Graph>, id: &str) -> String {
+    graph
+        .and_then(|g| g.node(id))
+        .map_or_else(|| id.to_string(), |n| n.title().to_string())
 }
 
 fn retrigger_label(r: RetriggerName) -> &'static str {
@@ -486,13 +486,10 @@ impl MicoApp {
             }
             ui.add_space(14.0);
             if !matches!(self.link.state(), LinkState::Connecting) {
-                let b = egui::Button::new(
-                    RichText::new("Turn on")
-                        .strong()
-                        .color(theme::ON_ACCENT),
-                )
-                .fill(theme::ACCENT)
-                .min_size(Vec2::new(140.0, 36.0));
+                let b =
+                    egui::Button::new(RichText::new("Turn on").strong().color(theme::ON_ACCENT))
+                        .fill(theme::ACCENT)
+                        .min_size(Vec2::new(140.0, 36.0));
                 if ui.add(b).clicked() {
                     self.link.set_power(true);
                 }
@@ -660,7 +657,11 @@ impl MicoApp {
             for c in visible {
                 let r = ui.push_id(&c.id, |ui| pad(ui, c, pad_width)).inner;
                 self.board.configure_pad(ui, &r, c, &mut actions);
-                let mut tip = format!("{:.1} s — {}", c.duration_secs, route_label(c.route));
+                let mut tip = format!(
+                    "{:.1} s — {}",
+                    c.duration_secs,
+                    board_label(self.patchbay.graph(), &c.board)
+                );
                 if let Some(h) = &c.hotkey {
                     tip.push_str(&format!("\nShortcut: {h}"));
                 }
@@ -673,7 +674,7 @@ impl MicoApp {
                     self.link.send(Request::Play {
                         clip: c.id.clone(),
                         gain_db: None,
-                        route: None,
+                        board: None,
                     });
                 }
                 crate::board::context_menu(&r, |ui| {
@@ -840,6 +841,15 @@ impl MicoApp {
 
     /// The pad editor, in its own window.
     pub(crate) fn editor_window(&mut self, ctx: &egui::Context) {
+        let boards: Vec<(String, String)> = self
+            .patchbay
+            .graph()
+            .map(|g| {
+                g.boards()
+                    .map(|b| (b.id.clone(), b.title().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let Some(ed) = self.editor.as_mut() else {
             return;
         };
@@ -874,11 +884,15 @@ impl MicoApp {
                             ui.add(egui::Slider::new(&mut ed.gain_db, -30.0..=12.0).suffix(" dB"));
                             ui.end_row();
                             ui.label("Plays in");
-                            egui::ComboBox::from_id_salt("edit-route")
-                                .selected_text(route_label(ed.route))
+                            let current = boards
+                                .iter()
+                                .find(|(id, _)| *id == ed.board)
+                                .map_or(ed.board.clone(), |(_, name)| name.clone());
+                            egui::ComboBox::from_id_salt("edit-board")
+                                .selected_text(current)
                                 .show_ui(ui, |ui| {
-                                    for r in [RouteName::Both, RouteName::Mic, RouteName::Monitor] {
-                                        ui.selectable_value(&mut ed.route, r, route_label(r));
+                                    for (id, name) in &boards {
+                                        ui.selectable_value(&mut ed.board, id.clone(), name);
                                     }
                                 });
                             ui.end_row();
@@ -937,7 +951,7 @@ impl MicoApp {
                 patch: ClipPatch {
                     name: Some(ed.name.clone()),
                     gain_db: Some(ed.gain_db),
-                    route: Some(ed.route),
+                    board: Some(ed.board.clone()),
                     retrigger: Some(ed.retrigger),
                     hotkey: Some(opt(&ed.hotkey)),
                     color: Some(opt(&ed.color)),

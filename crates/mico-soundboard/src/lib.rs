@@ -26,10 +26,10 @@ use mico_config::{ClipEntry, Library, Paths};
 use mico_core::clip::{ClipData, ClipId};
 use mico_core::dsp::db_to_lin;
 use mico_core::engine::{
-    Command, EngineController, Event as EngineEvent, PlaybackId, Retrigger, Route, Source, VoiceKey,
+    Command, EngineController, Event as EngineEvent, PlaybackId, Retrigger, Source, VoiceKey,
 };
 use mico_core::stream::DEFAULT_RING_FRAMES;
-use mico_ipc::{ClipInfo, ClipPatch, Preparing, RetriggerName, RouteName};
+use mico_ipc::{ClipInfo, ClipPatch, Preparing, RetriggerName};
 
 /// A clip loaded in the background, ready for [`Soundboard::clip_loaded`].
 #[derive(Debug, Clone, PartialEq)]
@@ -117,30 +117,6 @@ pub fn retrigger_name(s: &str) -> RetriggerName {
         "overlap" => RetriggerName::Overlap,
         "toggle" => RetriggerName::Toggle,
         _ => RetriggerName::Restart,
-    }
-}
-
-pub fn route(s: &str) -> Route {
-    match s {
-        "mic" => Route::MIC_ONLY,
-        "monitor" => Route::MONITOR_ONLY,
-        _ => Route::BOTH,
-    }
-}
-
-pub fn route_name(s: &str) -> RouteName {
-    match s {
-        "mic" => RouteName::Mic,
-        "monitor" => RouteName::Monitor,
-        _ => RouteName::Both,
-    }
-}
-
-pub fn route_str(r: RouteName) -> &'static str {
-    match r {
-        RouteName::Both => "both",
-        RouteName::Mic => "mic",
-        RouteName::Monitor => "monitor",
     }
 }
 
@@ -372,7 +348,8 @@ pub struct Started {
     pub duration_secs: f64,
     /// The instance's gain: the clip's plus the play request's.
     pub gain_db: f32,
-    pub route: RouteName,
+    /// The Soundboard node it plays out of.
+    pub board: String,
     pub streamed: bool,
 }
 
@@ -396,6 +373,8 @@ pub struct Soundboard {
     playing: HashMap<String, u32>,
     loader: mpsc::Sender<LoadJob>,
     opts: ImportOptions,
+    /// The engine board slot of each Soundboard node in the patch, in patch order.
+    boards: Vec<(String, u8)>,
 }
 
 impl fmt::Debug for Soundboard {
@@ -439,6 +418,7 @@ impl Soundboard {
             playing: HashMap::new(),
             loader: spawn_loaders(paths.cache_dir.clone(), opts, on_loaded, on_progress),
             opts,
+            boards: vec![(mico_graph::BOARD.into(), 0)],
         };
         clean_cache(paths.cache_dir.clone());
         let ids: Vec<String> = sb.library.clips.iter().map(|e| e.id.clone()).collect();
@@ -595,7 +575,7 @@ impl Soundboard {
             file: e.file.clone(),
             gain_db: e.gain_db,
             retrigger: retrigger_name(&e.retrigger),
-            route: route_name(&e.route),
+            board: e.board.clone(),
             hotkey: e.hotkey.clone(),
             color: e.color.clone(),
             duration_secs: l.map_or(0.0, |l| l.duration),
@@ -744,7 +724,7 @@ impl Soundboard {
         engine: &mut EngineController,
         key: &str,
         gain_db: Option<f32>,
-        route_override: Option<RouteName>,
+        board: Option<&str>,
         playback: PlaybackId,
         live: &dyn Fn(&str) -> bool,
     ) -> Result<PlayOutcome, Error> {
@@ -784,14 +764,14 @@ impl Soundboard {
             }
         };
         let gain_db = entry.gain_db + gain_db.unwrap_or(0.0);
-        let route_name = route_override.unwrap_or_else(|| route_name(&entry.route));
+        let (board, slot) = self.board_slot(board.unwrap_or(&entry.board))?;
         let cmd = Command::Play {
             key: l.key,
             playback,
             source,
             gain: db_to_lin(gain_db),
             retrigger,
-            route: route(route_str(route_name)),
+            board: slot,
         };
         // a refused command is dropped here, off the audio thread (and ends its stream)
         engine.send(cmd).map_err(|_| Error::Busy)?;
@@ -800,9 +780,34 @@ impl Soundboard {
             key: l.key,
             duration_secs: l.duration,
             gain_db,
-            route: route_name,
+            board,
             streamed: l.stream.is_some(),
         }))
+    }
+
+    /// The per-clip routes the library used before boards (for migrating the patch).
+    pub fn legacy_routes(&self) -> mico_graph::LegacyRoutes {
+        self.library.legacy_routes()
+    }
+
+    /// Tells which engine board slot each Soundboard node of the patch has (in patch order).
+    pub fn set_boards(&mut self, boards: Vec<(String, u8)>) {
+        self.boards = boards;
+    }
+
+    /// The Soundboard nodes of the patch, in patch order.
+    pub fn boards(&self) -> impl Iterator<Item = &str> {
+        self.boards.iter().map(|(id, _)| id.as_str())
+    }
+
+    /// Board `id` and its slot; a board that left the patch plays out of the first one.
+    fn board_slot(&self, id: &str) -> Result<(String, u8), Error> {
+        self.boards
+            .iter()
+            .find(|(b, _)| b == id)
+            .or(self.boards.first())
+            .map(|(b, s)| (b.clone(), *s))
+            .ok_or_else(|| Error::NotPlayable("the patch has no Soundboard; add one".into()))
     }
 
     /// The id of the clip `key` (id, name or unique prefix) refers to.
@@ -883,8 +888,16 @@ impl Soundboard {
         if let Some(r) = p.retrigger {
             e.retrigger = retrigger_str(r).into();
         }
-        if let Some(r) = p.route {
-            e.route = route_str(r).into();
+        if let Some(b) = p.board {
+            if b.is_empty()
+                || b.len() > 64
+                || !b
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(Error::BadRequest(format!("'{b}' is not a board id")));
+            }
+            e.board = b;
         }
         if let Some(h) = p.hotkey {
             e.hotkey = h;

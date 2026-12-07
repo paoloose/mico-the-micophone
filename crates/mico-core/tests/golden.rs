@@ -13,10 +13,10 @@ use std::sync::Arc;
 use common::*;
 use mico_core::clip::{ClipData, ClipId};
 use mico_core::dsp::{db_to_lin, lin_to_db};
-use mico_core::engine::{
-    Command, EngineConfig, GainTarget, Retrigger, Route, VoiceKey, new_engine,
-};
+use mico_core::engine::graph::{LanePlan, Slots, compile, lanes};
+use mico_core::engine::{Command, EngineConfig, MUTE_RAMP_FRAMES, Retrigger, VoiceKey, new_engine};
 use mico_core::fx::registry;
+use mico_graph::{Graph, Node, NodeKind};
 use serde::Deserialize;
 
 /// Maximum allowed sample difference (−100 dBFS).
@@ -133,8 +133,8 @@ enum Action {
         muted: bool,
     },
     MicPresent(bool),
-    /// Switches to the default graph with one plugin on cable `on` (none: the default
-    /// graph), run by a fresh processor of `type` in lane slot `slot`.
+    /// Switches to the golden patch with one plugin on cable `on` (none: the golden patch),
+    /// run by a fresh processor of `type` in lane slot `slot`.
     Graph {
         on: Option<String>,
         #[serde(default)]
@@ -145,20 +145,119 @@ enum Action {
     },
 }
 
-fn target(name: &str) -> GainTarget {
+/// The patch the scenarios play through. Each level the scenarios name is the gain slot of a
+/// node: the Microphone (`mic_in`), Mico Mic (`master`), the Output (`monitor_master`), and
+/// Gain nodes after the clips' sums (`clips_to_mic`, `clips_to_monitor`) and on the dry mic
+/// into the headphones (`mic_to_monitor`, off at first). Clips play on the board of their
+/// route: `board` (both), `private` (monitor) or `callonly` (mic).
+fn golden_patch() -> Graph {
+    let mut g = Graph {
+        revision: 1,
+        nodes: Vec::new(),
+        links: Vec::new(),
+    };
+    for (id, kind) in [
+        ("mic", NodeKind::microphone()),
+        ("board", NodeKind::soundboard()),
+        ("private", NodeKind::soundboard()),
+        ("callonly", NodeKind::soundboard()),
+        ("clips-call", NodeKind::Mix),
+        ("clips-mon", NodeKind::Mix),
+        ("clips_to_mic", NodeKind::gain()),
+        ("clips_to_monitor", NodeKind::gain()),
+        ("mic_to_monitor", NodeKind::gain()),
+        ("call", NodeKind::mico_mic()),
+        ("headphones", NodeKind::output()),
+    ] {
+        g.nodes.push(Node::new(id, kind));
+    }
+    for (id, from, to) in [
+        ("mic-call", "mic", "call"),
+        ("both-call", "board", "clips-call"),
+        ("mic-only", "callonly", "clips-call"),
+        ("clips-call-level", "clips-call", "clips_to_mic"),
+        ("board-call", "clips_to_mic", "call"),
+        ("both-mon", "board", "clips-mon"),
+        ("mon-only", "private", "clips-mon"),
+        ("clips-mon-level", "clips-mon", "clips_to_monitor"),
+        ("board-headphones", "clips_to_monitor", "headphones"),
+        ("hear", "mic", "mic_to_monitor"),
+        ("hear-out", "mic_to_monitor", "headphones"),
+    ] {
+        let to_port = "in";
+        g.links
+            .push(mico_graph::Link::new(id, (from, "out"), (to, to_port)));
+    }
+    assert_eq!(mico_graph::validate(&g), vec![]);
+    g
+}
+
+/// The node whose gain slot a scenario's level `name` is.
+fn target(name: &str) -> &'static str {
     match name {
-        "mic_in" => GainTarget::MicIn,
-        "clips_to_mic" => GainTarget::ClipsToMic,
-        "clips_to_monitor" => GainTarget::ClipsToMonitor,
-        "mic_to_monitor" => GainTarget::MicToMonitor,
-        "master" => GainTarget::Master,
-        "monitor_master" => GainTarget::MonitorMaster,
+        "mic_in" => "mic",
+        "clips_to_mic" => "clips_to_mic",
+        "clips_to_monitor" => "clips_to_monitor",
+        "mic_to_monitor" => "mic_to_monitor",
+        "master" => "call",
+        "monitor_master" => "headphones",
         other => panic!("unknown gain target {other:?}"),
     }
 }
 
+/// Levels and mutes as the scenario set them, per node.
+#[derive(Default)]
+struct Levels(BTreeMap<&'static str, (f32, bool)>);
+
+impl Levels {
+    fn set(
+        &mut self,
+        h: &mut Harness,
+        node: &'static str,
+        level: Option<f32>,
+        muted: Option<bool>,
+        ramp: u32,
+    ) {
+        let e = self.0.entry(node).or_insert((1.0, false));
+        if let Some(l) = level {
+            e.0 = l;
+        }
+        if let Some(m) = muted {
+            e.1 = m;
+        }
+        let v = if e.1 { 0.0 } else { e.0 };
+        h.send(Command::SetSlot {
+            slot: Slots::for_graph(&golden_patch())
+                .gain(node)
+                .expect("a level"),
+            gains: [v; 2],
+            ramp_frames: ramp,
+        });
+    }
+}
+
+fn golden_with(on: Option<&str>, slot: Option<u8>) -> mico_core::engine::graph::CompiledGraph {
+    let mut g = golden_patch();
+    if let Some(cable) = on {
+        mico_graph::insert_on_link(&mut g, cable, Node::new("fx", NodeKind::plugin("test:fx")))
+            .expect("cable exists");
+    }
+    let plans: Vec<LanePlan> = lanes(&g)
+        .into_iter()
+        .map(|plugins| LanePlan {
+            plugins,
+            slot,
+            max_latency: 1024,
+        })
+        .collect();
+    compile(&g, &plans, &Slots::for_graph(&g)).expect("compiles")
+}
+
 fn render(sc: &Scenario) -> Rendered {
-    let mut cfg = EngineConfig::default();
+    let mut cfg = EngineConfig {
+        patch: golden_patch(),
+        ..EngineConfig::default()
+    };
     if let Some(v) = sc.max_voices {
         cfg.max_voices = v;
     }
@@ -166,6 +265,8 @@ fn render(sc: &Scenario) -> Rendered {
         cfg.reserve_voices = v;
     }
     let mut h = Harness::new(new_engine(cfg));
+    let mut levels = Levels::default();
+    levels.set(&mut h, "mic_to_monitor", Some(0.0), None, 0);
     let clips: BTreeMap<&str, Arc<ClipData>> = sc
         .clips
         .iter()
@@ -203,7 +304,7 @@ fn render(sc: &Scenario) -> Rendered {
             if e.at > start {
                 break;
             }
-            apply(&mut h, &clips, &e.action);
+            apply(&mut h, &mut levels, &clips, &e.action);
             events.next();
         }
         match &mic {
@@ -215,7 +316,7 @@ fn render(sc: &Scenario) -> Rendered {
     h.out
 }
 
-fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
+fn apply(h: &mut Harness, levels: &mut Levels, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
     match a {
         Action::Play {
             clip,
@@ -238,12 +339,14 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
                 Some("toggle") => Retrigger::Toggle,
                 Some(o) => panic!("unknown retrigger {o}"),
             },
-            route: match route.as_deref() {
-                None | Some("both") => Route::BOTH,
-                Some("mic") => Route::MIC_ONLY,
-                Some("monitor") => Route::MONITOR_ONLY,
-                Some(o) => panic!("unknown route {o}"),
-            },
+            board: Slots::for_graph(&golden_patch())
+                .board(match route.as_deref() {
+                    None | Some("both") => "board",
+                    Some("mic") => "callonly",
+                    Some("monitor") => "private",
+                    Some(o) => panic!("unknown route {o}"),
+                })
+                .expect("a board"),
         }),
         Action::Stop { key } => h.send(Command::Stop {
             key: VoiceKey(*key),
@@ -253,15 +356,16 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
             target: t,
             db,
             ramp_ms,
-        } => h.send(Command::SetGain {
-            target: target(t),
-            linear: db_to_lin(*db),
-            ramp_frames: mico_core::ms_to_frames(*ramp_ms),
-        }),
-        Action::Mute { target: t, muted } => h.send(Command::SetMute {
-            target: target(t),
-            muted: *muted,
-        }),
+        } => levels.set(
+            h,
+            target(t),
+            Some(db_to_lin(*db)),
+            None,
+            mico_core::ms_to_frames(*ramp_ms),
+        ),
+        Action::Mute { target: t, muted } => {
+            levels.set(h, target(t), None, Some(*muted), MUTE_RAMP_FRAMES)
+        }
         Action::MicPresent(p) => h.send(Command::SetMicPresent(*p)),
         Action::Graph {
             on,
@@ -283,7 +387,7 @@ fn apply(h: &mut Harness, clips: &BTreeMap<&str, Arc<ClipData>>, a: &Action) {
             }
             let slot = r#type.is_some().then_some(*slot);
             h.ctl
-                .set_graph(graph_with(on.as_deref(), slot))
+                .set_graph(golden_with(on.as_deref(), slot))
                 .expect("queue");
         }
     }

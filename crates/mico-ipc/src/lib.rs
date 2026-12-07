@@ -27,12 +27,12 @@ pub use fx::{
     PluginInfo, PluginPick, PluginPreset, PluginSource, Widget,
 };
 pub use playback::{PlaybackId, PlaybackInfo, PlaybackState, Position, Preparing, Transport};
-pub use routing::GraphInfo;
+pub use routing::{GraphInfo, NodePatch};
 
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
-pub const PROTO: Proto = Proto { major: 1, minor: 5 };
+pub const PROTO: Proto = Proto { major: 2, minor: 0 };
 /// Longest line the daemon accepts from a client (a request).
 pub const MAX_LINE: usize = 1 << 20;
 /// Longest line a client accepts from the daemon. Replies can be large: one effect from a
@@ -45,7 +45,8 @@ pub struct Proto {
     pub minor: u32,
 }
 
-/// Mixer level controls.
+/// The levels of protocol 1, kept for scripts and the CLI: each names a node or cable of the
+/// patch (see the daemon's shims).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -114,15 +115,6 @@ pub enum Switch {
     Toggle,
 }
 
-/// Where a clip is heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteName {
-    Both,
-    Mic,
-    Monitor,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetriggerName {
@@ -176,8 +168,9 @@ pub struct ClipPatch {
     pub gain_db: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retrigger: Option<RetriggerName>,
+    /// The Soundboard node the clip plays out of.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub route: Option<RouteName>,
+    pub board: Option<String>,
     /// `Some(None)` clears the hotkey.
     #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
     pub hotkey: Option<Option<String>>,
@@ -241,8 +234,9 @@ pub enum Request {
         clip: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gain_db: Option<f32>,
+        /// Plays out of this Soundboard instead of the clip's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        route: Option<RouteName>,
+        board: Option<String>,
     },
     /// Stops every instance of a clip.
     Stop {
@@ -271,9 +265,16 @@ pub enum Request {
     ApplyGraph {
         base_revision: u64,
         graph: mico_graph::Graph,
-        /// Apply even if there are warnings (e.g. headphones-only clips reaching the call).
+        /// Apply even if there are warnings.
         #[serde(default)]
         accept_warnings: bool,
+    },
+    /// Changes a node's live settings (level, on/off, pan, name, text) without a new
+    /// revision. Replies with the graph.
+    SetNode {
+        node: String,
+        #[serde(flatten)]
+        patch: NodePatch,
     },
     SetLevel {
         target: Target,
@@ -439,7 +440,8 @@ pub struct ClipInfo {
     pub file: String,
     pub gain_db: f32,
     pub retrigger: RetriggerName,
-    pub route: RouteName,
+    /// The Soundboard node the clip plays out of.
+    pub board: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,10 +516,10 @@ pub struct Meters {
     /// Per effect: input and output levels and its own meters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectMeters>,
-    /// Summed output levels before any outgoing cable gain, keyed by Mix node ID.
+    /// Summed signal of each Mixer, Mico Mic and Output after its level, keyed by node ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mixes: std::collections::BTreeMap<String, MeterPair>,
-    /// Level contributed by each incoming Mix cable, keyed by cable ID.
+    /// Level contributed by each cable into a sum, keyed by cable ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mix_inputs: std::collections::BTreeMap<String, MeterPair>,
     /// Routing ports whose levels cannot be read from the mix and effect meters.
@@ -745,12 +747,26 @@ mod tests {
             playback: 3,
             action: Transport::Seek { secs: 61.5 },
         });
-        roundtrip_req(Request::Transport {
-            playback: 3,
-            action: Transport::Route {
-                route: RouteName::Monitor,
+        roundtrip_req(Request::SetNode {
+            node: "board".into(),
+            patch: NodePatch {
+                enabled: Some(false),
+                gain_db: Some(f32::NEG_INFINITY),
+                label: Some(None),
+                ..NodePatch::default()
             },
         });
+        let line = r#"{"type":"set_node","node":"mic","gain_db":-3.0}"#;
+        assert_eq!(
+            serde_json::from_str::<Request>(line).unwrap(),
+            Request::SetNode {
+                node: "mic".into(),
+                patch: NodePatch {
+                    gain_db: Some(-3.0),
+                    ..NodePatch::default()
+                }
+            }
+        );
         let line = encode(&RequestEnvelope {
             v: 1,
             id: 1,
@@ -777,7 +793,7 @@ mod tests {
                 duration_secs: 3600.0,
                 looping: true,
                 gain_db: -3.0,
-                route: RouteName::Both,
+                board: "board".into(),
                 underruns: 0,
             }],
         });
@@ -807,12 +823,12 @@ mod tests {
         roundtrip_req(Request::Play {
             clip: "airhorn".into(),
             gain_db: Some(-3.0),
-            route: Some(RouteName::Mic),
+            board: Some("board-private".into()),
         });
         roundtrip_req(Request::Play {
             clip: "x".into(),
             gain_db: None,
-            route: None,
+            board: None,
         });
         roundtrip_req(Request::SetMute {
             target: MuteTarget::Mic,
@@ -852,7 +868,7 @@ mod tests {
                 req: Request::Play {
                     clip: "airhorn".into(),
                     gain_db: None,
-                    route: None,
+                    board: None,
                 },
             }),
             encode(&RequestEnvelope {

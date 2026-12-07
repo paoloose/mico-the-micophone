@@ -13,7 +13,7 @@ What the tests cover, cheapest first:
 | Where | What | Needs |
 |---|---|---|
 | `crates/mico-core/tests` | engine: unit, property (block-size invariance, limiter), golden audio (`MICO_BLESS=1` regenerates) | nothing |
-| `crates/mico-soundboard/tests` | soundboard against a real engine: import, load, play, routes, rename, remove | nothing |
+| `crates/mico-soundboard/tests` | soundboard against a real engine: import, load, play, boards, rename, remove | nothing |
 | `crates/mico-fx-host/tests`, `crates/mico-fx/tests` | plugin formats, effects chain, bridge, crash/hang recovery | nothing (builds test plugins) |
 | `crates/mico-daemon/tests/pipewire.rs` | the real daemon against a **private** PipeWire with a fake mic | PipeWire tools (`pipewire`, `wireplumber`, `pw-cat`); skipped otherwise |
 | `crates/mico-gui/tests/ui.rs` | the window against a mock daemon (fast, every widget) | nothing |
@@ -33,7 +33,7 @@ then verifies that two instances stream from different positions. It needs rough
 750 MB of temporary storage. The ordinary suite also tests the same read pattern
 with a sparse PCM cache. `streamed_playback_instances_keep_independent_transport`
 uses a private PipeWire stack and tests reconnect, seek, pause, resume, loop, gain,
-route and stop. Set `MICO_CLI_BIN` to the absolute path of a debug `mico` binary
+boards and stop. Set `MICO_CLI_BIN` to the absolute path of a debug `mico` binary
 to verify the CLI listing and transport commands on that same private stack.
 
 CLI playback controls use the instance IDs from `mico playing`. A plain `mico stop`
@@ -45,7 +45,6 @@ mico transport 1 pause
 mico transport 1 seek 315.5
 mico transport 1 loop on
 mico transport 1 gain -8
-mico transport 1 route monitor
 mico transport 1 resume
 mico transport 1 stop
 mico cancel-import "Long clip"

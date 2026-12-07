@@ -1,5 +1,5 @@
 //! Control and inspect individual soundboard playback instances.
-use mico_ipc::{Client, PlaybackId, PlaybackState, Request, Response, RouteName, Transport};
+use mico_ipc::{Client, PlaybackId, PlaybackState, Request, Response, Transport};
 
 use crate::args::{LoopArg, TransportCmd};
 use crate::{Failure, Res, fmt_db, print_json};
@@ -27,11 +27,6 @@ pub(crate) fn playing(client: &mut Client, json: bool) -> Res<()> {
                 PlaybackState::Buffering => "buffering",
                 PlaybackState::Stopping => "stopping",
             };
-            let route = match p.route {
-                RouteName::Mic => "call",
-                RouteName::Monitor => "headphones",
-                RouteName::Both => "call + headphones",
-            };
             println!(
                 "{:>4}  {}  {:.1}/{:.1} s  {}  {}  {}{}",
                 p.id,
@@ -40,7 +35,7 @@ pub(crate) fn playing(client: &mut Client, json: bool) -> Res<()> {
                 p.duration_secs,
                 state,
                 fmt_db(p.gain_db),
-                route,
+                p.board,
                 if p.looping { "  loop" } else { "" }
             );
         }
@@ -66,9 +61,6 @@ pub(crate) fn transport(
         },
         TransportCmd::Gain { db } if db.is_finite() => Transport::Gain { db },
         TransportCmd::Gain { .. } => return Err(Failure::Usage("gain must be finite".into())),
-        TransportCmd::Route { route } => Transport::Route {
-            route: route.into(),
-        },
         TransportCmd::Stop => Transport::Stop,
     };
     let Response::Playbacks { playbacks } =

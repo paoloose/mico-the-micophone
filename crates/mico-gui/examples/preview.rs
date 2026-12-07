@@ -13,7 +13,7 @@ use std::time::Instant;
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
     ClipInfo, Device, EffectInfo, EffectMeters, EffectStatus, Event, Level, MeterPair, Meters,
-    ParamInfo, ParamKind, Request, Response, RetriggerName, RouteName, Status, Target, Widget,
+    ParamInfo, ParamKind, Request, Response, RetriggerName, Status, Target, Widget,
 };
 
 struct Fake {
@@ -51,7 +51,7 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
         file: format!("{id}.wav"),
         gain_db: 0.0,
         retrigger: RetriggerName::Overlap,
-        route: RouteName::Both,
+        board: "board".into(),
         hotkey: None,
         color: color.map(Into::into),
         duration_secs: secs,
@@ -68,17 +68,10 @@ impl Fake {
         let mut graph = mico_graph::default_graph();
         if !self.has("nofx") {
             for (index, effect) in effects().into_iter().enumerate() {
-                let node = mico_graph::Node::new(
-                    effect.id,
-                    mico_graph::NodeKind::Plugin {
-                        plugin: effect.plugin,
-                        source: None,
-                        sidechain: false,
-                        enabled: effect.enabled,
-                        params: Default::default(),
-                    },
-                )
-                .labelled(&effect.name);
+                let mut node =
+                    mico_graph::Node::new(effect.id, mico_graph::NodeKind::plugin(effect.plugin))
+                        .labelled(&effect.name);
+                node.enabled = effect.enabled;
                 mico_graph::chain_insert(&mut graph, index, node).unwrap();
             }
         }
@@ -97,7 +90,7 @@ impl Fake {
             graph.links.push(mico_graph::Link::new(
                 "browser-call",
                 ("browser", "out"),
-                (mico_graph::CALL_MIX, "in"),
+                (mico_graph::CALL, "in"),
             ));
         }
         mico_ipc::GraphInfo {
@@ -312,7 +305,7 @@ impl DaemonLink for Fake {
                     duration_secs: 125.0,
                     looping: false,
                     gain_db: -3.0,
-                    route: RouteName::Monitor,
+                    board: "board".into(),
                     underruns: 0,
                 }],
             }));
@@ -360,14 +353,14 @@ impl DaemonLink for Fake {
             .into(),
             mixes: [
                 (
-                    mico_graph::CALL_MIX.into(),
+                    mico_graph::CALL.into(),
                     MeterPair {
                         peak: mic + 7.0,
                         rms: mic + 1.0,
                     },
                 ),
                 (
-                    mico_graph::HEADPHONES_MIX.into(),
+                    mico_graph::HEADPHONES.into(),
                     MeterPair {
                         peak: mic + 4.0,
                         rms: mic - 2.0,
@@ -395,13 +388,6 @@ impl DaemonLink for Fake {
                     MeterPair {
                         peak: -25.0,
                         rms: -29.0 + 3.0 * (t * 2.3).sin(),
-                    },
-                ),
-                (
-                    mico_graph::HEAR_MYSELF.into(),
-                    MeterPair {
-                        peak: mic,
-                        rms: mic - 6.0,
                     },
                 ),
             ]

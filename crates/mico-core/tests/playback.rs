@@ -1,4 +1,4 @@
-//! Playback instances: per-instance transport (pause, seek, loop, gain, route, stop),
+//! Playback instances: per-instance transport (pause, seek, loop, gain, stop),
 //! overlapping instances of one clip, playheads, and streamed sources.
 
 mod common;
@@ -8,8 +8,8 @@ use std::sync::Arc;
 use common::*;
 use mico_core::clip::{ClipData, ClipId};
 use mico_core::engine::{
-    Command, EngineConfig, Event, PAUSE_FADE_FRAMES, PlaybackOp, Playhead, Retrigger, Route,
-    SEEK_FADE_FRAMES, Source, VoiceKey, new_engine,
+    Command, Event, PAUSE_FADE_FRAMES, PlaybackOp, Playhead, Retrigger, SEEK_FADE_FRAMES, Source,
+    VoiceKey,
 };
 use mico_core::stream::{CHUNK_FRAMES, Chunk, StreamFiller, stream_channel};
 
@@ -17,7 +17,7 @@ const LAT: usize = 72; // default limiter lookahead
 const AMP: f32 = 0.25;
 
 fn harness() -> Harness {
-    Harness::new(new_engine(EngineConfig::default()))
+    engine_with(unity())
 }
 
 fn play(key: u64, playback: u64, source: Source, retrigger: Retrigger) -> Command {
@@ -27,7 +27,7 @@ fn play(key: u64, playback: u64, source: Source, retrigger: Retrigger) -> Comman
         source,
         gain: 1.0,
         retrigger,
-        route: Route::BOTH,
+        board: 0,
     }
 }
 
@@ -189,16 +189,15 @@ fn overlapping_instances_of_one_clip_are_controlled_independently() {
     assert_eq!(p[1].frames, 9600);
     assert!((h.out.mic[0].last().unwrap() - AMP).abs() < 1e-5);
 
-    // gain and route per instance
+    // gain per instance
     h.send(op(11, PlaybackOp::Gain { linear: 0.5 }));
     h.send(op(10, PlaybackOp::Resume));
-    h.send(op(10, PlaybackOp::Route(Route::MONITOR_ONLY)));
     h.run_silent(4800, 128);
     let (mic, mon) = (h.out.mic[0].last().unwrap(), h.out.mon[0].last().unwrap());
-    assert!((mic - 0.5 * AMP).abs() < 1e-5, "call {mic}");
+    assert!((mic - 1.5 * AMP).abs() < 1e-5, "call {mic}");
     assert!((mon - 1.5 * AMP).abs() < 1e-5, "headphones {mon}");
     let step = max_step(&h.out.mic[0][LAT + 9600..]);
-    assert!(step < 0.002, "gain/route change clicked: {step}");
+    assert!(step < 0.002, "gain change clicked: {step}");
 
     // stop one by its playback id
     h.send(op(11, PlaybackOp::Stop));

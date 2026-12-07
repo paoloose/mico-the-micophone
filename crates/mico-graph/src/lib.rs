@@ -1,36 +1,34 @@
-//! Mico's routing graph: what the call and your headphones hear.
+//! Mico's patch: what the call and your headphones hear (ADR 0002).
 //!
 //! A [`Graph`] is a set of [`Node`]s joined by [`Link`]s from an output port to an input port.
 //! It is the persisted routing (`routing.toml`), the protocol type (`get_graph`,
 //! `apply_graph`) and what the daemon compiles into its audio engine. Node positions on the
-//! Routing canvas and the Workspace layout are presentation and live elsewhere (the window's
-//! own file), so moving a card never changes the sound.
+//! canvas are presentation and live in the window's own file, so moving a module never
+//! changes the sound.
 //!
 //! ```text
-//!  Microphone ──out──┬─► [Plugin] ─► … ─┬─► Mix (call) ───────► Mico Mic
-//!                    │                  └─► Mix (headphones) ─► Headphones   ("hear myself")
-//!  Soundboard ─call──┴──────────────────────► Mix (call)
-//!             ─headphones─────────────────────► Mix (headphones)
+//!  Microphone ──────────────► Mico Mic
+//!  Soundboard ──┬───────────► Mico Mic
+//!               └───────────► Headphones
 //! ```
 //!
 //! Rules (checked by [`validate`]):
-//! - Exactly one Microphone, Soundboard, Mico Mic and Headphones node, with the fixed ids
-//!   [`MIC`], [`BOARD`], [`CALL`], [`HEADPHONES`].
-//! - Outputs fan out freely (splits). An input takes one link, except a Mix input, which sums
-//!   any number of links, each with its own gain (merges).
+//! - Every output feeds any number of inputs. An ordinary input takes one cable; Mixer inputs
+//!   and the outputs (Mico Mic, Output) sum any number, each cable with its own gain.
+//! - Every node has `enabled`: off mutes a source, output or utility and bypasses an effect.
+//!   Node settings (gains, pan, plugin params) live on the node.
+//! - Exactly one Mico Mic ([`CALL`]). At most one Microphone ([`MIC`]) and one Output
+//!   ([`HEADPHONES`]) until the backend opens one stream per device node. Up to
+//!   [`MAX_BOARDS`] Soundboards; each clip plays out of the board it belongs to.
 //! - No cycles; every link joins an existing output port to an existing input port.
-//! - Size limits ([`MAX_PLUGINS`], [`MAX_MIXES`], [`MAX_LINKS`]) keep the graph within the
-//!   real-time budget.
-//! - A path from the Soundboard's private `headphones` port to Mico Mic is a *warning*: it
-//!   would put headphones-only clips on the call. The daemon applies such a graph only when
-//!   the client confirms it.
+//! - Size limits keep the graph within the real-time budget.
 //!
-//! Channels: the Microphone is mono, every other port stereo. Mono into stereo is duplicated;
-//! stereo into a mono input (none exist yet) would be averaged.
+//! Channels: the Microphone is mono, every other port stereo. Mono into stereo is duplicated.
 //!
 //! The *default mic chain* ([`mic_chain`]) is the run of Plugin nodes that starts at the
 //! Microphone; the legacy `mico fx` commands edit it ([`chain_insert`], [`chain_remove`],
-//! [`chain_move`]).
+//! [`chain_move`]). Routing files of version 1 load into these types and are converted by
+//! [`migrate_v1`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -38,48 +36,61 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Version of the routing file format.
-pub const ROUTING_VERSION: u32 = 1;
+pub const ROUTING_VERSION: u32 = 2;
 
+/// The Microphone (singleton for now).
 pub const MIC: &str = "mic";
+/// The default Soundboard.
 pub const BOARD: &str = "board";
+/// Mico Mic, what apps record.
 pub const CALL: &str = "call";
+/// The device Output (singleton for now), "Headphones" by default.
 pub const HEADPHONES: &str = "headphones";
-pub const CALL_MIX: &str = "call-mix";
-pub const HEADPHONES_MIX: &str = "headphones-mix";
-/// The default "hear myself" link (Microphone or last mic effect → headphones mix).
-pub const HEAR_MYSELF: &str = "hear-myself";
+/// The board that migration creates for clips that played only in your headphones.
+pub const BOARD_PRIVATE: &str = "board-private";
+/// The board that migration creates for clips that played only on the call.
+pub const BOARD_CALL_ONLY: &str = "board-call";
 
 pub const MAX_PLUGINS: usize = 16;
 pub const MAX_MIXES: usize = 16;
 pub const MAX_VOCODERS: usize = 8;
 pub const MAX_APPLICATIONS: usize = 16;
-pub const MAX_LINKS: usize = 96;
-/// Gains on links are clamped to this range (dB); -inf (`null` in JSON) is silence.
-pub const MAX_LINK_GAIN_DB: f32 = 24.0;
+pub const MAX_BOARDS: usize = 8;
+/// Gain, Pan and Meter nodes together.
+pub const MAX_UTILITIES: usize = 32;
+pub const MAX_NOTES: usize = 64;
+pub const MAX_LINKS: usize = 128;
+/// Gains (cables and nodes) are at most this (dB); -inf (`null` in JSON) is silence.
+pub const MAX_GAIN_DB: f32 = 24.0;
+/// Kept for clients of protocol 1.x.
+pub const MAX_LINK_GAIN_DB: f32 = MAX_GAIN_DB;
 
 /// What a node does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeKind {
-    /// Your real microphone after its input level and mute. Output `out` (mono).
-    Microphone,
-    /// Clips. Outputs `call` and `headphones` (stereo): each clip goes to one or both
-    /// according to its own route, after the clip levels.
-    Soundboard,
+    /// Your real microphone after its level. Output `out` (mono).
+    Microphone {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+    },
+    /// Clips: every clip of this board, after its level. Output `out`.
+    Soundboard {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+    },
     /// Stereo playback from a desktop application. Output `out`.
     Application { application: Application },
-    /// An effect plugin run by the effects host. Input `in`, output `out`.
+    /// An effect or instrument plugin run by the effects host. Input `in` (and `sidechain`),
+    /// output `out`; an instrument (`source`) has no inputs.
     Plugin {
-        /// Plugin reference (`clap:…`, `lv2:…`, `ladspa:…`).
+        /// Plugin reference (`clap:…`, `lv2:…`, `ladspa:…`, `vst3:…`).
         plugin: String,
         /// Persisted port layout so an unavailable plugin keeps its routing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<bool>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sidechain: bool,
-        /// Off = bypassed (audio passes through unprocessed).
-        #[serde(default = "yes")]
-        enabled: bool,
         /// Control values by key. Live changes update these without a new revision.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         params: BTreeMap<String, f32>,
@@ -89,12 +100,38 @@ pub enum NodeKind {
         #[serde(flatten)]
         settings: VocoderSettings,
     },
-    /// Sums any number of links into `in`; output `out`.
+    /// Sums any number of cables into `in`; output `out`.
     Mix,
-    /// What apps hear as Mico Mic: master level, then the safety limiter. Input `in`.
-    MicoMic,
-    /// Your headphones: monitor level, then a limiter. Input `in`.
-    Headphones,
+    /// A level. Input `in`, output `out`.
+    Gain {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+    },
+    /// Stereo balance, -1 (left) to 1 (right). Input `in`, output `out`.
+    Pan {
+        #[serde(default)]
+        pan: f32,
+    },
+    /// Shows the level of its input. Input `in`.
+    Meter,
+    /// A comment on the canvas. No ports, no sound.
+    Note {
+        #[serde(default)]
+        text: String,
+    },
+    /// What apps hear as Mico Mic: the sum of its cables, its level, then the safety
+    /// limiter. Input `in` (any number of cables).
+    MicoMic {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+    },
+    /// A playback device (your headphones): the sum of its cables, its level, then a
+    /// limiter. Input `in` (any number of cables).
+    #[serde(alias = "headphones")]
+    Output {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+    },
 }
 
 /// The band count and the center frequencies of the first and last filters.
@@ -131,21 +168,101 @@ impl Default for VocoderSettings {
     }
 }
 
+/// Where a node kind is offered (spawn menu) and how it is colored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Group {
+    Inputs,
+    Sources,
+    Effects,
+    Utilities,
+    Outputs,
+}
+
 fn yes() -> bool {
     true
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 impl NodeKind {
+    pub const fn microphone() -> Self {
+        Self::Microphone { gain_db: 0.0 }
+    }
+
+    pub const fn soundboard() -> Self {
+        Self::Soundboard { gain_db: 0.0 }
+    }
+
+    pub const fn mico_mic() -> Self {
+        Self::MicoMic { gain_db: 0.0 }
+    }
+
+    pub const fn output() -> Self {
+        Self::Output { gain_db: 0.0 }
+    }
+
+    pub const fn gain() -> Self {
+        Self::Gain { gain_db: 0.0 }
+    }
+
+    pub fn plugin(plugin: impl Into<String>) -> Self {
+        Self::Plugin {
+            plugin: plugin.into(),
+            source: None,
+            sidechain: false,
+            params: BTreeMap::new(),
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
-            NodeKind::Microphone => "Microphone",
-            NodeKind::Soundboard => "Soundboard",
+            NodeKind::Microphone { .. } => "Microphone",
+            NodeKind::Soundboard { .. } => "Soundboard",
             NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
-            NodeKind::Mix => "Mix",
+            NodeKind::Mix => "Mixer",
+            NodeKind::Gain { .. } => "Gain",
+            NodeKind::Pan { .. } => "Pan",
+            NodeKind::Meter => "Meter",
+            NodeKind::Note { .. } => "Note",
             NodeKind::Vocoder { .. } => "Vocoder",
-            NodeKind::MicoMic => "Mico Mic",
-            NodeKind::Headphones => "Headphones",
+            NodeKind::MicoMic { .. } => "Mico Mic",
+            NodeKind::Output { .. } => "Output",
+        }
+    }
+
+    /// Prefix of generated node ids.
+    pub fn id_prefix(&self) -> &'static str {
+        match self {
+            NodeKind::Microphone { .. } => MIC,
+            NodeKind::Soundboard { .. } => BOARD,
+            NodeKind::Application { .. } => "app",
+            NodeKind::Plugin { .. } => "plugin",
+            NodeKind::Mix => "mix",
+            NodeKind::Gain { .. } => "gain",
+            NodeKind::Pan { .. } => "pan",
+            NodeKind::Meter => "meter",
+            NodeKind::Note { .. } => "note",
+            NodeKind::Vocoder { .. } => "vocoder",
+            NodeKind::MicoMic { .. } => CALL,
+            NodeKind::Output { .. } => "output",
+        }
+    }
+
+    pub fn group(&self) -> Group {
+        match self {
+            NodeKind::Microphone { .. } | NodeKind::Application { .. } => Group::Inputs,
+            NodeKind::Soundboard { .. } => Group::Sources,
+            NodeKind::Plugin { .. } if self.is_plugin_source() => Group::Sources,
+            NodeKind::Plugin { .. } | NodeKind::Vocoder { .. } => Group::Effects,
+            NodeKind::Mix
+            | NodeKind::Gain { .. }
+            | NodeKind::Pan { .. }
+            | NodeKind::Meter
+            | NodeKind::Note { .. } => Group::Utilities,
+            NodeKind::MicoMic { .. } | NodeKind::Output { .. } => Group::Outputs,
         }
     }
 
@@ -159,6 +276,33 @@ impl NodeKind {
         }
     }
 
+    /// The node's own level, for kinds that have one.
+    pub fn gain_db(&self) -> Option<f32> {
+        match *self {
+            NodeKind::Microphone { gain_db }
+            | NodeKind::Soundboard { gain_db }
+            | NodeKind::Gain { gain_db }
+            | NodeKind::MicoMic { gain_db }
+            | NodeKind::Output { gain_db } => Some(gain_db),
+            _ => None,
+        }
+    }
+
+    /// Sets the node's own level; false if this kind has none.
+    pub fn set_gain_db(&mut self, db: f32) -> bool {
+        match self {
+            NodeKind::Microphone { gain_db }
+            | NodeKind::Soundboard { gain_db }
+            | NodeKind::Gain { gain_db }
+            | NodeKind::MicoMic { gain_db }
+            | NodeKind::Output { gain_db } => {
+                *gain_db = db;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Input ports.
     pub fn inputs(&self) -> &'static [PortSpec] {
         const IN: PortSpec = PortSpec {
@@ -166,13 +310,16 @@ impl NodeKind {
             channels: 2,
             multi: false,
         };
-        const MIX_IN: PortSpec = PortSpec {
+        const SUM: PortSpec = PortSpec {
             name: "in",
             channels: 2,
             multi: true,
         };
         match self {
-            NodeKind::Microphone | NodeKind::Soundboard | NodeKind::Application { .. } => &[],
+            NodeKind::Microphone { .. }
+            | NodeKind::Soundboard { .. }
+            | NodeKind::Application { .. }
+            | NodeKind::Note { .. } => &[],
             NodeKind::Plugin { .. } if self.is_plugin_source() => &[],
             NodeKind::Plugin {
                 sidechain: true, ..
@@ -183,7 +330,7 @@ impl NodeKind {
                     ..IN
                 },
             ],
-            NodeKind::Mix => &[MIX_IN],
+            NodeKind::Mix | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => &[SUM],
             NodeKind::Vocoder { .. } => &[
                 PortSpec {
                     name: "voice",
@@ -194,11 +341,14 @@ impl NodeKind {
                     ..IN
                 },
             ],
-            NodeKind::Plugin { .. } | NodeKind::MicoMic | NodeKind::Headphones => &[IN],
+            NodeKind::Plugin { .. }
+            | NodeKind::Gain { .. }
+            | NodeKind::Pan { .. }
+            | NodeKind::Meter => &[IN],
         }
     }
 
-    /// Output ports.
+    /// Output ports. Every output feeds any number of cables.
     pub fn outputs(&self) -> &'static [PortSpec] {
         const OUT: PortSpec = PortSpec {
             name: "out",
@@ -206,37 +356,31 @@ impl NodeKind {
             multi: true,
         };
         match self {
-            NodeKind::Microphone => &[PortSpec {
+            NodeKind::Microphone { .. } => &[PortSpec {
                 name: "out",
                 channels: 1,
                 multi: true,
             }],
-            NodeKind::Soundboard => &[
-                PortSpec {
-                    name: "call",
-                    channels: 2,
-                    multi: true,
-                },
-                PortSpec {
-                    name: "headphones",
-                    channels: 2,
-                    multi: true,
-                },
-            ],
-            NodeKind::Plugin { .. }
+            NodeKind::Soundboard { .. }
+            | NodeKind::Plugin { .. }
             | NodeKind::Mix
+            | NodeKind::Gain { .. }
+            | NodeKind::Pan { .. }
             | NodeKind::Vocoder { .. }
             | NodeKind::Application { .. } => &[OUT],
-            NodeKind::MicoMic | NodeKind::Headphones => &[],
+            NodeKind::Meter
+            | NodeKind::Note { .. }
+            | NodeKind::MicoMic { .. }
+            | NodeKind::Output { .. } => &[],
         }
     }
 
-    fn singleton_id(&self) -> Option<&'static str> {
+    /// The id a node of this kind must have, for kinds limited to one.
+    pub fn singleton_id(&self) -> Option<&'static str> {
         match self {
-            NodeKind::Microphone => Some(MIC),
-            NodeKind::Soundboard => Some(BOARD),
-            NodeKind::MicoMic => Some(CALL),
-            NodeKind::Headphones => Some(HEADPHONES),
+            NodeKind::Microphone { .. } => Some(MIC),
+            NodeKind::MicoMic { .. } => Some(CALL),
+            NodeKind::Output { .. } => Some(HEADPHONES),
             _ => None,
         }
     }
@@ -287,9 +431,12 @@ pub struct Node {
     pub id: String,
     #[serde(flatten)]
     pub kind: NodeKind,
-    /// Name shown instead of the kind's (e.g. "Call mix").
+    /// Name shown instead of the kind's (e.g. "Headphones").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Off mutes a source, output or utility and bypasses an effect. A live setting.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
 }
 
 impl Node {
@@ -298,6 +445,7 @@ impl Node {
             id: id.into(),
             kind,
             label: None,
+            enabled: true,
         }
     }
 
@@ -355,11 +503,11 @@ impl<'de> Deserialize<'de> for Endpoint {
     }
 }
 
-/// A mixer level bound to a link instead of a node.
+/// A mixer level bound to a link in routing version 1 (read only by [`migrate_v1`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkLevel {
-    /// The "hear myself" level (`mico level mic_to_monitor`).
+    /// The v1 "hear myself" level.
     MicToMonitor,
 }
 
@@ -368,11 +516,12 @@ pub struct Link {
     pub id: String,
     pub from: Endpoint,
     pub to: Endpoint,
-    /// Gain of this cable (dB; `null` = silence). Applied on top of any bound level.
+    /// Gain of this cable (dB; `null` = silence).
     #[serde(default, with = "db_or_null")]
     pub gain_db: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub level: Option<LinkLevel>,
+    /// Version 1 only; [`migrate_v1`] folds it into `gain_db`.
+    #[serde(default, rename = "level", skip_serializing)]
+    pub v1_level: Option<LinkLevel>,
 }
 
 impl Link {
@@ -382,8 +531,22 @@ impl Link {
             from: Endpoint::new(from.0, from.1),
             to: Endpoint::new(to.0, to.1),
             gain_db: 0.0,
-            level: None,
+            v1_level: None,
         }
+    }
+
+    pub fn with_gain(mut self, db: f32) -> Self {
+        self.gain_db = db;
+        self
+    }
+}
+
+/// Adds two levels in dB, where -inf is silence.
+pub fn add_db(a: f32, b: f32) -> f32 {
+    if a.is_finite() && b.is_finite() {
+        a + b
+    } else {
+        f32::NEG_INFINITY
     }
 }
 
@@ -410,8 +573,9 @@ mod db_or_null {
 /// The routing graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
-    /// Bumped by the daemon on every structural change (nodes, links, gains). Live control
-    /// changes (plugin params, bypass) keep it. `apply_graph` names the revision it edits.
+    /// Bumped by the daemon on every structural change (nodes, links, cable gains). Live
+    /// settings ([`Graph::structure`] leaves them out) keep it. `apply_graph` names the
+    /// revision it edits.
     #[serde(default)]
     pub revision: u64,
     #[serde(default, rename = "node")]
@@ -433,6 +597,10 @@ impl Graph {
         self.links.iter().find(|l| l.id == id)
     }
 
+    pub fn link_mut(&mut self, id: &str) -> Option<&mut Link> {
+        self.links.iter_mut().find(|l| l.id == id)
+    }
+
     /// Links leaving `node` (any port).
     pub fn links_from<'a>(&'a self, node: &'a str) -> impl Iterator<Item = &'a Link> + 'a {
         self.links.iter().filter(move |l| l.from.node == node)
@@ -448,6 +616,13 @@ impl Graph {
         self.nodes
             .iter()
             .filter(|n| matches!(n.kind, NodeKind::Plugin { .. }))
+    }
+
+    /// Soundboard nodes in graph order.
+    pub fn boards(&self) -> impl Iterator<Item = &Node> {
+        self.nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Soundboard { .. }))
     }
 
     /// An unused link id (`link-<n>`).
@@ -467,6 +642,88 @@ impl Graph {
             .map(|n| format!("{prefix}-{n}"))
             .find(|id| self.node(id).is_none())
             .expect("unbounded")
+    }
+
+    /// Adds `kind` unconnected and returns its id: the kind's fixed id for singletons,
+    /// otherwise a new one from its prefix.
+    pub fn add_node(&mut self, kind: NodeKind) -> String {
+        let id = match kind.singleton_id() {
+            Some(id) if self.node(id).is_none() => id.to_string(),
+            _ => self.new_node_id(kind.id_prefix()),
+        };
+        self.nodes.push(Node::new(&id, kind));
+        id
+    }
+
+    /// Connects `from` to `to` and returns the cable's id. An input that takes one cable
+    /// loses its previous one; an existing identical cable is reused.
+    pub fn connect(&mut self, from: &Endpoint, to: &Endpoint) -> String {
+        if let Some(l) = self.links.iter().find(|l| &l.from == from && &l.to == to) {
+            return l.id.clone();
+        }
+        let multi = self
+            .node(&to.node)
+            .and_then(|n| n.kind.inputs().iter().find(|p| p.name == to.port))
+            .is_some_and(|p| p.multi);
+        if !multi {
+            self.links.retain(|l| &l.to != to);
+        }
+        let id = self.new_link_id();
+        self.links.push(Link {
+            id: id.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            gain_db: 0.0,
+            v1_level: None,
+        });
+        id
+    }
+
+    /// Removes node `id` and its cables. An effect that had an input is bridged: what it fed
+    /// is fed from its input instead, so removing it keeps the signal flowing.
+    pub fn remove_node(&mut self, id: &str) -> Option<Node> {
+        let i = self.nodes.iter().position(|n| n.id == id)?;
+        let bridge = matches!(
+            self.nodes[i].kind,
+            NodeKind::Plugin { .. } | NodeKind::Gain { .. } | NodeKind::Pan { .. }
+        );
+        let input = bridge
+            .then(|| {
+                self.links_to(id)
+                    .find(|l| l.to.port == "in")
+                    .map(|l| l.from.clone())
+            })
+            .flatten();
+        self.links.retain(|l| l.to.node != id);
+        match input {
+            Some(from) => {
+                for l in self.links.iter_mut().filter(|l| l.from.node == id) {
+                    l.from = from.clone();
+                }
+            }
+            None => self.links.retain(|l| l.from.node != id),
+        }
+        Some(self.nodes.remove(i))
+    }
+
+    /// The graph without its live settings (node `enabled`, node gains, pan, notes, labels
+    /// and plugin params): two graphs with the same structure differ only in settings that
+    /// apply without recompiling.
+    pub fn structure(&self) -> Graph {
+        let mut s = self.clone();
+        s.revision = 0;
+        for n in &mut s.nodes {
+            n.enabled = true;
+            n.label = None;
+            n.kind.set_gain_db(0.0);
+            match &mut n.kind {
+                NodeKind::Plugin { params, .. } => params.clear(),
+                NodeKind::Pan { pan } => *pan = 0.0,
+                NodeKind::Note { text } => text.clear(),
+                _ => {}
+            }
+        }
+        s
     }
 
     /// Nodes in processing order (sources first), or the problem if there is a cycle.
@@ -558,6 +815,19 @@ impl Graph {
         }
         false
     }
+
+    /// Whether `from` is heard at node `to`: every node on the way is enabled (bypassed
+    /// effects pass audio) and every cable and node level is above silence.
+    pub fn audible(&self, from: &Endpoint, to: &str) -> bool {
+        let open = |id: &str| {
+            self.node(id).is_some_and(|n| {
+                let bypass = matches!(n.kind, NodeKind::Plugin { .. });
+                (n.enabled || bypass) && n.kind.gain_db().is_none_or(f32::is_finite)
+            })
+        };
+        open(&from.node)
+            && self.reaches_through(from, to, |l| l.gain_db.is_finite() && open(&l.to.node))
+    }
 }
 
 /// How bad a [`Problem`] is.
@@ -588,7 +858,7 @@ pub enum ProblemCode {
     BadLevel,
     BadVocoder,
     TooLarge,
-    /// Headphones-only audio would reach Mico Mic.
+    /// Headphones-only audio would reach Mico Mic (routing version 1 only).
     PrivateToCall,
     /// The draft was made from an older revision.
     Stale,
@@ -637,18 +907,22 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+fn bad_gain(db: f32) -> bool {
+    db.is_nan() || db > MAX_GAIN_DB
+}
+
 /// Every problem with `g`, errors first. Empty means it can be applied as is.
 pub fn validate(g: &Graph) -> Vec<Problem> {
     use ProblemCode as C;
     let mut out = Vec::new();
     let mut ids = BTreeSet::new();
-    let mut applications = 0;
+    let count = |f: fn(&NodeKind) -> bool| g.nodes.iter().filter(|n| f(&n.kind)).count();
     for n in &g.nodes {
-        if let NodeKind::Application { application } = &n.kind {
-            applications += 1;
-            if application.id.trim().is_empty()
-                || application.id.len() > 512
-                || application.name.trim().is_empty()
+        match &n.kind {
+            NodeKind::Application { application }
+                if application.id.trim().is_empty()
+                    || application.id.len() > 512
+                    || application.name.trim().is_empty() =>
             {
                 out.push(err(
                     C::BadApplication,
@@ -657,22 +931,37 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                     "invalid application id".into(),
                 ));
             }
+            NodeKind::Vocoder { settings } if !settings.valid() => {
+                out.push(err(
+                    C::BadVocoder,
+                    Some(&n.id),
+                    None,
+                    format!(
+                        "Choose {}–{} bands and frequencies {}–{} Hz, at least {} Hz apart",
+                        VocoderSettings::MIN_BANDS,
+                        VocoderSettings::MAX_BANDS,
+                        VocoderSettings::MIN_HZ,
+                        VocoderSettings::MAX_HZ,
+                        VocoderSettings::MIN_SPAN_HZ,
+                    ),
+                ));
+            }
+            NodeKind::Pan { pan } if !(-1.0..=1.0).contains(pan) => {
+                out.push(err(
+                    C::BadLevel,
+                    Some(&n.id),
+                    None,
+                    "pan must be between -1 (left) and 1 (right)".into(),
+                ));
+            }
+            _ => {}
         }
-        if let NodeKind::Vocoder { settings } = n.kind
-            && !settings.valid()
-        {
+        if n.kind.gain_db().is_some_and(bad_gain) {
             out.push(err(
-                C::BadVocoder,
+                C::BadGain,
                 Some(&n.id),
                 None,
-                format!(
-                    "Choose {}–{} bands and frequencies {}–{} Hz, at least {} Hz apart",
-                    VocoderSettings::MIN_BANDS,
-                    VocoderSettings::MAX_BANDS,
-                    VocoderSettings::MIN_HZ,
-                    VocoderSettings::MAX_HZ,
-                    VocoderSettings::MIN_SPAN_HZ,
-                ),
+                format!("'{}' level must be at most +{MAX_GAIN_DB} dB", n.title()),
             ));
         }
         if !valid_id(&n.id) {
@@ -699,65 +988,63 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                 Some(&n.id),
                 None,
                 format!(
-                    "there can be only one {} node (id '{want}')",
+                    "Mico supports one {} node for now (id '{want}')",
                     n.kind.label()
                 ),
             ));
         }
     }
-    for (kind, id) in [
-        (NodeKind::Microphone, MIC),
-        (NodeKind::Soundboard, BOARD),
-        (NodeKind::MicoMic, CALL),
-        (NodeKind::Headphones, HEADPHONES),
-    ] {
-        if !g.nodes.iter().any(|n| n.id == id && n.kind == kind) {
-            out.push(err(
-                C::MissingNode,
-                Some(id),
-                None,
-                format!("the {} node is missing", kind.label()),
-            ));
-        }
-    }
-    let plugins = g.plugins().count();
-    if plugins > MAX_PLUGINS {
-        out.push(err(
-            C::TooLarge,
-            None,
-            None,
-            format!("{plugins} plugins; Mico runs at most {MAX_PLUGINS}"),
-        ));
-    }
-    let mixes = g.nodes.iter().filter(|n| n.kind == NodeKind::Mix).count();
-    if mixes > MAX_MIXES {
-        out.push(err(
-            C::TooLarge,
-            None,
-            None,
-            format!("{mixes} mixes; Mico runs at most {MAX_MIXES}"),
-        ));
-    }
-    let vocoders = g
+    if !g
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind, NodeKind::Vocoder { .. }))
-        .count();
-    if vocoders > MAX_VOCODERS {
+        .any(|n| n.id == CALL && matches!(n.kind, NodeKind::MicoMic { .. }))
+    {
         out.push(err(
-            C::TooLarge,
+            C::MissingNode,
+            Some(CALL),
             None,
-            None,
-            format!("Mico runs at most {MAX_VOCODERS} vocoders"),
+            "the Mico Mic node is missing".into(),
         ));
     }
-    if applications > MAX_APPLICATIONS {
-        out.push(err(
-            C::TooLarge,
-            None,
-            None,
-            format!("{applications} application nodes; Mico supports at most {MAX_APPLICATIONS}"),
-        ));
+    let limits: [(usize, usize, &str); 7] = [
+        (g.plugins().count(), MAX_PLUGINS, "plugins"),
+        (count(|k| matches!(k, NodeKind::Mix)), MAX_MIXES, "mixers"),
+        (
+            count(|k| matches!(k, NodeKind::Vocoder { .. })),
+            MAX_VOCODERS,
+            "vocoders",
+        ),
+        (
+            count(|k| matches!(k, NodeKind::Application { .. })),
+            MAX_APPLICATIONS,
+            "application nodes",
+        ),
+        (g.boards().count(), MAX_BOARDS, "soundboards"),
+        (
+            count(|k| {
+                matches!(
+                    k,
+                    NodeKind::Gain { .. } | NodeKind::Pan { .. } | NodeKind::Meter
+                )
+            }),
+            MAX_UTILITIES,
+            "gain, pan and meter nodes",
+        ),
+        (
+            count(|k| matches!(k, NodeKind::Note { .. })),
+            MAX_NOTES,
+            "notes",
+        ),
+    ];
+    for (n, max, what) in limits {
+        if n > max {
+            out.push(err(
+                C::TooLarge,
+                None,
+                None,
+                format!("{n} {what}; Mico runs at most {max}"),
+            ));
+        }
     }
     if g.links.len() > MAX_LINKS {
         out.push(err(
@@ -770,7 +1057,6 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
 
     let mut link_ids = BTreeSet::new();
     let mut taken: HashMap<&Endpoint, &str> = HashMap::new();
-    let mut hear_myself = 0;
     for l in &g.links {
         let lid = Some(l.id.as_str());
         if !valid_id(&l.id) {
@@ -789,16 +1075,21 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                 format!("two cables are called '{}'", l.id),
             ));
         }
-        if l.gain_db.is_nan() || l.gain_db > MAX_LINK_GAIN_DB {
+        if bad_gain(l.gain_db) {
             out.push(err(
                 C::BadGain,
                 None,
                 lid,
-                format!("cable gain must be at most +{MAX_LINK_GAIN_DB} dB"),
+                format!("cable gain must be at most +{MAX_GAIN_DB} dB"),
             ));
         }
-        if l.level.is_some() {
-            hear_myself += 1;
+        if l.v1_level.is_some() {
+            out.push(err(
+                C::BadLevel,
+                None,
+                lid,
+                "levels bound to cables were replaced by cable gains".into(),
+            ));
         }
         if l.from.node == l.to.node {
             out.push(err(
@@ -864,36 +1155,14 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                 Some(&to.id),
                 lid,
                 format!(
-                    "'{}' already has an input (cable {other}); merge them with a Mix",
+                    "'{}' already has an input (cable {other}); merge them with a Mixer",
                     to.title()
                 ),
             ));
         }
     }
-    if hear_myself > 1 {
-        out.push(err(
-            C::BadLevel,
-            None,
-            None,
-            "only one cable can carry the hear-myself level".into(),
-        ));
-    }
     if let Err(p) = g.order() {
         out.push(p);
-    }
-    let private = Endpoint::new(BOARD, "headphones");
-    if out.is_empty() && g.reaches(&private, CALL) {
-        let link = g.links.iter().find(|l| {
-            l.from == private
-                && (l.to.node == CALL || g.reaches(&Endpoint::new(&l.to.node, "out"), CALL))
-        });
-        out.push(Problem {
-            severity: Severity::Warning,
-            code: C::PrivateToCall,
-            node: Some(BOARD.into()),
-            link: link.map(|l| l.id.clone()),
-            message: "headphones-only clips would be heard on the call".into(),
-        });
     }
     out.sort_by_key(|p| std::cmp::Reverse(p.severity));
     out
@@ -906,36 +1175,21 @@ pub fn applicable(problems: &[Problem], accept_warnings: bool) -> bool {
         .all(|p| p.severity == Severity::Warning && accept_warnings)
 }
 
-/// The graph of a fresh install: the mic and the clips' `call` send into Mico Mic, the
-/// clips' `headphones` send and "hear myself" into the headphones.
+/// The patch of a fresh install: the microphone and the clips into Mico Mic, the clips into
+/// your headphones.
 pub fn default_graph() -> Graph {
-    let mut hear = Link::new(HEAR_MYSELF, (MIC, "out"), (HEADPHONES_MIX, "in"));
-    hear.level = Some(LinkLevel::MicToMonitor);
     Graph {
         revision: 1,
         nodes: vec![
-            Node::new(MIC, NodeKind::Microphone),
-            Node::new(BOARD, NodeKind::Soundboard),
-            Node::new(CALL_MIX, NodeKind::Mix).labelled("Call mix"),
-            Node::new(HEADPHONES_MIX, NodeKind::Mix).labelled("Headphones mix"),
-            Node::new(CALL, NodeKind::MicoMic),
-            Node::new(HEADPHONES, NodeKind::Headphones),
+            Node::new(MIC, NodeKind::microphone()),
+            Node::new(BOARD, NodeKind::soundboard()),
+            Node::new(CALL, NodeKind::mico_mic()),
+            Node::new(HEADPHONES, NodeKind::output()).labelled("Headphones"),
         ],
         links: vec![
-            Link::new("mic-call", (MIC, "out"), (CALL_MIX, "in")),
-            Link::new("board-call", (BOARD, "call"), (CALL_MIX, "in")),
-            Link::new("call-out", (CALL_MIX, "out"), (CALL, "in")),
-            Link::new(
-                "board-headphones",
-                (BOARD, "headphones"),
-                (HEADPHONES_MIX, "in"),
-            ),
-            hear,
-            Link::new(
-                "headphones-out",
-                (HEADPHONES_MIX, "out"),
-                (HEADPHONES, "in"),
-            ),
+            Link::new("mic-call", (MIC, "out"), (CALL, "in")),
+            Link::new("board-call", (BOARD, "out"), (CALL, "in")).with_gain(-3.0),
+            Link::new("board-headphones", (BOARD, "out"), (HEADPHONES, "in")).with_gain(-6.0),
         ],
     }
 }
@@ -949,25 +1203,232 @@ pub struct LegacyEffect {
     pub params: BTreeMap<String, f32>,
 }
 
-/// The graph that sounds like a v0.1 configuration: its mic effects in order on the default
-/// mic chain. As in v0.1, "hear myself" plays the processed voice when there are effects.
-pub fn from_legacy(effects: &[LegacyEffect]) -> Graph {
-    let mut g = default_graph();
+/// The mixer levels of `config.toml` before routing version 2 (dB; -inf is silence).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LegacyLevels {
+    pub mic_db: f32,
+    pub mic_muted: bool,
+    pub clips_to_mic_db: f32,
+    pub clips_to_monitor_db: f32,
+    pub clips_muted: bool,
+    pub mic_to_monitor_db: f32,
+    pub master_db: f32,
+    pub monitor_db: f32,
+    pub monitor_muted: bool,
+}
+
+impl Default for LegacyLevels {
+    fn default() -> Self {
+        Self {
+            mic_db: 0.0,
+            mic_muted: false,
+            clips_to_mic_db: -3.0,
+            clips_to_monitor_db: -6.0,
+            clips_muted: false,
+            mic_to_monitor_db: f32::NEG_INFINITY,
+            master_db: 0.0,
+            monitor_db: 0.0,
+            monitor_muted: false,
+        }
+    }
+}
+
+/// Which per-clip routes the library used before routing version 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LegacyRoutes {
+    /// Some clip played only on the call (`route = "mic"`).
+    pub mic_only: bool,
+    /// Some clip played only in the headphones (`route = "monitor"`).
+    pub monitor_only: bool,
+}
+
+const V1_CALL_MIX: &str = "call-mix";
+const V1_HEADPHONES_MIX: &str = "headphones-mix";
+
+/// The default graph of routing version 1, in the current types: the starting point of a
+/// v0.1 profile, which [`from_legacy`] then migrates.
+fn v1_default_graph() -> Graph {
+    let mut hear = Link::new("hear-myself", (MIC, "out"), (V1_HEADPHONES_MIX, "in"));
+    hear.v1_level = Some(LinkLevel::MicToMonitor);
+    Graph {
+        revision: 1,
+        nodes: vec![
+            Node::new(MIC, NodeKind::microphone()),
+            Node::new(BOARD, NodeKind::soundboard()),
+            Node::new(V1_CALL_MIX, NodeKind::Mix).labelled("Call mix"),
+            Node::new(V1_HEADPHONES_MIX, NodeKind::Mix).labelled("Headphones mix"),
+            Node::new(CALL, NodeKind::mico_mic()),
+            Node::new(HEADPHONES, NodeKind::output()),
+        ],
+        links: vec![
+            Link::new("mic-call", (MIC, "out"), (V1_CALL_MIX, "in")),
+            Link::new("board-call", (BOARD, "call"), (V1_CALL_MIX, "in")),
+            Link::new("call-out", (V1_CALL_MIX, "out"), (CALL, "in")),
+            Link::new(
+                "board-headphones",
+                (BOARD, "headphones"),
+                (V1_HEADPHONES_MIX, "in"),
+            ),
+            hear,
+            Link::new(
+                "headphones-out",
+                (V1_HEADPHONES_MIX, "out"),
+                (HEADPHONES, "in"),
+            ),
+        ],
+    }
+}
+
+/// The patch that sounds like a v0.1 profile: its mic effects in order on the mic chain,
+/// with its levels and clip routes ([`migrate_v1`]). As in v0.1, "hear myself" plays the
+/// processed voice when there are effects.
+pub fn from_legacy(effects: &[LegacyEffect], levels: &LegacyLevels, routes: LegacyRoutes) -> Graph {
+    let mut g = v1_default_graph();
     for (i, e) in effects.iter().enumerate() {
-        let node = Node::new(
-            &e.id,
-            NodeKind::Plugin {
-                plugin: e.plugin.clone(),
-                source: None,
-                sidechain: false,
-                enabled: e.enabled,
-                params: e.params.clone(),
-            },
-        );
+        let mut node = Node::new(&e.id, NodeKind::plugin(&e.plugin));
+        if let NodeKind::Plugin { params, .. } = &mut node.kind {
+            params.clone_from(&e.params);
+        }
+        node.enabled = e.enabled;
         chain_insert(&mut g, i, node).expect("default graph has an unambiguous chain");
     }
+    migrate_v1(&mut g, levels, routes);
     g.revision = 1;
     g
+}
+
+/// An input that accepts one more cable at `to`: `to` itself when it sums, otherwise a new
+/// Mixer put in front of it.
+fn summing_input(g: &mut Graph, to: &Endpoint) -> Endpoint {
+    let multi = g
+        .node(&to.node)
+        .and_then(|n| n.kind.inputs().iter().find(|p| p.name == to.port))
+        .is_none_or(|p| p.multi);
+    if multi || !g.links.iter().any(|l| &l.to == to) {
+        return to.clone();
+    }
+    let id = g.add_node(NodeKind::Mix);
+    for l in g.links.iter_mut().filter(|l| &l.to == to) {
+        l.to = Endpoint::new(&id, "in");
+    }
+    let link = g.new_link_id();
+    g.links.push(Link {
+        id: link,
+        from: Endpoint::new(&id, "out"),
+        to: to.clone(),
+        gain_db: 0.0,
+        v1_level: None,
+    });
+    Endpoint::new(&id, "in")
+}
+
+/// Converts a graph of routing version 1 (loaded into these types) into version 2, with the
+/// levels that `config.toml` kept and the per-clip routes of the library:
+/// - the Soundboard's `call` and `headphones` ports become its `out`, each cable taking the
+///   matching clip level; clips that played on one side only get their own board
+///   ([`BOARD_CALL_ONLY`], [`BOARD_PRIVATE`]) wired like that side;
+/// - the cable bound to "hear myself" takes its level (and goes when it was off);
+/// - mic, master and monitor levels and mutes move onto their nodes;
+/// - the default call and headphones mixes fold into the summing outputs.
+///
+/// A graph without version-1 features comes out unchanged.
+pub fn migrate_v1(g: &mut Graph, levels: &LegacyLevels, routes: LegacyRoutes) {
+    // levels onto the nodes
+    for n in &mut g.nodes {
+        match n.kind {
+            NodeKind::Microphone { ref mut gain_db } => {
+                *gain_db = levels.mic_db;
+                n.enabled &= !levels.mic_muted;
+            }
+            NodeKind::MicoMic { ref mut gain_db } => *gain_db = levels.master_db,
+            NodeKind::Output { ref mut gain_db } => {
+                *gain_db = levels.monitor_db;
+                n.enabled &= !levels.monitor_muted;
+            }
+            NodeKind::Soundboard { .. } => n.enabled &= !levels.clips_muted,
+            _ => {}
+        }
+    }
+    if let Some(n) = g.node_mut(HEADPHONES)
+        && n.label.is_none()
+    {
+        n.label = Some("Headphones".into());
+    }
+
+    // the board's two sends become one output; each side may get its own board
+    let mut sides: [Vec<Link>; 2] = [Vec::new(), Vec::new()];
+    for l in g.links.iter_mut() {
+        let side = match (
+            g.nodes
+                .iter()
+                .find(|n| n.id == l.from.node)
+                .map(|n| &n.kind),
+            l.from.port.as_str(),
+        ) {
+            (Some(NodeKind::Soundboard { .. }), "call") => 0,
+            (Some(NodeKind::Soundboard { .. }), "headphones") => 1,
+            _ => continue,
+        };
+        let level = [levels.clips_to_mic_db, levels.clips_to_monitor_db][side];
+        l.gain_db = add_db(l.gain_db, level);
+        l.from.port = "out".into();
+        sides[side].push(l.clone());
+    }
+    for (side, wanted, id, label) in [
+        (0, routes.mic_only, BOARD_CALL_ONLY, "Call-only board"),
+        (1, routes.monitor_only, BOARD_PRIVATE, "Private board"),
+    ] {
+        if !wanted || g.node(id).is_some() {
+            continue;
+        }
+        let mut board = Node::new(id, NodeKind::soundboard()).labelled(label);
+        board.enabled = !levels.clips_muted;
+        g.nodes.push(board);
+        for l in &sides[side] {
+            let to = summing_input(g, &l.to);
+            let link = g.new_link_id();
+            g.links.push(Link {
+                id: link,
+                from: Endpoint::new(id, "out"),
+                to,
+                gain_db: l.gain_db,
+                v1_level: None,
+            });
+        }
+    }
+
+    // "hear myself" becomes an ordinary cable gain
+    for l in g.links.iter_mut().filter(|l| l.v1_level.is_some()) {
+        l.v1_level = None;
+        l.gain_db = add_db(l.gain_db, levels.mic_to_monitor_db);
+    }
+    g.links
+        .retain(|l| !(l.id == "hear-myself" && l.gain_db == f32::NEG_INFINITY));
+
+    // fold the default mixes into the outputs, which now sum
+    for mix in [V1_CALL_MIX, V1_HEADPHONES_MIX] {
+        if !g
+            .node(mix)
+            .is_some_and(|n| n.kind == NodeKind::Mix && n.enabled)
+        {
+            continue;
+        }
+        let outs: Vec<Link> = g.links_from(mix).cloned().collect();
+        let [out] = outs.as_slice() else { continue };
+        let sums = g
+            .node(&out.to.node)
+            .and_then(|n| n.kind.inputs().iter().find(|p| p.name == out.to.port))
+            .is_some_and(|p| p.multi);
+        if !sums {
+            continue;
+        }
+        for l in g.links.iter_mut().filter(|l| l.to.node == mix) {
+            l.to = out.to.clone();
+            l.gain_db = add_db(l.gain_db, out.gain_db);
+        }
+        g.links.retain(|l| l.id != out.id);
+        g.nodes.retain(|n| n.id != mix);
+    }
 }
 
 /// Why the legacy chain commands cannot edit this graph.
@@ -1043,6 +1504,11 @@ pub fn chain_insert(g: &mut Graph, index: usize, node: Node) -> Result<(), Chain
             node.id
         )));
     }
+    if g.node(MIC).is_none() {
+        return Err(ChainError::Invalid(
+            "the patch has no Microphone; add one first".into(),
+        ));
+    }
     let chain = mic_chain(g)?;
     let index = index.min(chain.len());
     let id = node.id.clone();
@@ -1080,22 +1546,12 @@ pub fn chain_insert(g: &mut Graph, index: usize, node: Node) -> Result<(), Chain
 /// Removes plugin `id` from the default mic chain, reconnecting its neighbours.
 pub fn chain_remove(g: &mut Graph, id: &str) -> Result<Node, ChainError> {
     let chain = mic_chain(g)?;
-    let Some(pos) = chain.iter().position(|c| c == id) else {
+    if !chain.iter().any(|c| c == id) {
         return Err(ChainError::NotInChain(format!(
             "'{id}' is not in the mic chain"
         )));
-    };
-    let prev = if pos == 0 {
-        MIC.to_string()
-    } else {
-        chain[pos - 1].clone()
-    };
-    g.links.retain(|l| l.to.node != id);
-    for l in g.links.iter_mut().filter(|l| l.from.node == id) {
-        l.from = Endpoint::new(&prev, "out");
     }
-    let i = g.nodes.iter().position(|n| n.id == id).expect("in chain");
-    Ok(g.nodes.remove(i))
+    Ok(g.remove_node(id).expect("in chain"))
 }
 
 /// Moves plugin `id` to `index` of the default mic chain.
@@ -1110,13 +1566,17 @@ pub fn chain_move(g: &mut Graph, id: &str, index: usize) -> Result<(), ChainErro
     Ok(())
 }
 
-/// Inserts a new plugin `node` on cable `link`: `a → b` becomes `a → node → b`.
+/// Inserts a new node with an input and an output on cable `link`: `a → b` becomes
+/// `a → node → b`.
 pub fn insert_on_link(g: &mut Graph, link: &str, node: Node) -> Result<(), ChainError> {
-    if node.kind.is_plugin_source() {
-        return Err(ChainError::Invalid(
-            "an instrument is an audio source and cannot be inserted on a cable".into(),
-        ));
-    }
+    let ports = (node.kind.inputs().first(), node.kind.outputs().first());
+    let (Some(input), Some(output)) = ports else {
+        return Err(ChainError::Invalid(format!(
+            "'{}' needs an input and an output to go on a cable",
+            node.title()
+        )));
+    };
+    let (input, output) = (input.name, output.name);
     if g.node(&node.id).is_some() {
         return Err(ChainError::Invalid(format!(
             "'{}' is already in the graph",
@@ -1128,39 +1588,23 @@ pub fn insert_on_link(g: &mut Graph, link: &str, node: Node) -> Result<(), Chain
     };
     let id = node.id.clone();
     g.nodes.push(node);
-    let to = std::mem::replace(&mut g.links[i].to, Endpoint::new(&id, "in"));
-    let mut out = Link::new(&g.new_link_id(), (&id, "out"), (&to.node, &to.port));
+    let to = std::mem::replace(&mut g.links[i].to, Endpoint::new(&id, input));
+    let mut out = Link::new(&g.new_link_id(), (&id, output), (&to.node, &to.port));
     out.to = to;
     g.links.push(out);
     Ok(())
 }
 
-/// Sends a source to Headphones while keeping any existing headphone feed.
+/// Sends a source to the Output (Headphones) unless it is heard there already.
 pub fn send_to_headphones(g: &mut Graph, from: &Endpoint) -> Result<(), ChainError> {
-    if g.reaches(from, HEADPHONES) {
-        return Ok(());
+    if g.node(HEADPHONES).is_none() {
+        return Err(ChainError::Invalid(
+            "the patch has no Headphones output".into(),
+        ));
     }
-    let feed = g.links_to(HEADPHONES).next().cloned();
-    let target = match feed {
-        None => HEADPHONES.to_owned(),
-        Some(link)
-            if g.node(&link.from.node)
-                .is_some_and(|n| n.kind == NodeKind::Mix) =>
-        {
-            link.from.node
-        }
-        Some(link) => {
-            let id = g.new_node_id(HEADPHONES_MIX);
-            insert_on_link(
-                g,
-                &link.id,
-                Node::new(&id, NodeKind::Mix).labelled("Headphones mix"),
-            )?;
-            id
-        }
-    };
-    let link = Link::new(&g.new_link_id(), (&from.node, &from.port), (&target, "in"));
-    g.links.push(link);
+    if !g.reaches(from, HEADPHONES) {
+        g.connect(from, &Endpoint::new(HEADPHONES, "in"));
+    }
     Ok(())
 }
 

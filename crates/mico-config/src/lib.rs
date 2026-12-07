@@ -16,9 +16,9 @@ pub use paths::Paths;
 pub use routing::{load_routing, save_routing};
 
 /// Current version of `config.toml`.
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 /// Current version of `library.toml`.
-pub const LIBRARY_VERSION: u32 = 3;
+pub const LIBRARY_VERSION: u32 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -54,7 +54,10 @@ pub type DeviceSetting = String;
 pub struct Config {
     pub config_version: u32,
     pub audio: AudioConfig,
-    pub mix: MixConfig,
+    /// Mixer levels before routing version 2. Since config version 4 they live on the patch's
+    /// nodes and cables; this is read once to migrate them and then removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mix: Option<MixConfig>,
     pub clips: ClipsConfig,
     pub hotkeys: HotkeysConfig,
     pub effects: EffectsConfig,
@@ -65,7 +68,7 @@ impl Default for Config {
         Self {
             config_version: CONFIG_VERSION,
             audio: AudioConfig::default(),
-            mix: MixConfig::default(),
+            mix: None,
             clips: ClipsConfig::default(),
             hotkeys: HotkeysConfig::default(),
             effects: EffectsConfig::default(),
@@ -109,7 +112,7 @@ impl Default for AudioConfig {
     }
 }
 
-/// Levels in dB; `-inf` means silent.
+/// Levels in dB before routing version 2; `-inf` means silent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MixConfig {
@@ -136,6 +139,22 @@ impl Default for MixConfig {
             master_db: 0.0,
             monitor_db: 0.0,
             monitor_muted: false,
+        }
+    }
+}
+
+impl From<&MixConfig> for mico_graph::LegacyLevels {
+    fn from(m: &MixConfig) -> Self {
+        Self {
+            mic_db: m.mic_db,
+            mic_muted: m.mic_muted,
+            clips_to_mic_db: m.clips_to_mic_db,
+            clips_to_monitor_db: m.clips_to_monitor_db,
+            clips_muted: m.clips_muted,
+            mic_to_monitor_db: m.mic_to_monitor_db,
+            master_db: m.master_db,
+            monitor_db: m.monitor_db,
+            monitor_muted: m.monitor_muted,
         }
     }
 }
@@ -245,9 +264,9 @@ pub struct ClipEntry {
     /// `restart`, `overlap` or `toggle`.
     #[serde(default = "default_retrigger")]
     pub retrigger: String,
-    /// `both`, `mic` or `monitor`.
-    #[serde(default = "default_route")]
-    pub route: String,
+    /// The Soundboard node this clip plays out of.
+    #[serde(default = "default_board", skip_serializing_if = "is_default_board")]
+    pub board: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,8 +277,12 @@ fn default_retrigger() -> String {
     "overlap".into()
 }
 
-fn default_route() -> String {
-    "both".into()
+fn default_board() -> String {
+    mico_graph::BOARD.into()
+}
+
+fn is_default_board(b: &String) -> bool {
+    b == mico_graph::BOARD
 }
 
 impl ClipEntry {
@@ -272,7 +295,7 @@ impl ClipEntry {
             file: file.into(),
             gain_db: 0.0,
             retrigger: default_retrigger(),
-            route: default_route(),
+            board: default_board(),
             hotkey: None,
             color: None,
         }
@@ -280,6 +303,16 @@ impl ClipEntry {
 }
 
 impl Library {
+    /// The per-clip routes this library used before version 4, as boards ([`load_library`]
+    /// moved one-sided clips to the migration's boards).
+    pub fn legacy_routes(&self) -> mico_graph::LegacyRoutes {
+        let uses = |b: &str| self.clips.iter().any(|c| c.board == b);
+        mico_graph::LegacyRoutes {
+            mic_only: uses(mico_graph::BOARD_CALL_ONLY),
+            monitor_only: uses(mico_graph::BOARD_PRIVATE),
+        }
+    }
+
     /// Finds a clip by id, exact name (case-insensitive) or unique name/id prefix.
     pub fn find(&self, key: &str) -> Option<&ClipEntry> {
         if let Some(c) = self.clips.iter().find(|c| c.id == key) {
@@ -331,6 +364,9 @@ const CONFIG_STEPS: &[Step] = &[
     // 2 → 3: effects moved to routing.toml. The daemon migrates `effects.mic` into the graph
     // (`load_routing`) before saving, then clears it; nothing to change in the table.
     |_t| {},
+    // 3 → 4: levels moved onto the patch. The daemon migrates `mix` into the graph
+    // (`load_routing`) before saving, then removes it.
+    |_t| {},
 ];
 const LIBRARY_STEPS: &[Step] = &[
     |_t| {},
@@ -342,6 +378,19 @@ const LIBRARY_STEPS: &[Step] = &[
                 if clip.get("retrigger").and_then(toml::Value::as_str) == Some("restart") {
                     clip.insert("retrigger".into(), toml::Value::String(default_retrigger()));
                 }
+            }
+        }
+    },
+    // 3 → 4: a clip plays out of a board; one-sided routes get the migration's boards
+    |table| {
+        if let Some(clips) = table.get_mut("clip").and_then(toml::Value::as_array_mut) {
+            for clip in clips.iter_mut().filter_map(toml::Value::as_table_mut) {
+                let board = match clip.remove("route").as_ref().and_then(toml::Value::as_str) {
+                    Some("mic") => mico_graph::BOARD_CALL_ONLY,
+                    Some("monitor") => mico_graph::BOARD_PRIVATE,
+                    _ => continue,
+                };
+                clip.insert("board".into(), toml::Value::String(board.into()));
             }
         }
     },
@@ -488,8 +537,6 @@ mod tests {
         let p = dir.path().join("config.toml");
         let c = Config::default();
         save_config(&p, &c).unwrap();
-        let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains("mic_to_monitor_db = -inf"), "{text}");
         let back = load_config(&p).unwrap();
         assert_eq!(back.value, c);
         assert!(!back.migrated && !back.created);
@@ -508,7 +555,7 @@ mod tests {
         let c = load_config(&p).unwrap().value;
         assert_eq!(c.audio.mic, "alsa_input.x");
         assert_eq!(c.audio.monitor, "default");
-        assert_eq!(c.mix, MixConfig::default());
+        assert_eq!(c.mix, None);
     }
 
     #[test]
@@ -519,7 +566,11 @@ mod tests {
         let l = load_config(&p).unwrap();
         assert!(l.migrated);
         assert_eq!(l.value.config_version, CONFIG_VERSION);
-        assert_eq!(l.value.mix.master_db, -3.0);
+        assert_eq!(l.value.mix.unwrap().master_db, -3.0);
+        // -inf levels survive until the migration reads them
+        std::fs::write(&p, "config_version = 3\n[mix]\nmic_to_monitor_db = -inf\n").unwrap();
+        let mix = load_config(&p).unwrap().value.mix.unwrap();
+        assert_eq!(mix.mic_to_monitor_db, f32::NEG_INFINITY);
     }
 
     #[test]
@@ -583,6 +634,46 @@ mod tests {
         assert_eq!(loaded.value.library_version, LIBRARY_VERSION);
         assert_eq!(loaded.value.clips[0].retrigger, "overlap");
         assert_eq!(loaded.value.clips[1].retrigger, "toggle");
+    }
+
+    #[test]
+    fn library_v3_routes_become_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.toml");
+        let clip = |id: &str, route: &str| {
+            format!(
+                "[[clip]]\nid = \"{id}\"\nname = \"{id}\"\nfile = \"{id}.wav\"\nroute = \"{route}\"\n"
+            )
+        };
+        let text = format!(
+            "library_version = 3\n{}{}{}",
+            clip("a", "both"),
+            clip("b", "mic"),
+            clip("c", "monitor")
+        );
+        std::fs::write(&path, text).unwrap();
+        let lib = load_library(&path).unwrap();
+        assert!(lib.migrated);
+        let boards: Vec<&str> = lib.value.clips.iter().map(|c| c.board.as_str()).collect();
+        assert_eq!(
+            boards,
+            [
+                mico_graph::BOARD,
+                mico_graph::BOARD_CALL_ONLY,
+                mico_graph::BOARD_PRIVATE
+            ]
+        );
+        assert_eq!(
+            lib.value.legacy_routes(),
+            mico_graph::LegacyRoutes {
+                mic_only: true,
+                monitor_only: true
+            }
+        );
+        save_library(&path, &lib.value).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("route"), "{text}");
+        assert_eq!(text.matches("board =").count(), 2, "{text}");
     }
 
     #[test]

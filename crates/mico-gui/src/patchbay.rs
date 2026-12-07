@@ -40,8 +40,7 @@ fn port_level(
     output: bool,
 ) -> Option<mico_ipc::MeterPair> {
     match node.kind {
-        NodeKind::Microphone => Some(meters.mic),
-        NodeKind::Soundboard if port.port == "call" => Some(meters.clips),
+        NodeKind::Microphone { .. } => Some(meters.mic),
         NodeKind::Mix => meters.mixes.get(&node.id).copied(),
         NodeKind::Plugin { .. } if port.port != "sidechain" => {
             let Some(effect) = meters.effects.iter().find(|effect| effect.id == node.id) else {
@@ -231,7 +230,6 @@ impl Patchbay {
                 plugin,
                 source: Some(false),
                 sidechain,
-                enabled: true,
                 params,
             },
         )
@@ -255,13 +253,11 @@ impl Patchbay {
             if !multi {
                 g.links.retain(|l| l.to != to);
             }
-            g.links.push(Link {
-                id: g.new_link_id(),
-                from,
-                to,
-                gain_db: 0.0,
-                level: None,
-            });
+            g.links.push(Link::new(
+                &g.new_link_id(),
+                (&from.node, &from.port),
+                (&to.node, &to.port),
+            ));
         });
     }
 
@@ -284,7 +280,6 @@ impl Patchbay {
                         cable.from = input.from.clone();
                         cable.gain_db =
                             (cable.gain_db + input.gain_db).min(mico_graph::MAX_LINK_GAIN_DB);
-                        cable.level = cable.level.or(input.level);
                     }
                 }
                 g.nodes.retain(|n| n.id != id);
@@ -845,33 +840,20 @@ impl MicoApp {
                                     }
                                 }
                             }
-                            NodeKind::Microphone => self.level_slider(
+                            NodeKind::Microphone { .. } => self.level_slider(
                                 ui,
                                 mico_ipc::Target::Mic,
                                 "Mic volume",
                                 -60.0..=20.0,
                             ),
-                            NodeKind::Soundboard => {
-                                self.level_slider(
-                                    ui,
-                                    mico_ipc::Target::ClipsToMic,
-                                    "Call send",
-                                    -60.0..=12.0,
-                                );
-                                self.level_slider(
-                                    ui,
-                                    mico_ipc::Target::ClipsToMonitor,
-                                    "Headphone send",
-                                    -60.0..=12.0,
-                                );
-                            }
-                            NodeKind::MicoMic => self.level_slider(
+                            NodeKind::Soundboard { .. } => {}
+                            NodeKind::MicoMic { .. } => self.level_slider(
                                 ui,
                                 mico_ipc::Target::Master,
                                 "Call output",
                                 -60.0..=12.0,
                             ),
-                            NodeKind::Headphones => {
+                            NodeKind::Output { .. } => {
                                 self.headphones_device(ui);
                                 self.level_slider(
                                     ui,
@@ -880,6 +862,10 @@ impl MicoApp {
                                     -60.0..=12.0,
                                 );
                             }
+                            NodeKind::Gain { .. }
+                            | NodeKind::Pan { .. }
+                            | NodeKind::Meter
+                            | NodeKind::Note { .. } => {}
                             NodeKind::Vocoder { settings } => {
                                 use mico_graph::VocoderSettings as Bounds;
 
@@ -936,7 +922,7 @@ impl MicoApp {
                                 {
                                     self.plugin_controls(ui, &carrier.from.node);
                                 }
-                                let call_mix = mico_graph::CALL_MIX;
+                                let call_mix = mico_graph::CALL;
                                 let voice =
                                     graph.links_to(&id).find(|link| link.to.port == "voice");
                                 let dry = voice.and_then(|voice| {
@@ -997,9 +983,8 @@ impl MicoApp {
             .chain(node.kind.outputs().iter().map(|port| (port, true)))
             .map(|(port, output)| {
                 let label = match (&node.kind, port.name) {
-                    (NodeKind::Microphone, _) => "Microphone output",
-                    (NodeKind::Soundboard, "call") => "Call send output",
-                    (NodeKind::Soundboard, _) => "Headphones send output",
+                    (NodeKind::Microphone { .. }, _) => "Microphone output",
+                    (NodeKind::Soundboard { .. }, _) => "Soundboard output",
                     (NodeKind::Application { .. }, _) => "Application output",
                     (NodeKind::Plugin { .. }, "in") => "Plugin input",
                     (NodeKind::Plugin { .. }, "sidechain") => "Sidechain input",
@@ -1009,8 +994,14 @@ impl MicoApp {
                     (NodeKind::Vocoder { .. }, _) => "Vocoded output",
                     (NodeKind::Mix, "in") => "Summed input",
                     (NodeKind::Mix, _) => "Summed output",
-                    (NodeKind::MicoMic, _) => "Mico Mic input",
-                    (NodeKind::Headphones, _) => "Headphones input",
+                    (NodeKind::Gain { .. }, "in") => "Level input",
+                    (NodeKind::Gain { .. }, _) => "Level output",
+                    (NodeKind::Pan { .. }, "in") => "Pan input",
+                    (NodeKind::Pan { .. }, _) => "Pan output",
+                    (NodeKind::Meter, _) => "Meter input",
+                    (NodeKind::Note { .. }, _) => "Note",
+                    (NodeKind::MicoMic { .. }, _) => "Mico Mic input",
+                    (NodeKind::Output { .. }, _) => "Headphones input",
                 };
                 let endpoint = Endpoint::new(&node.id, port.name);
                 (
@@ -1515,8 +1506,6 @@ fn locations(g: &Graph, saved: &BTreeMap<String, NodePos>) -> HashMap<String, Po
         let (min_col, y) = match n.id.as_str() {
             "mic" => (0, 32.0),
             "board" => (0, 220.0),
-            "call-mix" => (2, 90.0),
-            "headphones-mix" => (2, 255.0),
             "call" => (3, 90.0),
             "headphones" => (3, 255.0),
             _ => {
@@ -1665,10 +1654,11 @@ mod tests {
                     plugin: format!("clap:{id}"),
                     source: None,
                     sidechain: false,
-                    enabled,
                     params: BTreeMap::from([("0".into(), index as f32)]),
                 },
             );
+            let mut plugin = plugin;
+            plugin.enabled = enabled;
             mico_graph::chain_insert(&mut graph, index, plugin).unwrap();
         }
         let link = graph

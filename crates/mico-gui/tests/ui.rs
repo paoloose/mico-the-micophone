@@ -11,7 +11,7 @@ use mico_gui::desktop::{Cell, Desktop, Layout, SectionId};
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
     ClipInfo, Device, EffectInfo, EffectStatus, Event, Level, MuteTarget, ParamInfo, ParamKind,
-    Request, Response, RetriggerName, RouteName, Status, Switch, Target, Widget,
+    Request, Response, RetriggerName, Status, Switch, Target, Widget,
 };
 
 #[derive(Clone, Default)]
@@ -102,7 +102,7 @@ fn clip(id: &str, name: &str) -> ClipInfo {
         file: format!("{id}.wav"),
         gain_db: 0.0,
         retrigger: RetriggerName::Restart,
-        route: RouteName::Both,
+        board: "board".into(),
         hotkey: Some("Ctrl+Alt+1".into()),
         color: Some("#ff8800".into()),
         duration_secs: 1.5,
@@ -210,7 +210,7 @@ fn clicking_a_pad_plays_the_clip() {
         mock.sent().contains(&Request::Play {
             clip: "A1".into(),
             gain_db: None,
-            route: None
+            board: None
         }),
         "{:?}",
         mock.sent()
