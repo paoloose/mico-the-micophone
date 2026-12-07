@@ -15,6 +15,15 @@ name = "Automatic threshold"
 values = { "1" = 1.0 }
 
 [[picks]]
+id = "mico-delay"
+reference = "clap:site.paoloose.apps.mico.delay"
+name = "Mico Delay"
+publisher = "Mico the Micophone"
+description = "Add stereo echoes with time, feedback, and mix controls."
+tested_version = "0.1.0"
+bundled = true
+
+[[picks]]
 id = "lsp-compressor-mono"
 reference = "clap:in.lsp-plug.compressor_mono"
 name = "Compressor Mono"

@@ -2,11 +2,14 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLUGINS: &[(&str, &str, &str)] = &[(
-    "mico-input-sensitivity",
-    "libmico_input_sensitivity.so",
-    "mico-input-sensitivity.clap",
-)];
+const PLUGINS: &[(&str, &str, &str)] = &[
+    (
+        "mico-input-sensitivity",
+        "libmico_input_sensitivity.so",
+        "mico-input-sensitivity.clap",
+    ),
+    ("mico-delay", "libmico_delay.so", "mico-delay.clap"),
+];
 const APP: &[&str] = &[
     "mico",
     "mico-gui",

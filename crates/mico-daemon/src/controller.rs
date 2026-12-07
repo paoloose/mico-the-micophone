@@ -107,20 +107,27 @@ pub struct Controller {
     playbacks: playback::Playbacks,
 }
 
-/// Where Mico's own plugins are found in a development build: `target/<profile>/` holds
-/// `libmico_input_sensitivity.so`; it is exposed as a `.clap` in the cache directory.
+/// Exposes Cargo's development libraries as CLAP bundles for the scanner.
 fn dev_plugin_dir(cache_dir: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let lib = exe.parent()?.join("libmico_input_sensitivity.so");
-    if !lib.exists() {
-        return None;
-    }
+    let bin = exe.parent()?;
     let dir = cache_dir.join("dev-plugins");
-    std::fs::create_dir_all(&dir).ok()?;
-    let link = dir.join("mico-input-sensitivity.clap");
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&lib, &link).ok()?;
-    Some(dir)
+    let mut found = false;
+    for (lib, name) in [
+        (
+            "libmico_input_sensitivity.so",
+            "mico-input-sensitivity.clap",
+        ),
+        ("libmico_delay.so", "mico-delay.clap"),
+    ] {
+        let lib = bin.join(lib);
+        let link = dir.join(name);
+        let _ = std::fs::remove_file(&link);
+        if lib.is_file() && std::fs::create_dir_all(&dir).is_ok() {
+            found |= std::os::unix::fs::symlink(lib, link).is_ok();
+        }
+    }
+    found.then_some(dir)
 }
 
 fn setup_fx(

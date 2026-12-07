@@ -14,7 +14,9 @@ Plus any directory in `MICO_PLUGIN_PATH` (it may hold `.lv2` bundles next to oth
 because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other
 formats keep working.
 
-Mico ships one plugin of its own, **Input Sensitivity** (a Discord-style voice gate).
+Mico ships **Input Sensitivity** (a Discord-style voice gate) and **Mico Delay** (a stereo
+echo with 10–1000 ms of delay, feedback, and a dry/wet mix). Add either from **Add section →
+Plugin…** or insert it on a cable in **Routing**.
 
 ## Using effects
 

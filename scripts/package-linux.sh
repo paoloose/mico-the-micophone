@@ -73,6 +73,8 @@ for format in deb rpm tar; do
     test "$("$cli" --version)" = "mico $MICO_VERSION"
     "$bin/mico-fx-host" --scan-file clap "$bin/plugins/mico-input-sensitivity.clap" |
         jq -e '.Ok[] | select(.reference == "clap:site.paoloose.apps.mico.input-sensitivity")' >/dev/null
+    "$bin/mico-fx-host" --scan-file clap "$bin/plugins/mico-delay.clap" |
+        jq -e '.Ok[] | select(.reference == "clap:site.paoloose.apps.mico.delay")' >/dev/null
 done
 mv "$assets"/* "$out/"
 echo "Verified Linux packages in $out"

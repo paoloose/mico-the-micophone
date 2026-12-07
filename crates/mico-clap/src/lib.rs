@@ -85,13 +85,15 @@ pub struct SyncPtrs(pub [*const c_char; 3]);
 unsafe impl Sync for SyncPtrs {}
 
 pub static FEATURES: SyncPtrs = SyncPtrs([c"audio-effect".as_ptr(), c"mono".as_ptr(), ptr::null()]);
+static STEREO_FEATURES: SyncPtrs =
+    SyncPtrs([c"audio-effect".as_ptr(), c"stereo".as_ptr(), ptr::null()]);
 
 #[repr(transparent)]
 pub struct SyncDesc(pub clap_plugin_descriptor);
 // SAFETY: points to static data only.
 unsafe impl Sync for SyncDesc {}
 
-pub const fn descriptor(i: &Info) -> SyncDesc {
+pub const fn descriptor(i: &Info, channels: u32) -> SyncDesc {
     SyncDesc(clap_plugin_descriptor {
         clap_version: CLAP_VERSION,
         id: i.id.as_ptr(),
@@ -102,7 +104,11 @@ pub const fn descriptor(i: &Info) -> SyncDesc {
         support_url: i.url.as_ptr(),
         version: i.version.as_ptr(),
         description: i.description.as_ptr(),
-        features: FEATURES.0.as_ptr(),
+        features: if channels == 2 {
+            STEREO_FEATURES.0.as_ptr()
+        } else {
+            FEATURES.0.as_ptr()
+        },
     })
 }
 
@@ -466,11 +472,11 @@ macro_rules! export_clap {
             static EXPORTS: &[$crate::Export] = &[$(
                 $crate::Export {
                     desc: {
-                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO);
+                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO, <$p as $crate::Plugin>::CHANNELS);
                         &D
                     },
                     create: |h| {
-                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO);
+                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO, <$p as $crate::Plugin>::CHANNELS);
                         $crate::create::<$p>(&D, h)
                     },
                 },
