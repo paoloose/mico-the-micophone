@@ -92,6 +92,7 @@ pub struct Fx {
     realtime: Option<bool>,
     changed: bool,
     log_file: Option<PathBuf>,
+    plugin_state_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Fx {
@@ -127,12 +128,17 @@ impl Fx {
             realtime: None,
             changed: true,
             log_file: None,
+            plugin_state_dir: None,
         })
     }
 
     /// Sends the host's (and its plugins') stderr to this file instead of the daemon's stderr.
     pub fn set_log_file(&mut self, p: PathBuf) {
         self.log_file = Some(p);
+    }
+
+    pub fn set_plugin_state_dir(&mut self, path: PathBuf) {
+        self.plugin_state_dir = Some(path);
     }
 
     pub fn exe(&self) -> &Path {
@@ -696,6 +702,11 @@ impl Fx {
         };
         if let Some(p) = &self.plugin_path {
             cmd.env("MICO_PLUGIN_PATH", p);
+        }
+        if let Some(path) = &self.plugin_state_dir {
+            cmd.env("MICO_PLUGIN_STATE_DIR", path);
+        } else {
+            cmd.env_remove("MICO_PLUGIN_STATE_DIR");
         }
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {

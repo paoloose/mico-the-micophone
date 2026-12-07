@@ -19,6 +19,7 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 use super::Module;
 use super::controller::{Change, Controller};
+use super::state::{Snapshot, Stream};
 use crate::effect::{Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE};
 use mico_ipc::PluginInfo;
 
@@ -399,6 +400,7 @@ pub(crate) struct Vst3Plugin {
     param_ids: Vec<ParamID>,
     param_values: Vec<f32>,
     pending_params: Vec<Option<f64>>,
+    restored: bool,
     input: crate::effect::ChannelBuffers,
     processing: bool,
     latency: u32,
@@ -411,7 +413,15 @@ pub(crate) struct Vst3Plugin {
 unsafe impl Send for Vst3Plugin {}
 
 impl Vst3Plugin {
-    pub(crate) fn load(path: &Path, reference: &str) -> Result<Self, String> {
+    pub(crate) fn restored_state(&self) -> bool {
+        self.restored
+    }
+
+    pub(crate) fn load(
+        path: &Path,
+        reference: &str,
+        state_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
         let module = Module::open(path)?;
         // SAFETY: The factory pointer is acquired from the live module and does not outlive it.
         let factory = unsafe { module.factory()? };
@@ -423,6 +433,29 @@ impl Vst3Plugin {
             .to_com_ptr::<IHostApplication>()
             .unwrap();
         let mut component = Component::open(&factory, &class_id, &host)?;
+        let saved = state_path
+            .as_deref()
+            .and_then(|path| match Snapshot::read(path) {
+                Ok(saved) => Some(saved),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    eprintln!("mico-fx-host: {}: {error}", path.display());
+                    None
+                }
+            });
+        let restored = saved.as_ref().is_some_and(|saved| {
+            let stream = Stream::new(saved.component.clone());
+            let stream = Stream::interface(&stream);
+            // SAFETY: Component is initialized, still inactive, and the stream lives for the call.
+            let result = unsafe { component.pointer.setState(stream.as_ptr()) };
+            if result != kResultOk {
+                eprintln!(
+                    "mico-fx-host: {} rejected saved VST3 processor state ({result})",
+                    info.name
+                );
+            }
+            result == kResultOk
+        });
         let layout = component.layout()?;
         info.audio_inputs = layout.inputs;
         info.audio_outputs = layout.outputs;
@@ -472,8 +505,11 @@ impl Vst3Plugin {
         let changes = ComWrapper::new(InputChanges::new());
         let parameter_input = changes.to_com_ptr::<IParameterChanges>().unwrap();
         let (edit_tx, edits) = rtrb::RingBuffer::new(512);
-        let controller =
+        let mut controller =
             Controller::load(&factory, &component.pointer, &host, edit_tx, &info.name).ok();
+        if let Some(controller) = &mut controller {
+            controller.configure_state(state_path, saved.filter(|_| restored));
+        }
         info.native_editor = controller.is_some();
         let (parameters, param_values): (Vec<_>, Vec<_>) = controller
             .as_ref()
@@ -511,6 +547,7 @@ impl Vst3Plugin {
             param_ids,
             param_values,
             pending_params,
+            restored,
             input: crate::effect::ChannelBuffers::new(layout.inputs as usize, 0),
             processing: false,
             latency,
@@ -641,7 +678,7 @@ impl Effect for Vst3Plugin {
 
 /// Exercises the same processor used in live routing without opening any audio devices.
 pub fn render_note(path: &Path, reference: &str, pitch: u8) -> Result<Vec<[f32; 2]>, String> {
-    let mut instrument = Vst3Plugin::load(path, reference)?;
+    let mut instrument = Vst3Plugin::load(path, reference, None)?;
     if !instrument.info.note_input {
         return Err("plugin has no note input".into());
     }
@@ -667,4 +704,76 @@ pub fn render_note(path: &Path, reference: &str, pitch: u8) -> Result<Vec<[f32; 
     })();
     instrument.stop();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the native Linux Vital bundle"]
+    fn vital_recalls_saved_processor_state() {
+        let bundle = std::path::PathBuf::from(
+            std::env::var_os("MICO_TEST_VITAL_VST3").expect("set the path to Vital.vst3"),
+        );
+        let reference = "vst3:56535456697461766974616c00000000";
+        let storage = tempfile::tempdir().unwrap();
+        let state_path = storage.path().join("vital.state");
+
+        let mut instrument =
+            Vst3Plugin::load(&bundle, reference, Some(state_path.clone())).unwrap();
+        let volume = instrument
+            .info
+            .params
+            .iter()
+            .position(|p| {
+                p.name.eq_ignore_ascii_case("volume")
+                    || p.name.eq_ignore_ascii_case("master volume")
+            })
+            .expect("Vital exposes master volume");
+        let key = instrument.info.params[volume].key.clone();
+        let silence = [0.0; BLOCK];
+        let mut left = [0.0; BLOCK];
+        let mut right = [0.0; BLOCK];
+        let peak = |samples: &[f32]| samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        let render =
+            |plugin: &mut Vst3Plugin, left: &mut [f32; BLOCK], right: &mut [f32; BLOCK]| {
+                plugin.play_note(60, 100);
+                for _ in 0..24 {
+                    check(
+                        plugin.process_block([&silence; 2], [left, right]),
+                        "render note",
+                    )
+                    .unwrap();
+                }
+                peak(left)
+            };
+        assert!(render(&mut instrument, &mut left, &mut right) > 0.05);
+        instrument.set_param(volume, 0.0);
+        instrument
+            .controller
+            .as_mut()
+            .unwrap()
+            .parameter_changed(&key, 0.0);
+        for _ in 0..24 {
+            check(
+                instrument.process_block([&silence; 2], [&mut left, &mut right]),
+                "render muted",
+            )
+            .unwrap();
+        }
+        assert!(peak(&left) < 0.001);
+        instrument.stop();
+        drop(instrument);
+        assert!(state_path.is_file(), "controller drop saves the edit");
+
+        let mut reloaded = Vst3Plugin::load(&bundle, reference, Some(state_path)).unwrap();
+        assert!(reloaded.restored_state());
+        let level = render(&mut reloaded, &mut left, &mut right);
+        reloaded.stop();
+        assert!(
+            level < 0.001,
+            "reopened Vital should remain muted, peak {level}"
+        );
+    }
 }

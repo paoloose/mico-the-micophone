@@ -20,7 +20,7 @@ pub struct Paths {
     pub plugins_dir: PathBuf,
     /// `$XDG_CACHE_HOME/mico/pcm/` — decoded audio, safe to delete.
     pub cache_dir: PathBuf,
-    /// `$XDG_STATE_HOME/mico/` — logs.
+    /// `$XDG_STATE_HOME/mico/` — logs and hosted plugin state.
     pub state_dir: PathBuf,
     /// `$XDG_RUNTIME_DIR/mico/` — socket and lock (mode 0700).
     pub runtime_dir: PathBuf,

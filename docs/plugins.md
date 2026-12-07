@@ -107,7 +107,9 @@ and up to one mono or stereo audio input. The native editor uses X11 or XWayland
    remove any dry mic cable you want to replace.
 
 You can also add and patch a **Vocoder** manually in Routing. Its voice and carrier
-inputs must both receive audio. Save presets inside the plugin for reuse.
+inputs must both receive audio. Mico saves the VST3 state for each node while its
+editor is open and restores it the next time that node loads. Save presets inside
+the plugin if you want to reuse them in other nodes or hosts.
 
 ## Adding an external plugin
 

@@ -24,9 +24,9 @@ libloading = { workspace = true }
 hound.workspace = true
 vst3 = "0.3.0"
 x11-dl = "2.21.0"
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 mico-clip.workspace = true
 mico-core.workspace = true
 

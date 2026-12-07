@@ -1335,4 +1335,40 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         peak(&released[0][48_000..]) < 0.001,
         "carrier note did not release"
     );
+
+    let initial = effect(&mut c, &vital.id);
+    let volume = initial
+        .params
+        .iter()
+        .find(|p| {
+            p.name.eq_ignore_ascii_case("volume") || p.name.eq_ignore_ascii_case("master volume")
+        })
+        .expect("Vital's master volume");
+    c.request(Request::SetEffectParam {
+        effect: vital.id.clone(),
+        key: volume.key.clone(),
+        value: 0.0,
+    })
+    .unwrap();
+    let state = stack.dir().join("state/mico/plugins").join(format!(
+        "{}-56535456697461766974616c00000000.state",
+        vital.id
+    ));
+    assert!(
+        wait_until(Duration::from_secs(5), || state.is_file()),
+        "plugin state file missing"
+    );
+    let pid = host_pid(&mut c).expect("private effects host");
+    // SAFETY: This is the effect host spawned by this test's private daemon.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    assert!(wait_until(Duration::from_secs(10), || {
+        host_pid(&mut c).is_some_and(|current| current != pid)
+            && effect(&mut c, &vital.id).status == mico_ipc::EffectStatus::Running
+    }));
+    assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
+    let restored = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(
+        peak(&restored[0][48_000..]) < 0.001,
+        "Vital lost the saved volume after host restart"
+    );
 }

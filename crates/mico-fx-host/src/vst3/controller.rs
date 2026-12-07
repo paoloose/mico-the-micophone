@@ -1,6 +1,8 @@
 use mico_ipc::{ParamInfo, ParamKind};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use rtrb::Producer;
 use vst3::Steinberg::Vst::{
@@ -16,6 +18,7 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 use super::editor::Editor;
 use super::processor::check;
+use super::state::{Snapshot, Stream};
 use crate::effect::MainThreadHandle;
 
 pub(super) type Change = (ParamID, ParamValue);
@@ -69,6 +72,15 @@ pub(super) struct Controller {
     handler: ComWrapper<Handler>,
     refresh_index: i32,
     title: String,
+    component: ComPtr<IComponent>,
+    store: Option<StateStore>,
+}
+
+struct StateStore {
+    path: PathBuf,
+    last_saved: Option<Snapshot>,
+    next_save: Instant,
+    dirty: bool,
 }
 
 impl Controller {
@@ -117,6 +129,8 @@ impl Controller {
                 handler,
                 refresh_index: i32::MAX,
                 title: format!("{title} — Mico"),
+                component: component.clone(),
+                store: None,
             };
             let handler = result.handler.to_com_ptr::<IComponentHandler>().unwrap();
             check(
@@ -141,6 +155,90 @@ impl Controller {
                 result.connection = Some((processor, editor));
             }
             Ok(result)
+        }
+    }
+
+    pub(super) fn configure_state(&mut self, path: Option<PathBuf>, saved: Option<Snapshot>) {
+        let component = saved
+            .as_ref()
+            .map(|state| state.component.clone())
+            .or_else(|| self.component_state());
+        // SAFETY: These main-thread calls use streams owned for the duration of the calls.
+        unsafe {
+            if let Some(component) = component {
+                let stream = Stream::new(component);
+                self.controller
+                    .setComponentState(Stream::interface(&stream).as_ptr());
+            }
+            if let Some(saved) = &saved
+                && !saved.controller.is_empty()
+            {
+                let stream = Stream::new(saved.controller.clone());
+                self.controller
+                    .setState(Stream::interface(&stream).as_ptr());
+            }
+        }
+        self.store = path.map(|path| StateStore {
+            path,
+            last_saved: saved,
+            next_save: Instant::now(),
+            dirty: false,
+        });
+    }
+
+    fn component_state(&self) -> Option<Vec<u8>> {
+        let stream = Stream::new(Vec::new());
+        // SAFETY: Called on the host main thread with a live component and stream.
+        unsafe {
+            (self.component.getState(Stream::interface(&stream).as_ptr()) == kResultOk)
+                .then(|| stream.bytes())
+        }
+    }
+
+    fn save_state(&mut self) -> std::io::Result<()> {
+        let Some(component) = self.component_state() else {
+            return Ok(());
+        };
+        let stream = Stream::new(Vec::new());
+        // SAFETY: Controller and stream are valid and called on their main thread.
+        let controller = unsafe {
+            if self
+                .controller
+                .getState(Stream::interface(&stream).as_ptr())
+                == kResultOk
+            {
+                stream.bytes()
+            } else {
+                Vec::new()
+            }
+        };
+        if let Some(store) = &mut self.store {
+            let snapshot = Snapshot {
+                component,
+                controller,
+            };
+            if store.last_saved.as_ref() != Some(&snapshot) {
+                snapshot.write(&store.path)?;
+                store.last_saved = Some(snapshot);
+            }
+            store.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn checkpoint(&mut self, force: bool) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        if (self.view.is_none() && !store.dirty) || (!force && Instant::now() < store.next_save) {
+            return;
+        }
+        store.next_save = Instant::now() + Duration::from_secs(1);
+        if let Err(error) = self.save_state() {
+            eprintln!(
+                "mico-fx-host: could not save {} plugin state: {error}",
+                self.title
+            );
         }
     }
 
@@ -212,10 +310,25 @@ impl Controller {
 
 impl MainThreadHandle for Controller {
     fn idle(&mut self) {
-        if self.view.as_ref().is_some_and(Editor::idle) {
+        let closing = self.view.as_ref().is_some_and(Editor::idle);
+        self.refresh_parameters();
+        self.checkpoint(closing);
+        if closing {
             self.view = None;
         }
-        self.refresh_parameters();
+    }
+
+    fn parameter_changed(&mut self, key: &str, value: f32) {
+        if let Ok(id) = key.parse::<ParamID>() {
+            // SAFETY: Parameter updates to the edit controller run on the main thread.
+            unsafe {
+                self.controller.setParamNormalized(id, f64::from(value));
+            }
+            if let Some(store) = &mut self.store {
+                store.dirty = true;
+                store.next_save = Instant::now() + Duration::from_millis(500);
+            }
+        }
     }
 
     fn open_editor(&mut self) -> Result<(), String> {
@@ -235,6 +348,7 @@ impl MainThreadHandle for Controller {
 
 impl Drop for Controller {
     fn drop(&mut self) {
+        self.checkpoint(true);
         self.view = None;
         // SAFETY: The editor is gone and the processor component is still alive.
         unsafe {

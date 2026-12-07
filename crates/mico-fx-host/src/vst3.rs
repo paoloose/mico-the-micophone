@@ -154,6 +154,8 @@ fn classes(factory: &ComPtr<IPluginFactory>, path: &Path) -> Vec<(PluginInfo, TU
 mod controller;
 mod editor;
 mod processor;
+mod state;
+pub(crate) use state::instance_path;
 
 pub(crate) use processor::Vst3Plugin;
 pub use processor::render_note;

@@ -154,6 +154,7 @@ fn setup_fx(
             if let Some(log) = crate::log_path() {
                 fx.set_log_file(log.to_path_buf());
             }
+            fx.set_plugin_state_dir(paths.state_dir.join("plugins"));
             fx.load(specs);
             (Some(fx), None, plugin_path)
         }

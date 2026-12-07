@@ -26,14 +26,42 @@ pub fn load(
     path: &str,
     params: &BTreeMap<String, f32>,
 ) -> Result<Box<dyn Effect>, String> {
+    load_instance(reference, path, params, None)
+}
+
+fn load_instance(
+    reference: &str,
+    path: &str,
+    params: &BTreeMap<String, f32>,
+    state: Option<std::path::PathBuf>,
+) -> Result<Box<dyn Effect>, String> {
     let (format, rest) =
         split_reference(reference).ok_or_else(|| format!("bad plugin reference '{reference}'"))?;
+    if format == PluginFormat::Vst3 {
+        let mut plugin = crate::vst3::Vst3Plugin::load(Path::new(path), reference, state)?;
+        if !plugin.restored_state() {
+            for (index, key) in plugin
+                .info()
+                .params
+                .iter()
+                .map(|p| p.key.clone())
+                .collect::<Vec<_>>()
+                .iter()
+                .enumerate()
+            {
+                if let Some(&value) = params.get(key) {
+                    plugin.set_param(index, value);
+                }
+            }
+        }
+        return Ok(Box::new(plugin));
+    }
     let initial: HashMap<String, f32> = params.iter().map(|(k, v)| (k.clone(), *v)).collect();
     let mut e: Box<dyn Effect> = match format {
         PluginFormat::Clap => Box::new(clap::ClapEffect::load(Path::new(path), rest, &initial)?),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
         PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
-        PluginFormat::Vst3 => Box::new(crate::vst3::Vst3Plugin::load(Path::new(path), reference)?),
+        PluginFormat::Vst3 => unreachable!("VST3 is loaded with its state"),
     };
     if format != PluginFormat::Clap {
         let keys: Vec<String> = e.info().params.iter().map(|p| p.key.clone()).collect();
@@ -236,6 +264,7 @@ pub fn run() -> Result<(), String> {
         },
     );
 
+    let state_root = std::env::var_os("MICO_PLUGIN_STATE_DIR").map(std::path::PathBuf::from);
     let mut entries: HashMap<String, Entry> = HashMap::new();
     let mut free_tel: Vec<usize> = (0..MAX_EFFECTS).rev().collect();
     let mut tel_owner: HashMap<usize, String> = HashMap::new();
@@ -275,7 +304,10 @@ pub fn run() -> Result<(), String> {
                     send(&mut writer, &FromHost::Loading { id: id.clone() });
                     // the daemon blames this plugin if we die before answering
                     region.set_current(Some(tel));
-                    let loaded = load(&plugin, &path, &params);
+                    let state = state_root
+                        .as_deref()
+                        .and_then(|root| crate::vst3::instance_path(root, &id, &plugin));
+                    let loaded = load_instance(&plugin, &path, &params, state);
                     region.set_current(None);
                     match loaded {
                         Ok(mut effect) => {
@@ -364,9 +396,12 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 ToHost::Set { id, key, value } => {
-                    if let Some(e) = entries.get(&id)
+                    if let Some(e) = entries.get_mut(&id)
                         && let Some(param) = e.keys.iter().position(|k| *k == key)
                     {
+                        if let Some(handle) = e.main.as_mut() {
+                            handle.parameter_changed(&key, value);
+                        }
                         let _ = edit_tx.push(Edit::Set {
                             tel: e.tel,
                             param,
