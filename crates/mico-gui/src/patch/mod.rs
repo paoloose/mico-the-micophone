@@ -91,6 +91,13 @@ pub(crate) struct Patch {
     pub(crate) applying: bool,
     /// A structural edit made while another was applying: sent when it lands.
     queued: bool,
+    /// The daemon graph the edits in `graph` start from. When the daemon has moved on
+    /// (another client changed the patch), our edits are made again on top of its graph
+    /// before they are sent (see [`rebase`]).
+    base: Option<Graph>,
+    /// Our edit was refused because the patch changed: rebase and send it again when the
+    /// daemon's graph arrives. Counts the tries.
+    retry: Option<u8>,
     pub(crate) selected: BTreeSet<String>,
     pub(crate) cable: Option<String>,
     /// The visible part of the canvas (canvas coordinates).
@@ -138,6 +145,8 @@ impl Default for Patch {
             redo: Vec::new(),
             applying: false,
             queued: false,
+            base: None,
+            retry: None,
             selected: BTreeSet::new(),
             cable: None,
             // nothing yet: the canvas fits the modules on its first frame
@@ -183,17 +192,22 @@ impl Patch {
     pub(crate) fn snapshot(&mut self, info: GraphInfo, applied: bool) -> Option<Request> {
         if applied {
             self.applying = false;
+            self.base = Some(info.graph.clone());
+            self.retry = None;
         }
         self.live = Some(info);
-        if self.queued && !self.applying {
-            // send the edits made meanwhile, on top of the new revision
+        if self.applying {
+            return None;
+        }
+        if self.retry.is_some() || self.queued {
+            // send our edits again (refused as stale) or the ones made meanwhile, rebased
+            // onto this graph if it is newer than theirs
             self.queued = false;
             return self.send_structure();
         }
-        if !self.applying {
-            self.graph = self.live.as_ref().map(|i| i.graph.clone());
-            self.forget_missing();
-        }
+        self.graph = self.live.as_ref().map(|i| i.graph.clone());
+        self.base = self.graph.clone();
+        self.forget_missing();
         None
     }
 
@@ -201,8 +215,25 @@ impl Patch {
     pub(crate) fn failed(&mut self) {
         self.applying = false;
         self.queued = false;
+        self.retry = None;
         self.graph = self.live.as_ref().map(|i| i.graph.clone());
+        self.base = self.graph.clone();
         self.forget_missing();
+    }
+
+    /// Our `apply_graph` was refused because the patch changed meanwhile. Keeps our edits to
+    /// make them again on the daemon's next graph (ask for it); after a few tries, gives up
+    /// like [`Patch::failed`] and returns false.
+    pub(crate) fn conflicted(&mut self) -> bool {
+        let tries = self.retry.unwrap_or(0) + 1;
+        if tries > 3 {
+            self.failed();
+            return false;
+        }
+        self.applying = false;
+        self.queued = false;
+        self.retry = Some(tries);
+        true
     }
 
     fn forget_missing(&mut self) {
@@ -223,16 +254,21 @@ impl Patch {
 
     /// The `apply_graph` for what the canvas shows (or queues it behind the one in flight).
     fn send_structure(&mut self) -> Option<Request> {
-        let graph = self.graph.clone()?;
+        let mut graph = self.graph.clone()?;
         if self.applying {
             self.queued = true;
             return None;
         }
+        if let (Some(base), Some(live)) = (&self.base, &self.live)
+            && base.revision != live.graph.revision
+        {
+            graph = rebase(base, &graph, &live.graph);
+            self.graph = Some(graph.clone());
+            self.base = Some(live.graph.clone());
+            self.forget_missing();
+        }
         self.applying = true;
-        let base_revision = self
-            .live
-            .as_ref()
-            .map_or(graph.revision, |i| i.graph.revision);
+        let base_revision = self.base.as_ref().map_or(graph.revision, |b| b.revision);
         Some(Request::ApplyGraph {
             base_revision,
             graph,
@@ -384,6 +420,69 @@ pub(crate) fn apply_patch(node: &mut Node, patch: &NodePatch) {
 
 /// Copies of `ids` (with the cables between them), placed `offset` away. Returns the new ids
 /// by old id.
+/// Our edits (from `base` to `mine`) made again on top of `theirs`, a newer daemon graph:
+/// modules and cables we added, removed or changed. Theirs win where we did not touch
+/// anything. Our new modules get fresh ids when theirs took the same ones.
+pub(crate) fn rebase(base: &Graph, mine: &Graph, theirs: &Graph) -> Graph {
+    let mut out = theirs.clone();
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for n in &mine.nodes {
+        match base.node(&n.id) {
+            None => {
+                let mut n = n.clone();
+                if out.node(&n.id).is_some() {
+                    let fresh = out.new_node_id(n.kind.id_prefix());
+                    renamed.insert(n.id.clone(), fresh.clone());
+                    n.id = fresh;
+                }
+                out.nodes.push(n);
+            }
+            Some(b) if b != n => {
+                if let Some(o) = out.node_mut(&n.id) {
+                    *o = n.clone();
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for b in &base.nodes {
+        if mine.node(&b.id).is_none() {
+            out.nodes.retain(|n| n.id != b.id);
+            out.links
+                .retain(|l| l.from.node != b.id && l.to.node != b.id);
+        }
+    }
+    let rename = |e: &Endpoint| Endpoint::new(renamed.get(&e.node).unwrap_or(&e.node), &e.port);
+    for l in &mine.links {
+        match base.link(&l.id) {
+            None => {
+                let mut l = l.clone();
+                l.from = rename(&l.from);
+                l.to = rename(&l.to);
+                if out.node(&l.from.node).is_none() || out.node(&l.to.node).is_none() {
+                    continue;
+                }
+                if out.link(&l.id).is_some() {
+                    l.id = out.new_link_id();
+                }
+                out.links.push(l);
+            }
+            Some(b) if b != l => {
+                if let Some(o) = out.links.iter_mut().find(|x| x.id == l.id) {
+                    *o = l.clone();
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for b in &base.links {
+        if mine.link(&b.id).is_none() {
+            out.links.retain(|l| l.id != b.id);
+        }
+    }
+    out
+}
+
 pub(crate) fn duplicate(g: &mut Graph, ids: &BTreeSet<String>) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for id in ids {
@@ -451,6 +550,165 @@ pub(crate) fn layout(g: &Graph, saved: &BTreeMap<String, NodePos>) -> HashMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebase_keeps_their_changes_and_makes_ours_again() {
+        let base = mico_graph::default_graph();
+        // ours: a Gain on the mic's cable, the board turned down
+        let mut mine = base.clone();
+        let gain = mine.add_node(NodeKind::gain());
+        let cable = mine
+            .links
+            .iter()
+            .find(|l| l.from.node == mico_graph::MIC)
+            .unwrap()
+            .id
+            .clone();
+        mine.links.retain(|l| l.id != cable);
+        let ours_in = mine.new_link_id();
+        mine.links.push(Link::new(
+            &ours_in,
+            (mico_graph::MIC, "out"),
+            (gain.as_str(), "in"),
+        ));
+        mine.node_mut(mico_graph::BOARD).unwrap().enabled = false;
+        // theirs: another Gain (taking the same id) and a Note
+        let mut theirs = base.clone();
+        theirs.revision += 1;
+        let their_gain = theirs.add_node(NodeKind::gain());
+        assert_eq!(their_gain, gain);
+        let note = theirs.add_node(NodeKind::Note { text: "hi".into() });
+
+        let out = rebase(&base, &mine, &theirs);
+        assert_eq!(out.revision, theirs.revision);
+        assert!(out.node(&their_gain).is_some() && out.node(&note).is_some());
+        let ours = out
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, NodeKind::Gain { .. }) && n.id != their_gain)
+            .expect("our Gain, renamed");
+        assert!(
+            out.links
+                .iter()
+                .any(|l| l.from.node == mico_graph::MIC && l.to.node == ours.id),
+            "our cable follows the rename"
+        );
+        assert!(
+            out.link(&cable).is_none(),
+            "the cable we removed stays removed"
+        );
+        assert!(!out.node(mico_graph::BOARD).unwrap().enabled);
+    }
+
+    #[test]
+    fn rebase_drops_what_we_deleted_and_cables_to_their_deletions() {
+        let mut base = mico_graph::default_graph();
+        let gain = base.add_node(NodeKind::gain());
+        let note = base.add_node(NodeKind::Note {
+            text: String::new(),
+        });
+        let mut mine = base.clone();
+        mine.nodes.retain(|n| n.id != note);
+        let id = mine.new_link_id();
+        mine.links.push(Link::new(
+            &id,
+            (mico_graph::MIC, "out"),
+            (gain.as_str(), "in"),
+        ));
+        let mut theirs = base.clone();
+        theirs.nodes.retain(|n| n.id != gain);
+        let out = rebase(&base, &mine, &theirs);
+        assert!(out.node(&note).is_none() && out.node(&gain).is_none());
+        assert!(
+            out.links.iter().all(|l| l.to.node != gain),
+            "no cable to a missing module"
+        );
+    }
+
+    fn info(graph: Graph) -> GraphInfo {
+        GraphInfo {
+            graph,
+            latency_ms: 0.0,
+            problems: vec![],
+            applications: vec![],
+        }
+    }
+
+    #[test]
+    fn edits_racing_another_client_keep_both_sets_of_changes() {
+        let mut p = patch();
+        let r1 = p.graph.clone().unwrap();
+        let Some(Request::ApplyGraph { base_revision, .. }) = p.edit(|g| {
+            g.add_node(NodeKind::gain());
+        }) else {
+            panic!("no apply")
+        };
+        assert_eq!(base_revision, r1.revision);
+        // a second edit while the first is on its way: queued
+        assert!(
+            p.edit(|g| {
+                g.add_node(NodeKind::Meter);
+            })
+            .is_none()
+        );
+        // the daemon applies ours as r+1, then another client adds a Note (r+2), and its
+        // event overtakes our reply
+        let mut ours = r1.clone();
+        ours.add_node(NodeKind::gain());
+        ours.revision += 1;
+        let mut theirs = ours.clone();
+        let note = theirs.add_node(NodeKind::Note { text: "hi".into() });
+        theirs.revision += 1;
+        assert!(p.snapshot(info(theirs.clone()), false).is_none());
+        // our reply sends the queued edit on top of what we know: refused as stale
+        let Some(Request::ApplyGraph { base_revision, .. }) = p.snapshot(info(ours.clone()), true)
+        else {
+            panic!("the queued edit is sent")
+        };
+        assert_eq!(base_revision, ours.revision);
+        assert!(p.conflicted());
+        // with the daemon's graph again, our Meter is added on top of their Note
+        let Some(Request::ApplyGraph {
+            base_revision,
+            graph,
+            ..
+        }) = p.snapshot(info(theirs.clone()), false)
+        else {
+            panic!("the edit is sent again")
+        };
+        assert_eq!(base_revision, theirs.revision);
+        assert!(graph.node(&note).is_some(), "their Note stays");
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, NodeKind::Meter))
+        );
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .filter(|n| matches!(n.kind, NodeKind::Gain { .. }))
+                .count(),
+            1,
+            "our first edit is not made twice"
+        );
+    }
+
+    #[test]
+    fn a_patch_that_keeps_changing_is_given_up_after_a_few_tries() {
+        let mut p = patch();
+        p.edit(|g| {
+            g.add_node(NodeKind::gain());
+        });
+        for _ in 0..3 {
+            assert!(p.conflicted());
+            p.snapshot(info(mico_graph::default_graph()), false);
+        }
+        assert!(!p.conflicted());
+        assert!(!p.applying);
+        assert_eq!(p.graph, Some(mico_graph::default_graph()));
+    }
 
     fn patch() -> Patch {
         let mut p = Patch::default();

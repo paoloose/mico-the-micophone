@@ -450,3 +450,59 @@ fn adds_vital_and_sets_up_the_voice_vocoder() {
         })
     });
 }
+
+#[test]
+fn a_stale_patch_edit_comes_back_as_a_conflict() {
+    use mico_gui::{DaemonLink, Incoming};
+
+    if !AudioStack::available(StackOptions::default().kind) {
+        eprintln!("PipeWire tools not available; skipping");
+        return;
+    }
+    let stack = AudioStack::start(StackOptions::default()).expect("private PipeWire");
+    let d = stack.spawn_micod(&bins::micod(), CONFIG).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = Client::connect(&d.socket, "e2e").unwrap();
+    let mut g = graph(&mut c);
+    let mut link = SocketLink::new(d.socket.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(link.state(), mico_gui::LinkState::Connected { .. }) {
+        assert!(
+            Instant::now() < deadline,
+            "the window's link never connected"
+        );
+        link.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stale = g.revision;
+    g.add_node(mico_graph::NodeKind::Meter);
+    // someone else changes the patch first
+    let mut other = graph(&mut c);
+    other.add_node(mico_graph::NodeKind::Note {
+        text: "theirs".into(),
+    });
+    c.request(Request::ApplyGraph {
+        base_revision: stale,
+        graph: other,
+        accept_warnings: false,
+    })
+    .unwrap();
+    link.send(Request::ApplyGraph {
+        base_revision: stale,
+        graph: g,
+        accept_warnings: false,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "no reply to the stale edit");
+        let got = link.poll();
+        if got.iter().any(|i| matches!(i, Incoming::GraphConflict)) {
+            break;
+        }
+        assert!(
+            !got.iter().any(|i| matches!(i, Incoming::GraphApplied(_))),
+            "{got:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

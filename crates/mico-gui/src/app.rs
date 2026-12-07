@@ -340,6 +340,12 @@ impl MicoApp {
                         self.link.send(r);
                     }
                 }
+                Incoming::GraphConflict => {
+                    if !self.patch.conflicted() {
+                        self.toast("The patch kept changing elsewhere; showing it as it is now");
+                    }
+                    self.link.send(Request::GetGraph);
+                }
                 Incoming::GraphApplied(Err(error)) => {
                     self.patch.failed();
                     self.link.send(Request::GetGraph);

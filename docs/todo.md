@@ -17,8 +17,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] The Meter module shows the last few seconds of level (RMS and peak).
 - [x] A minimap in the corner while modules are out of view; click or drag it to look there.
 - [x] Plugin, Meter, Note and Vocoder modules resize from a grip in their corner.
-- [ ] **Edit conflicts**: when the daemon refuses a stale edit, reload and replay the local
-      undo stack instead of dropping it.
+- [x] **Edit conflicts**: the window rebases its edits onto the daemon's newer patch (and
+      retries a refused stale edit), so changes from another client are never overwritten.
+      Undo still restores whole graphs, which can undo another client's change.
 
 ## 2. Plugins: keep what users set
 

@@ -27,6 +27,8 @@ pub enum Incoming {
     Event(Event),
     Reply(Response),
     GraphApplied(Result<GraphInfo, String>),
+    /// The `apply_graph` was refused because the patch changed meanwhile.
+    GraphConflict,
     Error(String),
 }
 
@@ -207,7 +209,11 @@ impl DaemonLink for SocketLink {
                     false
                 }
                 Ok(Err(e)) => {
-                    out.push(if pending.apply_graph {
+                    let conflict = matches!(&e, mico_ipc::ClientError::Daemon(body)
+                        if body.code == mico_ipc::ErrorCode::Conflict);
+                    out.push(if pending.apply_graph && conflict {
+                        Incoming::GraphConflict
+                    } else if pending.apply_graph {
                         Incoming::GraphApplied(Err(e.to_string()))
                     } else {
                         Incoming::Error(e.to_string())
