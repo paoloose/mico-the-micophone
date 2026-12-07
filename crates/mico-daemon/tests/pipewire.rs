@@ -1516,3 +1516,48 @@ fn vst3_sidechain_receives_its_own_routing_cable() {
     let before = &signal[start - 12_000..start - 4_800];
     assert!(tone_db(before, CLIP_HZ) < -55.0);
 }
+
+/// A profile as Mico 0.1 with routing version 1 wrote it (config version 3 with its mixer
+/// levels, a routing file whose board `call` send also feeds the headphones): the daemon
+/// starts, migrates it once and keeps the levels.
+#[test]
+fn a_routing_version_1_profile_starts_and_migrates() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let config = "config_version = 3\n[audio]\nmic = \"test_mic\"\nmonitor = \"none\"\n\
+                  [mix]\nmic_db = 6.0\nclips_to_mic_db = 0.0\nclips_to_monitor_db = -3.5\n\
+                  mic_to_monitor_db = 6.0\n[clips]\nnormalize = false\n[effects]\nmic = []\n";
+    let routing = stack.dir().join("config/mico/routing.toml");
+    std::fs::create_dir_all(routing.parent().unwrap()).unwrap();
+    std::fs::write(
+        &routing,
+        "routing_version = 1\nrevision = 91\n\
+         [[node]]\nid = \"mic\"\nkind = \"microphone\"\n\
+         [[node]]\nid = \"board\"\nkind = \"soundboard\"\n\
+         [[node]]\nid = \"call\"\nkind = \"mico_mic\"\n\
+         [[node]]\nid = \"headphones\"\nkind = \"headphones\"\n\
+         [[link]]\nid = \"link-2\"\nfrom = \"board:call\"\nto = \"headphones:in\"\ngain_db = 0.0\n\
+         [[link]]\nid = \"link-3\"\nfrom = \"board:call\"\nto = \"call:in\"\ngain_db = 0.0\n",
+    )
+    .unwrap();
+    let d = stack
+        .spawn_micod(&micod_bin(), config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut c = connect(&d.socket);
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    assert_eq!(
+        mico_graph::validate(&info.graph),
+        vec![],
+        "{:#?}",
+        info.graph
+    );
+    assert_eq!(info.graph.node("mic").unwrap().kind.gain_db(), Some(6.0));
+    assert!(
+        std::fs::read_to_string(&routing)
+            .unwrap()
+            .starts_with("routing_version = 2")
+    );
+    let _ = d.log();
+}

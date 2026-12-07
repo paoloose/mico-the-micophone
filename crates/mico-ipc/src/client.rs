@@ -21,6 +21,11 @@ use crate::{
 pub enum ClientError {
     #[error("the Mico daemon is not running ({0})")]
     NotRunning(std::io::Error),
+    /// A daemon of another protocol version holds the socket (stop it with [`shutdown`]).
+    #[error(
+        "a Mico daemon of another version is running ({0}); replace it with `mico daemon restart`"
+    )]
+    Incompatible(String),
     #[error("connection to the daemon failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("{}", .0.message)]
@@ -88,6 +93,25 @@ fn read_envelope(reader: &mut BufReader<UnixStream>) -> Result<ServerEnvelope, C
     })
 }
 
+/// Asks whatever daemon holds `socket` to shut down, without a handshake, so it works with
+/// daemons of any protocol version (`shutdown` has not changed). Returns once the request
+/// was answered or the connection closed.
+pub fn shutdown(socket: &Path) -> Result<(), ClientError> {
+    let mut stream = UnixStream::connect(socket).map_err(ClientError::NotRunning)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(
+        encode(&RequestEnvelope {
+            v: ENVELOPE_VERSION,
+            id: 1,
+            req: Request::Shutdown,
+        })
+        .as_bytes(),
+    )?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    Ok(())
+}
+
 impl Client {
     /// Connects and performs the handshake. `client` identifies the caller (`mico-cli/0.1.0`).
     pub fn connect(socket: &Path, client: &str) -> Result<Self, ClientError> {
@@ -104,17 +128,24 @@ impl Client {
                 backend: String::new(),
             },
         };
-        match c.request(Request::Hello {
+        let hello = c.request(Request::Hello {
             proto: PROTO,
             client: client.into(),
-        })? {
+        });
+        let hello = match hello {
+            Err(ClientError::Daemon(b)) if b.code == ErrorCode::ProtocolMismatch => {
+                return Err(ClientError::Incompatible(b.message));
+            }
+            other => other?,
+        };
+        match hello {
             Response::Welcome {
                 proto,
                 daemon,
                 backend,
             } => {
                 if proto.major != PROTO.major {
-                    return Err(ClientError::Protocol(format!(
+                    return Err(ClientError::Incompatible(format!(
                         "daemon speaks protocol {}.{}, this client {}.{}",
                         proto.major, proto.minor, PROTO.major, PROTO.minor
                     )));

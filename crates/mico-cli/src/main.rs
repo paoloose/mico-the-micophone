@@ -103,8 +103,42 @@ fn connect(paths: &Paths, autostart: bool) -> Res<Client> {
             start_daemon(&paths.socket())?;
             Ok(Client::connect(&paths.socket(), CLIENT)?)
         }
+        Err(ClientError::Incompatible(why)) if autostart => {
+            replace_daemon(&paths.socket(), &why)?;
+            Ok(Client::connect(&paths.socket(), CLIENT)?)
+        }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Stops a daemon of another version (it cannot serve this client) and starts this one.
+fn replace_daemon(socket: &Path, why: &str) -> Res<()> {
+    eprintln!("mico: replacing the running Mico daemon of another version ({why})");
+    stop_any_daemon(socket)?;
+    start_daemon(socket)
+}
+
+/// Asks any daemon on `socket` to stop, whatever its version, and waits until it is gone.
+/// Returns whether one was running.
+fn stop_any_daemon(socket: &Path) -> Res<bool> {
+    match mico_ipc::client::shutdown(socket) {
+        Ok(()) => {}
+        Err(ClientError::NotRunning(_)) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if matches!(
+            Client::connect(socket, CLIENT),
+            Err(ClientError::NotRunning(_))
+        ) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(Failure::Unreachable(
+        "the running daemon did not stop within 5 s; see `mico logs`".into(),
+    ))
 }
 
 fn fmt_value(p: &mico_ipc::ParamInfo, v: f32) -> String {
@@ -1029,27 +1063,17 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
 }
 
 fn daemon(paths: &Paths, action: DaemonAction) -> Res<()> {
-    let stop = || -> Res<bool> {
-        match Client::connect(&paths.socket(), CLIENT) {
-            Ok(mut c) => {
-                let _ = c.request(Request::Shutdown);
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while paths.socket().exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Ok(true)
-            }
-            Err(ClientError::NotRunning(_)) => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    };
+    let stop = || stop_any_daemon(&paths.socket());
     match action {
         DaemonAction::Start => {
-            if Client::connect(&paths.socket(), CLIENT).is_ok() {
-                println!("micod is already running");
-                return Ok(());
+            match Client::connect(&paths.socket(), CLIENT) {
+                Ok(_) => {
+                    println!("micod is already running");
+                    return Ok(());
+                }
+                Err(ClientError::Incompatible(why)) => replace_daemon(&paths.socket(), &why)?,
+                Err(_) => start_daemon(&paths.socket())?,
             }
-            start_daemon(&paths.socket())?;
             println!("micod started");
         }
         DaemonAction::Stop => {
@@ -1085,7 +1109,13 @@ fn launcher_backend() -> String {
 }
 
 fn daemon_report(paths: &Paths) -> Option<serde_json::Value> {
-    let mut c = Client::connect(&paths.socket(), CLIENT).ok()?;
+    let mut c = match Client::connect(&paths.socket(), CLIENT) {
+        Ok(c) => c,
+        Err(ClientError::Incompatible(why)) => {
+            return Some(serde_json::json!({ "incompatible": why }));
+        }
+        Err(_) => return None,
+    };
     match c.request(Request::Doctor).ok()? {
         Response::Doctor { report } => Some(report),
         _ => None,
@@ -1175,6 +1205,12 @@ fn doctor(paths: &Paths, json: bool, report_file: Option<Option<PathBuf>>) -> Re
         println!("✗ Daemon: not running (start it with `mico daemon start`; see `mico logs`)");
         return Ok(());
     };
+    if let Some(why) = r["incompatible"].as_str() {
+        println!(
+            "✗ Daemon: another version is running ({why}); replace it with `mico daemon restart`"
+        );
+        return Ok(());
+    }
     println!(
         "✓ Daemon: running, version {}, up {} s",
         r["daemon_version"].as_str().unwrap_or("?"),

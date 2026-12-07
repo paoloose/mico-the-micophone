@@ -56,6 +56,8 @@ pub struct SocketLink {
     state: LinkState,
     next_attempt: Instant,
     tried_start: bool,
+    /// A daemon of another version was asked to stop (once per window).
+    replaced: bool,
     /// False after the user turned Mico off: no automatic daemon start until turned on.
     wanted: bool,
 }
@@ -85,6 +87,7 @@ impl SocketLink {
             state: LinkState::Connecting,
             next_attempt: Instant::now(),
             tried_start: false,
+            replaced: false,
             wanted: true,
         }
     }
@@ -118,6 +121,15 @@ impl SocketLink {
             Err(ClientError::NotRunning(_)) if !self.wanted => {
                 self.state = LinkState::Off;
                 self.next_attempt = Instant::now() + Duration::from_secs(1);
+                Vec::new()
+            }
+            Err(ClientError::Incompatible(_)) if self.wanted && !self.replaced => {
+                // an older or newer daemon cannot serve this window: stop it once and let
+                // the next attempt start this version's
+                self.replaced = true;
+                let _ = mico_ipc::client::shutdown(&self.socket);
+                self.state = LinkState::Connecting;
+                self.next_attempt = Instant::now() + Duration::from_millis(300);
                 Vec::new()
             }
             Err(ClientError::NotRunning(_)) if !self.tried_start => {
