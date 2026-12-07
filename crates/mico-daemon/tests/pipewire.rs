@@ -1332,12 +1332,18 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         &mico_graph::Endpoint::new(&vocoder.id, "out"),
         mico_graph::HEADPHONES
     ));
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(10)),
+        "a live microphone route to the headphones should open capture: {}",
+        d.log()
+    );
     assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
     // Record the sink's monitor, with no app recording Mico Mic and without Test mic.
-    let headphones = stack.record("test_phones", 1.5, true).unwrap();
+    let headphones = stack.record("test_phones", 2.0, true).unwrap();
+    let headphone_peak = peak(&headphones[0][24_000..]);
     assert!(
-        peak(&headphones[0][24_000..]) > 0.005,
-        "vocoder headphone preview stayed silent: {}",
+        headphone_peak > 0.005,
+        "vocoder headphone preview peak {headphone_peak}: {}",
         d.log()
     );
     assert!(matches!(c.request(note(0)).unwrap(), Response::Ok));
