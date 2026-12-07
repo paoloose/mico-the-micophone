@@ -1277,7 +1277,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         d.log()
     );
     c.request(Request::Subscribe {
-        topics: vec![Topic::State],
+        topics: vec![Topic::State, Topic::Meters],
     })
     .unwrap();
     assert!(matches!(
@@ -1335,6 +1335,18 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
     assert!(
         stack.wait_node("mico_capture", Duration::from_secs(10)),
         "a live microphone route to the headphones should open capture: {}",
+        d.log()
+    );
+    let voice_port = mico_graph::Endpoint::new(&vocoder.id, "voice");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                c.next_event(Some(Duration::from_millis(100))).unwrap(),
+                Some(Event::Meters(meters))
+                    if meters.ports.get(&voice_port).is_some_and(|level| level.peak > -30.0)
+            )
+        }),
+        "the vocoder did not receive voice audio: {}",
         d.log()
     );
     assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
