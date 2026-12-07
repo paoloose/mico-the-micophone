@@ -489,7 +489,7 @@ impl MicoApp {
                 let b = egui::Button::new(
                     RichText::new("Turn on")
                         .strong()
-                        .color(Color32::from_rgb(0x1a, 0x12, 0x06)),
+                        .color(theme::ON_ACCENT),
                 )
                 .fill(theme::ACCENT)
                 .min_size(Vec2::new(140.0, 36.0));
