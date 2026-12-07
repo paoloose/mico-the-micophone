@@ -213,6 +213,8 @@ pub(super) struct Sources<'a> {
     /// The soundboard's sends after the clip levels.
     pub call: [&'a [f32]; 2],
     pub headphones: [&'a [f32]; 2],
+    pub applications: &'a [Option<super::ApplicationAudio<'a>>],
+    pub application_offset: usize,
     /// The "hear myself" level, per frame.
     pub hear_myself: &'a [f32],
 }
@@ -226,6 +228,7 @@ pub(super) struct GraphMeters {
 pub struct CompiledGraph {
     revision: u64,
     steps: Vec<Step>,
+    applications: Vec<(String, usize)>,
     pub(super) meters: Arc<GraphMeters>,
     mix_writers: Vec<MeterWriter>,
     input_writers: Vec<MeterWriter>,
@@ -289,6 +292,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     let mut max_lat: Vec<u64> = vec![0; FIRST_NODE_BUF];
 
     let mut steps = Vec::new();
+    let mut applications = Vec::new();
     let mut mix_meters = Vec::new();
     let mut input_meters = Vec::new();
     let mut inputs = Vec::new();
@@ -322,6 +326,12 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     for i in order {
         let node = &g.nodes[i];
         match &node.kind {
+            NodeKind::Application { application } => {
+                out_buf.insert(&node.id, nbufs);
+                applications.push((application.source_key(), nbufs));
+                max_lat.push(0);
+                nbufs += 1;
+            }
             NodeKind::Plugin { .. } => {
                 // only the first plugin of a run is a step; the run's output is the last's
                 let Some(run) = runs.iter().find(|r| r[0] == node.id) else {
@@ -403,6 +413,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     Ok(CompiledGraph {
         revision: g.revision,
         steps,
+        applications,
         mix_writers: (0..mix_meters.len())
             .map(|_| MeterWriter::default())
             .collect(),
@@ -499,6 +510,29 @@ impl CompiledGraph {
             let [sl, sr] = &mut self.bufs[SILENT_BUF];
             sl[..n].fill(0.0);
             sr[..n].fill(0.0);
+        }
+        for (application, buffer) in &self.applications {
+            let [left, right] = &mut self.bufs[*buffer];
+            left[..n].fill(0.0);
+            right[..n].fill(0.0);
+            for feed in src
+                .applications
+                .iter()
+                .flatten()
+                .filter(|feed| feed.application == application)
+            {
+                let start = src.application_offset * 2;
+                if let Some(samples) = feed.interleaved.get(start..start + n * 2) {
+                    for ((l, r), frame) in left[..n]
+                        .iter_mut()
+                        .zip(&mut right[..n])
+                        .zip(samples.chunks_exact(2))
+                    {
+                        *l += frame[0];
+                        *r += frame[1];
+                    }
+                }
+            }
         }
 
         for k in 0..self.steps.len() {

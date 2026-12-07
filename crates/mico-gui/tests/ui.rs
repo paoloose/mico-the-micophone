@@ -778,6 +778,7 @@ fn routing_view_has_a_slot_and_detaches() {
         graph: mico_graph::default_graph(),
         latency_ms: 0.0,
         problems: Vec::new(),
+        applications: Vec::new(),
     })));
     let mut h = loaded(&mock, 0);
     h.get_by_label("Routing").click();
@@ -793,6 +794,47 @@ fn routing_view_has_a_slot_and_detaches() {
 }
 
 #[test]
+fn routing_adds_an_output_only_application_and_renames_it() {
+    use mico_graph::{Application, NodeKind};
+
+    let mock = Mock::default();
+    mock.push(Incoming::Event(Event::Graph(mico_ipc::GraphInfo {
+        graph: mico_graph::default_graph(),
+        latency_ms: 0.0,
+        problems: vec![],
+        applications: vec![Application {
+            id: "app:Player".into(),
+            name: "Player".into(),
+            title: None,
+        }],
+    })));
+    let mut h = loaded(&mock, 0);
+    h.get_by_label("Routing").click();
+    h.run_steps(2);
+    h.get_by_label("Add application…").click();
+    h.run_steps(2);
+    h.get_by_label("Player").click();
+    h.run_steps(2);
+    let name = h.get_by_role(egui::Role::TextInput);
+    name.click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role(egui::Role::TextInput)
+        .type_text("Music player");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(2);
+    assert!(
+        mock.sent()
+            .iter()
+            .any(|req| matches!(req, Request::ApplyGraph { graph, .. }
+        if graph.nodes.iter().any(|node| matches!(&node.kind, NodeKind::Application { application }
+            if application.id == "app:Player") && node.title() == "Music player"
+                && node.kind.inputs().is_empty() && node.kind.outputs()[0].channels == 2)))
+    );
+}
+
+#[test]
 fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
     let mock = Mock::default();
     let graph = mico_graph::default_graph();
@@ -800,6 +842,7 @@ fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
         graph: graph.clone(),
         latency_ms: 0.0,
         problems: Vec::new(),
+        applications: Vec::new(),
     })));
     let mut h = loaded(&mock, 0);
     h.get_by_label("Routing").click();
@@ -832,6 +875,7 @@ fn routing_shortcuts_undo_and_redo_a_draft_before_apply() {
         graph,
         latency_ms: 0.0,
         problems: Vec::new(),
+        applications: Vec::new(),
     })));
     mock.push(Incoming::Error("Unrelated request failed".into()));
     h.run_steps(2);

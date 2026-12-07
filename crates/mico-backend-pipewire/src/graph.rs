@@ -16,6 +16,7 @@ use pw::registry::GlobalObject;
 use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 
+use crate::applications::ApplicationInputs;
 use crate::streams::{self, CAPTURE_NODE, MONITOR_NODE, OwnedStream};
 
 /// Wait this long after the last graph change before rewiring (USB plug events come in bursts).
@@ -56,6 +57,8 @@ pub struct Graph {
 
     capture: Option<Capture>,
     monitor: Option<Monitor>,
+    applications: ApplicationInputs,
+    playback_listeners: HashMap<u32, (pw::node::NodeListener, pw::node::Node)>,
 
     dirty: bool,
     last_change: Instant,
@@ -114,6 +117,8 @@ impl Graph {
             source_node: None,
             capture: None,
             monitor: None,
+            applications: ApplicationInputs::default(),
+            playback_listeners: HashMap::new(),
             dirty: true,
             last_change: Instant::now(),
             reported_devices: Vec::new(),
@@ -153,6 +158,15 @@ impl Graph {
                 let class = match props_get(g, "media.class") {
                     Some("Audio/Source") | Some("Audio/Source/Virtual") => DeviceClass::Source,
                     Some("Audio/Sink") => DeviceClass::Sink,
+                    Some("Stream/Output/Audio") => {
+                        if g.props
+                            .is_some_and(|p| self.applications.add_playback(g.id, p))
+                        {
+                            self.listen_to_playback(g);
+                            self.touch();
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 let Some(name) = props_get(g, "node.name") else {
@@ -175,6 +189,11 @@ impl Graph {
                 self.nodes.insert(g.id, Node { info, own });
                 self.touch();
             }
+            ObjectType::Port => {
+                if g.props.is_some_and(|p| self.applications.add_port(g.id, p)) {
+                    self.touch();
+                }
+            }
             ObjectType::Link => {
                 let parse = |k| props_get(g, k).and_then(|v| v.parse::<u32>().ok());
                 if let (Some(o), Some(i)) = (parse("link.output.node"), parse("link.input.node")) {
@@ -189,6 +208,30 @@ impl Graph {
             }
             _ => {}
         }
+    }
+
+    fn listen_to_playback(&mut self, global: &GlobalObject<&DictRef>) {
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let Ok(node) = registry.bind::<pw::node::Node, _>(global) else {
+            return;
+        };
+        let id = global.id;
+        let weak = self.self_ref.clone();
+        let listener = node
+            .add_listener_local()
+            .info(move |info| {
+                let Some(props) = info.props() else { return };
+                let Some(graph) = weak.upgrade() else { return };
+                if let Ok(mut graph) = graph.try_borrow_mut()
+                    && graph.applications.add_playback(id, props)
+                {
+                    graph.touch();
+                }
+            })
+            .register();
+        self.playback_listeners.insert(id, (listener, node));
     }
 
     fn bind_default_metadata(&mut self, g: &GlobalObject<&DictRef>) {
@@ -231,7 +274,11 @@ impl Graph {
     }
 
     pub fn on_global_remove(&mut self, id: u32) {
-        if self.nodes.remove(&id).is_some() || self.links.remove(&id).is_some() {
+        self.playback_listeners.remove(&id);
+        if self.nodes.remove(&id).is_some()
+            || self.links.remove(&id).is_some()
+            || self.applications.remove(id)
+        {
             self.touch();
         }
     }
@@ -242,7 +289,11 @@ impl Graph {
             BackendRequest::SetMonitor(sel) => self.cfg.monitor = sel,
             BackendRequest::SetMicChannelMode(m) => self.cfg.mic_channel_mode = m,
             BackendRequest::SetMicOpen(m) => self.cfg.mic_open = m,
+            BackendRequest::SetApplications(applications) => {
+                self.cfg.application_sources = applications
+            }
             BackendRequest::Refresh => {
+                self.applications.refresh();
                 self.reported_devices.clear();
                 self.reported_consumers = None;
                 self.reported_mic = None;
@@ -421,12 +472,22 @@ impl Graph {
             self.reported_monitor = Some(mon_name);
             self.emit(BackendEvent::MonitorConnected(monitor_dev));
         }
+        if let Some(apps) = self.applications.changes() {
+            self.emit(BackendEvent::Applications(apps));
+        }
+        if self
+            .applications
+            .reconcile(&self.core, &self.cfg, &mut self.tick)
+        {
+            self.touch();
+        }
     }
 
     /// Destroys capture and monitor streams (the source is owned by the caller).
     pub fn teardown(&mut self) {
         self.capture = None;
         self.monitor = None;
+        self.applications.clear(&mut self.tick);
         self.metadata = None;
         self.tick.clear_mic_feed();
         self.tick.clear_monitor_feed();

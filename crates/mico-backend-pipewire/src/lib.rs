@@ -12,6 +12,8 @@ mod format;
 mod graph;
 mod streams;
 
+mod applications;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc;

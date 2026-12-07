@@ -81,6 +81,7 @@ pub struct Controller {
     server: String,
     clients: HashMap<ClientId, Client>,
     devices: Vec<DeviceInfo>,
+    applications: Vec<mico_backend::Application>,
     mic: Option<DeviceInfo>,
     monitor: Option<DeviceInfo>,
     consumers: u32,
@@ -271,6 +272,7 @@ impl Controller {
             server: String::new(),
             clients: HashMap::new(),
             devices: Vec::new(),
+            applications: Vec::new(),
             mic: None,
             monitor: None,
             consumers: 0,
@@ -318,6 +320,7 @@ impl Controller {
                 MicOpen::Always
             },
             make_default: a.make_default,
+            application_sources: self.routing.application_sources(),
             instance: format!("{}-{}", std::process::id(), ulid::Ulid::generate()),
             ..BackendConfig::default()
         }
@@ -552,6 +555,17 @@ impl Controller {
                 self.mic = Some(d);
                 let _ = self.engine.send(Command::SetMicPresent(true));
             }
+            BackendEvent::Applications(applications) => {
+                self.applications = applications;
+                self.broadcast(
+                    Topic::State,
+                    Event::Graph(self.routing.info(
+                        &self.engine,
+                        self.fx.as_ref(),
+                        &self.applications,
+                    )),
+                );
+            }
             BackendEvent::MicLost { .. } => {
                 self.mic = None;
                 let _ = self.engine.send(Command::SetMicPresent(false));
@@ -559,6 +573,15 @@ impl Controller {
             BackendEvent::MonitorConnected(d) => self.monitor = d,
             BackendEvent::Consumers(n) => self.consumers = n,
             BackendEvent::Disconnected { reason } => {
+                self.applications.clear();
+                self.broadcast(
+                    Topic::State,
+                    Event::Graph(self.routing.info(
+                        &self.engine,
+                        self.fx.as_ref(),
+                        &self.applications,
+                    )),
+                );
                 tracing::warn!(%reason, "sound server connection lost");
             }
         }
@@ -654,7 +677,9 @@ impl Controller {
                         let effects = fx.info();
                         self.send_to(client, ServerEnvelope::event(Event::Effects { effects }));
                     }
-                    let graph = self.routing.info(&self.engine, self.fx.as_ref());
+                    let graph =
+                        self.routing
+                            .info(&self.engine, self.fx.as_ref(), &self.applications);
                     self.send_to(client, ServerEnvelope::event(Event::Graph(graph)));
                     if let Some(v) = voices {
                         self.send_to(client, v);
@@ -981,6 +1006,8 @@ impl Controller {
 
     /// Routing and effect requests (`routing.rs`), then the broadcasts they call for.
     fn routing_request(&mut self, rid: u64, req: &Request) -> ServerEnvelope {
+        let previous_applications =
+            matches!(req, Request::ApplyGraph { .. }).then(|| self.routing.application_sources());
         let Some((reply, changed)) = crate::routing::request(
             &mut self.routing,
             rid,
@@ -988,12 +1015,21 @@ impl Controller {
             &mut self.engine,
             self.fx.as_mut(),
             self.fx_error.as_deref(),
+            &self.applications,
         ) else {
             return ServerEnvelope::err(rid, ErrorCode::BadRequest, "not a routing request");
         };
         self.fx_tick();
         if changed {
-            let graph = self.routing.info(&self.engine, self.fx.as_ref());
+            if let Some(previous) = previous_applications {
+                let applications = self.routing.application_sources();
+                if applications != previous {
+                    self.backend_request(BackendRequest::SetApplications(applications));
+                }
+            }
+            let graph = self
+                .routing
+                .info(&self.engine, self.fx.as_ref(), &self.applications);
             self.broadcast(Topic::State, Event::Graph(graph));
             self.state_dirty = true;
         }
@@ -1010,7 +1046,9 @@ impl Controller {
             }
             if changed {
                 let effects = fx.info();
-                let graph = self.routing.info(&self.engine, Some(fx));
+                let graph = self
+                    .routing
+                    .info(&self.engine, Some(fx), &self.applications);
                 self.broadcast(Topic::State, Event::Effects { effects });
                 self.broadcast(Topic::State, Event::Graph(graph));
                 self.state_dirty = true;

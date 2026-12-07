@@ -18,6 +18,8 @@ pub mod rt;
 
 use serde::{Deserialize, Serialize};
 
+pub use mico_graph::Application;
+
 /// Which audio server implementation is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -118,6 +120,7 @@ pub struct BackendConfig {
     pub monitor: DeviceSelector,
     pub mic_channel_mode: MicChannelMode,
     pub mic_open: MicOpen,
+    pub application_sources: Vec<Application>,
     /// Allow the virtual mic to become the system default input.
     pub make_default: bool,
     /// Unique id of this daemon instance, stored on every object Mico creates.
@@ -134,6 +137,7 @@ impl Default for BackendConfig {
             monitor: DeviceSelector::Default,
             mic_channel_mode: MicChannelMode::MonoMix,
             mic_open: MicOpen::OnDemand,
+            application_sources: Vec::new(),
             make_default: false,
             instance: format!("pid-{}", std::process::id()),
         }
@@ -149,19 +153,26 @@ pub const PID_PROP: &str = "mico.pid";
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
     /// Connected; the virtual mic exists.
-    Ready { server: String },
+    Ready {
+        server: String,
+    },
     /// The device list changed.
     Devices(Vec<DeviceInfo>),
+    Applications(Vec<Application>),
     /// The real microphone is connected and capturing (or ready to).
     MicConnected(DeviceInfo),
     /// The selected microphone disappeared or none is available.
-    MicLost { name: Option<String> },
+    MicLost {
+        name: Option<String>,
+    },
     /// Monitor output is playing to this device (None = no monitor).
     MonitorConnected(Option<DeviceInfo>),
     /// Number of applications currently recording the virtual mic.
     Consumers(u32),
     /// The connection to the sound server was lost.
-    Disconnected { reason: String },
+    Disconnected {
+        reason: String,
+    },
 }
 
 /// Callback receiving backend events; must be cheap and thread-safe.
@@ -174,6 +185,7 @@ pub enum BackendRequest {
     SetMonitor(DeviceSelector),
     SetMicChannelMode(MicChannelMode),
     SetMicOpen(MicOpen),
+    SetApplications(Vec<Application>),
     /// Re-emit the device list and current state.
     Refresh,
     Shutdown,

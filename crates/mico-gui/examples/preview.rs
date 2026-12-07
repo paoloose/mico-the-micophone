@@ -3,7 +3,7 @@
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
 //! picker open), `session` (Session details), `inspector` (the first
-//! plugin in its own window), `routing` (Routing view), `detached` (Routing in its own window),
+//! plugin in its own window), `routing` (Routing view, with an application source), `detached` (Routing in its own window),
 //! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
 //! playing), two Input Sensitivity instances with different thresholds (the second
 //! bypassed). The layout is kept in memory only. Nothing here touches the sound server.
@@ -80,10 +80,29 @@ impl Fake {
                 mico_graph::chain_insert(&mut graph, index, node).unwrap();
             }
         }
+        let applications = vec![mico_graph::Application {
+            id: "app:Browser".into(),
+            name: "Browser".into(),
+            title: Some("Music tab".into()),
+        }];
+        if self.has("routing") || self.has("detached") {
+            graph.nodes.push(mico_graph::Node::new(
+                "browser",
+                mico_graph::NodeKind::Application {
+                    application: applications[0].clone(),
+                },
+            ));
+            graph.links.push(mico_graph::Link::new(
+                "browser-call",
+                ("browser", "out"),
+                (mico_graph::CALL_MIX, "in"),
+            ));
+        }
         mico_ipc::GraphInfo {
             graph,
             latency_ms: 6.8,
             problems: vec![],
+            applications,
         }
     }
 

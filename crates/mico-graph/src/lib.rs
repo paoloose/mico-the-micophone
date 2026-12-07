@@ -51,6 +51,7 @@ pub const HEAR_MYSELF: &str = "hear-myself";
 
 pub const MAX_PLUGINS: usize = 16;
 pub const MAX_MIXES: usize = 16;
+pub const MAX_APPLICATIONS: usize = 16;
 pub const MAX_LINKS: usize = 96;
 /// Gains on links are clamped to this range (dB); -inf (`null` in JSON) is silence.
 pub const MAX_LINK_GAIN_DB: f32 = 24.0;
@@ -64,6 +65,8 @@ pub enum NodeKind {
     /// Clips. Outputs `call` and `headphones` (stereo): each clip goes to one or both
     /// according to its own route, after the clip levels.
     Soundboard,
+    /// Stereo playback from a desktop application. Output `out`.
+    Application { application: Application },
     /// An effect plugin run by the effects host. Input `in`, output `out`.
     Plugin {
         /// Plugin reference (`clap:…`, `lv2:…`, `ladspa:…`).
@@ -92,6 +95,7 @@ impl NodeKind {
         match self {
             NodeKind::Microphone => "Microphone",
             NodeKind::Soundboard => "Soundboard",
+            NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
             NodeKind::Mix => "Mix",
             NodeKind::MicoMic => "Mico Mic",
@@ -112,7 +116,7 @@ impl NodeKind {
             multi: true,
         };
         match self {
-            NodeKind::Microphone | NodeKind::Soundboard => &[],
+            NodeKind::Microphone | NodeKind::Soundboard | NodeKind::Application { .. } => &[],
             NodeKind::Mix => &[MIX_IN],
             NodeKind::Plugin { .. } | NodeKind::MicoMic | NodeKind::Headphones => &[IN],
         }
@@ -143,7 +147,7 @@ impl NodeKind {
                     multi: true,
                 },
             ],
-            NodeKind::Plugin { .. } | NodeKind::Mix => &[OUT],
+            NodeKind::Plugin { .. } | NodeKind::Mix | NodeKind::Application { .. } => &[OUT],
             NodeKind::MicoMic | NodeKind::Headphones => &[],
         }
     }
@@ -156,6 +160,36 @@ impl NodeKind {
             NodeKind::Headphones => Some(HEADPHONES),
             _ => None,
         }
+    }
+}
+
+/// A desktop application with a playback stream on the sound server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Application {
+    /// Stable identity across playback stream and sound-server restarts.
+    pub id: String,
+    pub name: String,
+    /// Preferred title or playback stream name within this application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl Application {
+    /// Match identity shared by the graph and its capture feed.
+    pub fn source_key(&self) -> String {
+        format!(
+            "{}:{}{}",
+            self.id.len(),
+            self.id,
+            self.title.as_deref().unwrap_or_default()
+        )
+    }
+
+    pub fn display_name(&self) -> String {
+        self.title.as_ref().map_or_else(
+            || self.name.clone(),
+            |title| format!("{} · {title}", self.name),
+        )
     }
 }
 
@@ -194,7 +228,10 @@ impl Node {
     }
 
     pub fn title(&self) -> &str {
-        self.label.as_deref().unwrap_or(self.kind.label())
+        self.label.as_deref().unwrap_or_else(|| match &self.kind {
+            NodeKind::Application { application } => &application.name,
+            kind => kind.label(),
+        })
     }
 }
 
@@ -445,6 +482,7 @@ pub enum Severity {
 #[serde(rename_all = "snake_case")]
 pub enum ProblemCode {
     BadId,
+    BadApplication,
     DuplicateId,
     MissingNode,
     DuplicateNode,
@@ -511,7 +549,22 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
     use ProblemCode as C;
     let mut out = Vec::new();
     let mut ids = BTreeSet::new();
+    let mut applications = 0;
     for n in &g.nodes {
+        if let NodeKind::Application { application } = &n.kind {
+            applications += 1;
+            if application.id.trim().is_empty()
+                || application.id.len() > 512
+                || application.name.trim().is_empty()
+            {
+                out.push(err(
+                    C::BadApplication,
+                    Some(&n.id),
+                    None,
+                    "invalid application id".into(),
+                ));
+            }
+        }
         if !valid_id(&n.id) {
             out.push(err(
                 C::BadId,
@@ -573,6 +626,14 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
             None,
             None,
             format!("{mixes} mixes; Mico runs at most {MAX_MIXES}"),
+        ));
+    }
+    if applications > MAX_APPLICATIONS {
+        out.push(err(
+            C::TooLarge,
+            None,
+            None,
+            format!("{applications} application nodes; Mico supports at most {MAX_APPLICATIONS}"),
         ));
     }
     if g.links.len() > MAX_LINKS {

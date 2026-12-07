@@ -179,6 +179,9 @@ pub struct Desktop {
     pub workspace: Layout,
     /// Routing canvas node positions by node id. Nodes without one are laid out automatically.
     pub routing: BTreeMap<String, NodePos>,
+    /// Custom RGB header colors by routing node id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub routing_colors: BTreeMap<String, [u8; 3]>,
 }
 
 impl Default for Desktop {
@@ -187,6 +190,7 @@ impl Default for Desktop {
             desktop_version: DESKTOP_VERSION,
             workspace: Layout::default(),
             routing: BTreeMap::new(),
+            routing_colors: BTreeMap::new(),
         }
     }
 }
@@ -268,6 +272,7 @@ mod tests {
             hidden: false,
         });
         d.routing.insert("mic".into(), NodePos { x: 10.0, y: 20.0 });
+        d.routing_colors.insert("mic".into(), [40, 180, 112]);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("desktop.toml");
         d.save(&p).unwrap();

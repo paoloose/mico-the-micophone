@@ -23,7 +23,8 @@ use mico_core::engine::EngineController;
 use mico_core::engine::graph::{self, LanePlan, MAX_LANES};
 use mico_fx::{EffectSpec, Fx};
 use mico_graph::{
-    BOARD, ChainError, Endpoint, Graph, Node, NodeKind, Problem, ProblemCode, Severity,
+    Application, BOARD, CALL, ChainError, Endpoint, Graph, HEADPHONES, Node, NodeKind, Problem,
+    ProblemCode, Severity,
 };
 use mico_ipc::{ErrorCode, GraphInfo, Request, Response, ServerEnvelope};
 
@@ -177,6 +178,23 @@ impl Routing {
         &self.graph
     }
 
+    pub fn application_sources(&self) -> Vec<Application> {
+        self.graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let NodeKind::Application { application } = &node.kind else {
+                    return None;
+                };
+                let source = Endpoint::new(&node.id, "out");
+                (self.graph.reaches(&source, CALL) || self.graph.reaches(&source, HEADPHONES))
+                    .then(|| (application.source_key(), application.clone()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_values()
+            .collect()
+    }
+
     /// Writes `routing.toml` now. Returns whether it worked.
     pub fn save(&mut self) -> bool {
         self.save_at = None;
@@ -206,7 +224,12 @@ impl Routing {
     }
 
     /// The active graph and how it runs.
-    pub fn info(&self, engine: &EngineController, fx: Option<&Fx>) -> GraphInfo {
+    pub fn info(
+        &self,
+        engine: &EngineController,
+        fx: Option<&Fx>,
+        applications: &[Application],
+    ) -> GraphInfo {
         let mut problems = Vec::new();
         if let Some(fx) = fx {
             for e in fx.info() {
@@ -230,6 +253,7 @@ impl Routing {
             graph: self.graph.clone(),
             latency_ms: engine.latency_frames() as f32 * 1000.0 / ENGINE_RATE as f32,
             problems,
+            applications: applications.to_vec(),
         }
     }
 
@@ -661,6 +685,7 @@ pub fn request(
     engine: &mut EngineController,
     fx: Option<&mut Fx>,
     fx_error: Option<&str>,
+    applications: &[Application],
 ) -> Option<(ServerEnvelope, bool)> {
     let before = match req {
         Request::GetGraph | Request::CheckGraph { .. } => None,
@@ -675,9 +700,10 @@ pub fn request(
         e
     };
     let reply = match req {
-        Request::GetGraph => {
-            ServerEnvelope::ok(rid, Response::Graph(routing.info(engine, fx.as_deref())))
-        }
+        Request::GetGraph => ServerEnvelope::ok(
+            rid,
+            Response::Graph(routing.info(engine, fx.as_deref(), applications)),
+        ),
         Request::CheckGraph { graph } => ServerEnvelope::ok(
             rid,
             Response::GraphCheck {
@@ -697,9 +723,10 @@ pub fn request(
                 engine,
                 fx.as_deref_mut(),
             ) {
-                Ok(()) => {
-                    ServerEnvelope::ok(rid, Response::Graph(routing.info(engine, fx.as_deref())))
-                }
+                Ok(()) => ServerEnvelope::ok(
+                    rid,
+                    Response::Graph(routing.info(engine, fx.as_deref(), applications)),
+                ),
                 Err(r) => err(r),
             }
         }

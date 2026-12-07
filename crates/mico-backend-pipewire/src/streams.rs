@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Weak;
 
+use mico_backend::jitter::FeedProducer;
 use mico_backend::rt::{CaptureSide, MonitorSide, TickSide};
 use mico_backend::{BackendConfig, INSTANCE_PROP, PID_PROP};
 use mico_core::ENGINE_RATE;
@@ -18,6 +19,7 @@ use crate::graph::Graph;
 pub const APP_NAME: &str = "Mico the Micophone";
 pub const CAPTURE_NODE: &str = "mico_capture";
 pub const MONITOR_NODE: &str = "mico_monitor";
+const APPLICATION_NODE: &str = "mico_application_capture";
 
 /// Runs a real-time callback body; with the `rt-check` feature any allocation aborts.
 #[inline(always)]
@@ -77,6 +79,35 @@ fn connect(stream: &StreamRc, dir: spa::utils::Direction, channels: u32) -> Resu
         StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
         &mut [pod],
     )
+}
+
+fn capture_samples(s: &pw::stream::Stream, channels: usize, mut push: impl FnMut(&[f32])) {
+    rt(|| {
+        let Some(mut buf) = s.dequeue_buffer() else {
+            return;
+        };
+        let Some(d) = buf.datas_mut().first_mut() else {
+            return;
+        };
+        let off = d.chunk().offset() as usize;
+        let size = d.chunk().size() as usize;
+        let Some(bytes) = d.data() else { return };
+        let end = off.saturating_add(size).min(bytes.len());
+        let bytes = &bytes[off.min(end)..end];
+        match bytemuck::try_cast_slice::<u8, f32>(bytes) {
+            Ok(samples) => push(samples),
+            Err(_) => {
+                let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
+                for chunk in bytes.chunks(FALLBACK_CHUNK * 2 * 4) {
+                    let n = chunk.len() / 4 / channels * channels;
+                    for (v, b) in tmp.iter_mut().zip(chunk.chunks_exact(4)).take(n) {
+                        *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                    }
+                    push(&tmp[..n]);
+                }
+            }
+        }
+    });
 }
 
 /// Publishes the virtual microphone. Its process callback is the engine tick.
@@ -192,35 +223,47 @@ pub fn create_capture(
     let listener = stream
         .add_local_listener_with_user_data(side)
         .process(move |s, side| {
-            rt(|| {
-                let Some(mut buf) = s.dequeue_buffer() else {
-                    return;
-                };
-                let Some(d) = buf.datas_mut().first_mut() else {
-                    return;
-                };
-                let off = d.chunk().offset() as usize;
-                let size = d.chunk().size() as usize;
-                let Some(bytes) = d.data() else { return };
-                let end = (off + size).min(bytes.len());
-                let bytes = &bytes[off.min(end)..end];
-                match bytemuck::try_cast_slice::<u8, f32>(bytes) {
-                    Ok(samples) => side.push_interleaved(samples, channels),
-                    Err(_) => {
-                        let mut tmp = [0.0f32; FALLBACK_CHUNK * 2];
-                        for chunk in bytes.chunks(FALLBACK_CHUNK * 2 * 4) {
-                            let n = chunk.len() / 4 / channels * channels;
-                            for (v, b) in tmp.iter_mut().zip(chunk.chunks_exact(4)).take(n) {
-                                *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                            }
-                            side.push_interleaved(&tmp[..n], channels);
-                        }
-                    }
-                }
+            capture_samples(s, channels, |samples| {
+                side.push_interleaved(samples, channels)
             })
         })
         .register()?;
     connect(&stream, spa::utils::Direction::Input, channels as u32)?;
+    Ok(OwnedStream {
+        stream,
+        _listener: listener,
+    })
+}
+
+/// Creates an unlinked stereo capture stream. Its ports are linked directly to the selected
+/// playback stream, leaving the application's existing output connections in place.
+pub fn create_application_capture(
+    core: &pw::core::CoreRc,
+    cfg: &BackendConfig,
+    side: FeedProducer,
+) -> Result<OwnedStream<FeedProducer>, pw::Error> {
+    let mut p = common_props(cfg);
+    p.insert(*pw::keys::MEDIA_CATEGORY, "Capture");
+    p.insert(*pw::keys::NODE_NAME, APPLICATION_NODE);
+    p.insert(*pw::keys::MEDIA_NAME, "Application audio");
+    p.insert("node.autoconnect", "false");
+    p.insert("node.dont-reconnect", "true");
+    let stream = StreamRc::new(core.clone(), "Mico application capture", p)?;
+    let listener = stream
+        .add_local_listener_with_user_data(side)
+        .process(|s, side| {
+            capture_samples(s, 2, |samples| {
+                side.push(samples);
+            })
+        })
+        .register()?;
+    let format = f32_format(ENGINE_RATE, 2);
+    stream.connect(
+        spa::utils::Direction::Input,
+        None,
+        StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS | StreamFlags::DONT_RECONNECT,
+        &mut [Pod::from_bytes(&format).expect("valid pod")],
+    )?;
     Ok(OwnedStream {
         stream,
         _listener: listener,

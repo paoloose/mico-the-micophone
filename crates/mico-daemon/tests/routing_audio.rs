@@ -2,9 +2,10 @@
 #![cfg(feature = "pipewire")]
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
-use mico_graph::{CALL_MIX, Graph, Link, MIC, NodeKind};
+use mico_graph::{CALL_MIX, Graph, Link, MIC, Node, NodeKind};
 use mico_ipc::{Client, EffectStatus, GraphInfo, Request, Response};
 use mico_testkit::fixtures::{self, GATE_OFF, GATE_ON};
 use mico_testkit::signal::{sine, tone_db};
@@ -109,6 +110,148 @@ fn assert_recorded_level(stack: &AudioStack, expected_db: f32, phase: &str) {
             );
         }
     }
+}
+
+#[test]
+fn application_node_taps_only_the_selected_app_and_reconnects() {
+    let options = StackOptions::default();
+    if std::env::var_os("MICO_SKIP_ITEST").is_some() || !AudioStack::available(options.kind) {
+        eprintln!("PipeWire tools not available; skipping integration test");
+        return;
+    }
+    let stack = AudioStack::start(options).expect("private PipeWire stack");
+    let _speakers = stack.fake_mic("speakers", &[0.0; 256]).unwrap();
+    let cfg = "[audio]\nmic = 'none'\nmonitor = 'none'\n";
+    let bin = Path::new(env!("CARGO_BIN_EXE_micod-pipewire"));
+    let mut daemon = stack
+        .spawn_micod_with(bin, cfg, &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut client = Client::connect(&daemon.socket, "application-routing").unwrap();
+
+    let start_player = |id: &str, name: &str, title: &str, hz| {
+        let file = stack.dir().join(format!("{title}.wav"));
+        mico_testkit::wav::write_mono(&file, &sine(hz, -18.0, 48_000 * 30)).unwrap();
+        stack
+            .cmd("pw-cat")
+            .args(["--playback", "--target", "speakers_feed", "--properties"])
+            .arg(format!(
+                r#"{{ application.id = {id} application.name = "{name}" media.name = "{title}" }}"#
+            ))
+            .arg(file)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut fallback = start_player(
+        "mico.test.selected",
+        "Selected Player",
+        "Fallback window",
+        2250.0,
+    );
+    let mut selected = start_player(
+        "mico.test.selected",
+        "Selected Player",
+        "Preferred window",
+        750.0,
+    );
+    let mut other = start_player("mico.test.other", "Other Player", "Other window", 1500.0);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            routing(&mut client)
+                .applications
+                .iter()
+                .any(|app| app.title.as_deref() == Some("Preferred window"))
+        }),
+        "playback application was not listed: {:?}",
+        routing(&mut client).applications
+    );
+    let mut snapshot = routing(&mut client);
+    let application = snapshot
+        .applications
+        .into_iter()
+        .find(|app| app.title.as_deref() == Some("Preferred window"))
+        .unwrap();
+    let selected_id = application.id.clone();
+    assert_eq!(application.name, "Selected Player");
+    snapshot.graph.nodes.push(Node::new(
+        "selected-player",
+        NodeKind::Application { application },
+    ));
+    snapshot.graph.links.push(Link::new(
+        "app-call",
+        ("selected-player", "out"),
+        (CALL_MIX, "in"),
+    ));
+    let applied = apply(&mut client, snapshot.graph);
+
+    let assert_call = |phase, hz, excluded| {
+        let recording = stack.record("mico_mic", 1.7, false).unwrap();
+        for channel in &recording {
+            let samples = &channel[48_000..];
+            let selected = tone_db(samples, hz);
+            assert!(
+                (-20.0..=-16.0).contains(&selected),
+                "{phase}, app level {selected:.1} dBFS\n{}",
+                daemon.log()
+            );
+            assert!(
+                tone_db(samples, 1500.0) < -55.0,
+                "an unrelated app leaked into Mico Mic"
+            );
+            assert!(
+                tone_db(samples, excluded) < -55.0,
+                "{phase}, wrong instance captured"
+            );
+        }
+    };
+    assert_call("preferred window", 750.0, 2250.0);
+    let output = stack.record("speakers_feed", 1.5, true).unwrap();
+    for hz in [750.0, 1500.0] {
+        assert!(
+            tone_db(&output[0][24_000..], hz) > -24.0,
+            "the original output should still play {hz} Hz"
+        );
+    }
+
+    selected.kill().unwrap();
+    selected.wait().unwrap();
+    assert_call("fallback window", 2250.0, 750.0);
+    fallback.kill().unwrap();
+    fallback.wait().unwrap();
+    assert!(wait_until(Duration::from_secs(5), || {
+        !routing(&mut client)
+            .applications
+            .iter()
+            .any(|app| app.id == selected_id)
+    }));
+    let recording = stack.record("mico_mic", 1.3, false).unwrap();
+    assert!(tone_db(&recording[0][24_000..], 750.0) < -75.0);
+    assert_eq!(routing(&mut client).graph, applied);
+
+    let mut selected = start_player(
+        "mico.test.selected",
+        "Selected Player",
+        "Preferred window",
+        750.0,
+    );
+    assert_call("after the application restarts", 750.0, 2250.0);
+    selected.kill().unwrap();
+    selected.wait().unwrap();
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    client.request(Request::Shutdown).unwrap();
+    assert_eq!(daemon.wait_exit(Duration::from_secs(5)), Some(0));
+    let reopened = stack
+        .spawn_micod_with(bin, cfg, &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut client = Client::connect(&reopened.socket, "application-routing-reopened").unwrap();
+    assert_eq!(routing(&mut client).graph, applied);
+    let recording = stack.record("mico_mic", 1.3, false).unwrap();
+    assert!(tone_db(&recording[0][24_000..], 750.0) < -75.0);
 }
 
 #[test]

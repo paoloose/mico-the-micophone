@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use mico_graph::{Graph, Problem};
+pub use mico_graph::{Application, Graph, Problem};
 
 /// The active graph and how it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,4 +21,7 @@ pub struct GraphInfo {
     /// Problems found while running it (e.g. a plugin that failed to load).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<Problem>,
+    /// Applications with playback streams that can be used as sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applications: Vec<Application>,
 }

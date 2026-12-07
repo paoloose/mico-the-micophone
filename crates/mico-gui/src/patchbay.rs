@@ -13,6 +13,22 @@ use crate::{app::MicoApp, desktop::NodePos, theme};
 
 const MIX_COLOR: Color32 = Color32::from_rgb(102, 191, 174);
 const MIX_FILL: Color32 = Color32::from_rgb(24, 41, 42);
+const APPLICATION_HEADER: Color32 = Color32::from_rgb(40, 64, 104);
+
+fn header_color(kind: &NodeKind) -> Color32 {
+    match kind {
+        NodeKind::Application { .. } => APPLICATION_HEADER,
+        NodeKind::Mix => Color32::from_rgb(34, 70, 67),
+        _ => Color32::from_rgb(48, 55, 70),
+    }
+}
+
+fn removable(kind: &NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Application { .. } | NodeKind::Plugin { .. } | NodeKind::Mix
+    )
+}
 
 pub(crate) struct Patchbay {
     live: Option<GraphInfo>,
@@ -201,7 +217,7 @@ impl Patchbay {
             && self
                 .graph()
                 .and_then(|g| g.node(&id))
-                .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { .. } | NodeKind::Mix))
+                .is_some_and(|n| removable(&n.kind))
         {
             self.node = None;
             self.edit(|g| {
@@ -352,6 +368,7 @@ impl MicoApp {
                 self.patchbay
                     .edit(|g| g.nodes.push(Node::new(g.new_node_id("mix"), NodeKind::Mix)));
             }
+            self.application_menu(ui, &g);
             if ui
                 .add_enabled_ui(
                     self.patchbay
@@ -367,10 +384,11 @@ impl MicoApp {
                 self.open_picker();
             }
             let can_remove = self.patchbay.cable.is_some()
-                || self.patchbay.node.as_ref().is_some_and(|id| {
-                    g.node(id)
-                        .is_some_and(|n| matches!(n.kind, NodeKind::Mix | NodeKind::Plugin { .. }))
-                });
+                || self
+                    .patchbay
+                    .node
+                    .as_ref()
+                    .is_some_and(|id| g.node(id).is_some_and(|n| removable(&n.kind)));
             if ui
                 .add_enabled_ui(can_remove, |ui| {
                     Icon::Trash.button(ui, "Disconnect / remove")
@@ -474,13 +492,13 @@ impl MicoApp {
         }
         let mut g = g;
         for node in &mut g.nodes {
-            if let NodeKind::Plugin { plugin, .. } = &node.kind {
+            if let NodeKind::Plugin { plugin, .. } = &node.kind
+                && node.label.is_none()
+            {
                 let name = if self.fx.effects.iter().any(|fx| fx.id == node.id) {
                     self.section_title(&crate::desktop::SectionId::Plugin(node.id.clone()))
                 } else if let Some(p) = self.fx.plugins.as_ref().and_then(|l| l.installed(plugin)) {
                     p.name.clone()
-                } else if let Some(label) = &node.label {
-                    label.clone()
                 } else {
                     plugin
                         .rsplit(['#', ':', '/'])
@@ -501,6 +519,87 @@ impl MicoApp {
                 .id_salt("patch-canvas")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.canvas(ui, &g));
+        });
+    }
+
+    fn application_menu(&mut self, ui: &mut Ui, graph: &Graph) {
+        let mut selected = None;
+        ui.menu_button("Add application…", |ui| {
+            let applications = self
+                .patchbay
+                .live
+                .as_ref()
+                .map_or(&[][..], |info| info.applications.as_slice());
+            if applications.is_empty() {
+                ui.label("No application playback streams. Start playing audio to add one.");
+            }
+            egui::ScrollArea::vertical()
+                .max_height(250.0)
+                .show(ui, |ui| {
+                    for app in applications {
+                        let choice = ui.button(app.display_name()).on_hover_text(&app.id);
+                        if choice.clicked() {
+                            selected = Some(app.clone());
+                            ui.close();
+                        }
+                    }
+                });
+        });
+        if let Some(application) = selected {
+            let id = graph.new_node_id("application");
+            self.patchbay.edit(|g| {
+                g.nodes
+                    .push(Node::new(&id, NodeKind::Application { application }))
+            });
+            self.patchbay.node = Some(id);
+            self.patchbay.cable = None;
+        }
+    }
+
+    fn node_appearance(&mut self, ui: &mut Ui, node: &Node) {
+        ui.push_id(("node-appearance", &node.id), |ui| {
+            let pending = ui.scope_id().with("name");
+            let mut name = ui
+                .data(|data| data.get_temp::<String>(pending))
+                .unwrap_or_else(|| node.title().to_owned());
+            let label = ui.label("Node name");
+            let edit = ui
+                .add(egui::TextEdit::singleline(&mut name).char_limit(80))
+                .labelled_by(label.id);
+            if edit.changed() {
+                ui.data_mut(|data| data.insert_temp(pending, name.clone()));
+            }
+            if edit.lost_focus()
+                && let Some(name) = ui.data_mut(|data| data.remove_temp::<String>(pending))
+            {
+                let name = name.trim();
+                self.patchbay.edit(|g| {
+                    if let Some(n) = g.node_mut(&node.id) {
+                        n.label = (!name.is_empty()).then(|| name.to_owned());
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let label = ui.label("Header color");
+                let custom = self.ws.desktop.routing_colors.get(&node.id).copied();
+                let [r, g, b, _] = header_color(&node.kind).to_array();
+                let mut color = custom.unwrap_or([r, g, b]);
+                if ui
+                    .color_edit_button_srgb(&mut color)
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    self.ws
+                        .desktop
+                        .routing_colors
+                        .insert(node.id.clone(), color);
+                    self.layout_changed();
+                }
+                if custom.is_some() && ui.small_button("Reset color").clicked() {
+                    self.ws.desktop.routing_colors.remove(&node.id);
+                    self.layout_changed();
+                }
+            });
         });
     }
 
@@ -562,6 +661,7 @@ impl MicoApp {
                                 self.patchbay.node = None;
                             }
                         });
+                        self.node_appearance(ui, node);
                         ui.spacing_mut().slider_width = 86.0;
                         let meter = match node.kind {
                             NodeKind::Microphone => Some((
@@ -589,7 +689,7 @@ impl MicoApp {
                                 .mixes
                                 .get(&id)
                                 .map(|level| (level.peak, level.rms, "Summed output")),
-                            NodeKind::Plugin { .. } => None,
+                            NodeKind::Plugin { .. } | NodeKind::Application { .. } => None,
                         };
                         if let Some((peak, rms, label)) = meter {
                             ui.label(label);
@@ -598,6 +698,63 @@ impl MicoApp {
                             self.patchbay.draw_level_history(ui, 0);
                         }
                         match node.kind {
+                            NodeKind::Application { ref application } => {
+                                let applications = self
+                                    .patchbay
+                                    .live
+                                    .as_ref()
+                                    .map_or(&[][..], |info| info.applications.as_slice());
+                                let available =
+                                    applications.iter().any(|app| app.id == application.id);
+                                let preferred_available = applications.iter().any(|app| {
+                                    app.id == application.id && app.title == application.title
+                                });
+                                let mut selected = None;
+                                egui::ComboBox::from_id_salt(("application-source", &id))
+                                    .selected_text(application.display_name())
+                                    .truncate()
+                                    .show_ui(ui, |ui| {
+                                        if application.title.is_some()
+                                            && ui.button("Any instance of this app").clicked()
+                                        {
+                                            selected = Some(mico_graph::Application {
+                                                title: None,
+                                                ..application.clone()
+                                            });
+                                        }
+                                        for app in applications {
+                                            if ui
+                                                .selectable_label(
+                                                    app.id == application.id
+                                                        && app.title == application.title,
+                                                    app.display_name(),
+                                                )
+                                                .on_hover_text(&app.id)
+                                                .clicked()
+                                            {
+                                                selected = Some(app.clone());
+                                            }
+                                        }
+                                    });
+                                if !available {
+                                    ui.label(
+                                        RichText::new("Waiting for application playback")
+                                            .color(theme::DIM),
+                                    );
+                                } else if application.title.is_some() && !preferred_available {
+                                    ui.label(
+                                        RichText::new("Using another instance of this app")
+                                            .color(theme::DIM),
+                                    );
+                                }
+                                if let Some(application) = selected {
+                                    self.patchbay.edit(|g| {
+                                        if let Some(node) = g.node_mut(&id) {
+                                            node.kind = NodeKind::Application { application };
+                                        }
+                                    });
+                                }
+                            }
                             NodeKind::Plugin { .. } => {
                                 if let Some(m) = self.meters.effects.iter().find(|m| m.id == id) {
                                     self.patchbay.sample_levels(
@@ -870,8 +1027,10 @@ impl MicoApp {
             let p = locations.remove(&n.id).expect("every node has a position");
             let rect = Rect::from_min_size(origin + p.to_vec2() * scale, sizes);
             let mix = matches!(n.kind, NodeKind::Mix);
-            let title_rect =
-                Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 30.0 * scale));
+            let title_rect = Rect::from_min_max(
+                rect.min + vec2(5.0, -4.0) * scale,
+                rect.min + vec2(150.0, 29.0) * scale,
+            );
             let title = ui
                 .interact(
                     title_rect,
@@ -912,21 +1071,51 @@ impl MicoApp {
                 ),
                 egui::StrokeKind::Inside,
             );
-            ui.painter().text(
-                rect.min + vec2(if mix { 27.0 } else { 10.0 }, 9.0) * scale,
-                Align2::LEFT_TOP,
-                ellipsize(n.title(), if mix { 16 } else { 19 }),
+            let tab = self.ws.desktop.routing_colors.get(&n.id).map_or_else(
+                || header_color(&n.kind),
+                |&[r, g, b]| Color32::from_rgb(r, g, b),
+            );
+            let text = if tab.intensity() > 0.42 {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            ui.painter().rect_filled(
+                title_rect,
+                egui::CornerRadius {
+                    nw: 7,
+                    ne: 7,
+                    sw: 3,
+                    se: 3,
+                },
+                tab,
+            );
+            for x in [0.0, 3.0] {
+                for y in [-3.0, 0.0, 3.0] {
+                    ui.painter().circle_filled(
+                        title_rect.left_center() + vec2(8.0 + x, y) * scale,
+                        scale,
+                        text.gamma_multiply(0.7),
+                    );
+                }
+            }
+            let text_left = title_rect.left_center() + vec2(20.0, 0.0) * scale;
+            let name = if mix {
+                format!("Σ  {}", n.title())
+            } else {
+                n.title().to_owned()
+            };
+            let header_painter = ui
+                .painter()
+                .with_clip_rect(title_rect.shrink2(vec2(5.0, 0.0) * scale));
+            header_painter.text(
+                text_left,
+                Align2::LEFT_CENTER,
+                ellipsize(&name, 18),
                 FontId::proportional(14.0 * scale),
-                theme::TEXT,
+                text,
             );
             if mix {
-                ui.painter().text(
-                    rect.min + vec2(10.0, 9.0) * scale,
-                    Align2::LEFT_TOP,
-                    "Σ",
-                    FontId::proportional(14.0 * scale),
-                    MIX_COLOR,
-                );
                 let bar = Rect::from_min_max(
                     rect.left_bottom() + vec2(10.0, -16.0) * scale,
                     rect.right_bottom() + vec2(-10.0, -10.0) * scale,
@@ -1145,7 +1334,11 @@ fn locations(g: &Graph, saved: &BTreeMap<String, NodePos>) -> HashMap<String, Po
             "headphones" => (3, 255.0),
             _ => {
                 let plugin = matches!(n.kind, NodeKind::Plugin { .. });
-                let min_col = if plugin { 1 } else { 2 };
+                let min_col = match n.kind {
+                    NodeKind::Application { .. } => 0,
+                    NodeKind::Plugin { .. } => 1,
+                    _ => 2,
+                };
                 let column = depth.max(min_col);
                 let row = rows.entry((column, plugin)).or_insert(0);
                 let y = if plugin && *row == 0 {
@@ -1256,6 +1449,7 @@ mod tests {
                 graph: graph.clone(),
                 latency_ms: 0.0,
                 problems: vec![],
+                applications: vec![],
             },
             false,
         );

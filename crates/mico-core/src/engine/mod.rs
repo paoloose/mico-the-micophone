@@ -396,6 +396,12 @@ fn push_garbage(
     }
 }
 
+/// Audio captured from one playback stream for an application source.
+pub struct ApplicationAudio<'a> {
+    pub application: &'a str,
+    pub interleaved: &'a [f32],
+}
+
 impl EngineRt {
     /// Number of voices currently producing sound (including fading ones).
     pub fn active_voices(&self) -> usize {
@@ -442,17 +448,25 @@ impl EngineRt {
 
     /// Processes one host block. Real-time safe: no allocation, locking or blocking.
     pub fn process(&mut self, io: EngineIo<'_>) {
+        self.process_with_applications(io, &[]);
+    }
+
+    pub fn process_with_applications(
+        &mut self,
+        io: EngineIo<'_>,
+        applications: &[Option<ApplicationAudio<'_>>],
+    ) {
         #[cfg(feature = "rt-check")]
         {
-            assert_no_alloc::assert_no_alloc(|| self.process_inner(io))
+            assert_no_alloc::assert_no_alloc(|| self.process_inner(io, applications))
         }
         #[cfg(not(feature = "rt-check"))]
         {
-            self.process_inner(io)
+            self.process_inner(io, applications)
         }
     }
 
-    fn process_inner(&mut self, io: EngineIo<'_>) {
+    fn process_inner(&mut self, io: EngineIo<'_>, applications: &[Option<ApplicationAudio<'_>>]) {
         let EngineIo {
             mic,
             out_mic: [oml, omr],
@@ -487,6 +501,8 @@ impl EngineRt {
                 n,
                 [&mut oml[off..off + n], &mut omr[off..off + n]],
                 [&mut onl[off..off + n], &mut onr[off..off + n]],
+                applications,
+                off,
             );
             off += n;
         }
@@ -697,6 +713,8 @@ impl EngineRt {
         n: usize,
         out_mic: [&mut [f32]; 2],
         out_mon: [&mut [f32]; 2],
+        applications: &[Option<ApplicationAudio<'_>>],
+        application_offset: usize,
     ) {
         // 1. microphone strip
         let mic = &mut self.mic[..n];
@@ -766,6 +784,8 @@ impl EngineRt {
             call: [&self.clips_mic[0][..n], &self.clips_mic[1][..n]],
             headphones: [&self.clips_mon[0][..n], &self.clips_mon[1][..n]],
             hear_myself: &self.hear[..n],
+            applications,
+            application_offset,
         };
         self.lanes.new_block();
         self.graph.run(&src, &mut self.lanes, n, &ctx, 0);

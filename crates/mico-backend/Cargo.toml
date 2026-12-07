@@ -13,6 +13,7 @@ rt-check = ["mico-core/rt-check"]
 
 [dependencies]
 mico-core.workspace = true
+mico-graph.workspace = true
 rtrb.workspace = true
 serde.workspace = true
 thiserror.workspace = true

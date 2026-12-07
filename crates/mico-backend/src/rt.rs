@@ -4,24 +4,50 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mico_core::MAX_BLOCK;
-use mico_core::engine::{EngineIo, EngineRt};
+use mico_core::engine::{ApplicationAudio, EngineIo, EngineRt};
 
 use crate::MicChannelMode;
 use crate::jitter::{FeedConsumer, FeedProducer, FeedStats, Pull, feed};
 
 /// Ring capacity of the mic and monitor feeds, in frames.
 pub const FEED_CAPACITY_FRAMES: usize = 4 * MAX_BLOCK;
+/// Bound the number of simultaneous playback streams read by the engine.
+pub const MAX_APPLICATION_STREAMS: usize = mico_graph::MAX_APPLICATIONS;
 
 /// Messages from the control side to the tick.
 enum TickMsg {
-    MicFeed(Option<FeedConsumer>),
-    MonitorFeed(Option<FeedProducer>),
+    Mic(Option<FeedConsumer>),
+    Monitor(Option<FeedProducer>),
+    Application(usize, Option<ApplicationFeed>),
 }
 
 /// Ring halves the tick no longer needs, sent back so they are freed off the RT thread.
 enum TickReturn {
-    MicFeed(FeedConsumer),
-    MonitorFeed(FeedProducer),
+    Mic(FeedConsumer),
+    Monitor(FeedProducer),
+    Application(ApplicationFeed),
+}
+
+struct ApplicationFeed {
+    application: String,
+    consumer: FeedConsumer,
+    buffer: Vec<f32>,
+}
+
+fn pull_applications(
+    feeds: &mut [Option<ApplicationFeed>; MAX_APPLICATION_STREAMS],
+    frames: usize,
+) -> [Option<ApplicationAudio<'_>>; MAX_APPLICATION_STREAMS] {
+    let mut feeds = feeds.iter_mut();
+    std::array::from_fn(|_| {
+        let feed = feeds.next()?.as_mut()?;
+        let samples = &mut feed.buffer[..frames * 2];
+        feed.consumer.pull(samples);
+        Some(ApplicationAudio {
+            application: &feed.application,
+            interleaved: samples,
+        })
+    })
 }
 
 /// Counters describing the health of the real-time path.
@@ -35,13 +61,15 @@ pub struct RtStats {
 
 /// Creates the tick (engine host) and the handle used to (re)wire feeds into it.
 pub fn tick(engine: EngineRt) -> (TickSide, TickControl) {
-    let (msg_tx, msg_rx) = rtrb::RingBuffer::new(16);
-    let (ret_tx, ret_rx) = rtrb::RingBuffer::new(16);
+    let capacity = 2 * MAX_APPLICATION_STREAMS + 16;
+    let (msg_tx, msg_rx) = rtrb::RingBuffer::new(capacity);
+    let (ret_tx, ret_rx) = rtrb::RingBuffer::new(capacity);
     let stats = Arc::new(RtStats::default());
     let side = TickSide {
         engine,
         mic: None,
         monitor: None,
+        applications: std::array::from_fn(|_| None),
         msgs: msg_rx,
         returns: ret_tx,
         mic_buf: vec![0.0; MAX_BLOCK],
@@ -64,6 +92,7 @@ pub struct TickSide {
     engine: EngineRt,
     mic: Option<FeedConsumer>,
     monitor: Option<FeedProducer>,
+    applications: [Option<ApplicationFeed>; MAX_APPLICATION_STREAMS],
     msgs: rtrb::Consumer<TickMsg>,
     returns: rtrb::Producer<TickReturn>,
     mic_buf: Vec<f32>,
@@ -92,14 +121,19 @@ impl TickSide {
     fn handle_messages(&mut self) {
         while let Ok(msg) = self.msgs.pop() {
             match msg {
-                TickMsg::MicFeed(new) => {
+                TickMsg::Mic(new) => {
                     if let Some(old) = std::mem::replace(&mut self.mic, new) {
-                        self.give_back(TickReturn::MicFeed(old));
+                        self.give_back(TickReturn::Mic(old));
                     }
                 }
-                TickMsg::MonitorFeed(new) => {
+                TickMsg::Monitor(new) => {
                     if let Some(old) = std::mem::replace(&mut self.monitor, new) {
-                        self.give_back(TickReturn::MonitorFeed(old));
+                        self.give_back(TickReturn::Monitor(old));
+                    }
+                }
+                TickMsg::Application(slot, new) => {
+                    if let Some(old) = std::mem::replace(&mut self.applications[slot], new) {
+                        self.give_back(TickReturn::Application(old));
                     }
                 }
             }
@@ -129,11 +163,14 @@ impl TickSide {
             };
             let [ol, or] = &mut self.out;
             let [ml, mr] = &mut self.mon;
-            self.engine.process(EngineIo {
-                mic: has_mic.then(|| &self.mic_buf[..n]),
-                out_mic: [&mut ol[..n], &mut or[..n]],
-                out_monitor: [&mut ml[..n], &mut mr[..n]],
-            });
+            self.engine.process_with_applications(
+                EngineIo {
+                    mic: has_mic.then(|| &self.mic_buf[..n]),
+                    out_mic: [&mut ol[..n], &mut or[..n]],
+                    out_monitor: [&mut ml[..n], &mut mr[..n]],
+                },
+                &pull_applications(&mut self.applications, n),
+            );
             let dst = &mut out[off * 2..(off + n) * 2];
             for (i, fr) in dst.chunks_exact_mut(2).enumerate() {
                 fr[0] = ol[i];
@@ -167,11 +204,14 @@ impl TickSide {
                 None => false,
             };
             let [ml, mr] = &mut self.mon;
-            self.engine.process(EngineIo {
-                mic: has_mic.then(|| &self.mic_buf[..n]),
-                out_mic: [&mut left[off..off + n], &mut right[off..off + n]],
-                out_monitor: [&mut ml[..n], &mut mr[..n]],
-            });
+            self.engine.process_with_applications(
+                EngineIo {
+                    mic: has_mic.then(|| &self.mic_buf[..n]),
+                    out_mic: [&mut left[off..off + n], &mut right[off..off + n]],
+                    out_monitor: [&mut ml[..n], &mut mr[..n]],
+                },
+                &pull_applications(&mut self.applications, n),
+            );
             if let Some(mon) = self.monitor.as_mut() {
                 mon.push_with(n, 2, |f, c| if c == 0 { ml[f] } else { mr[f] });
             }
@@ -209,7 +249,7 @@ pub struct RtReport {
 
 impl TickControl {
     fn send(&mut self, msg: TickMsg) {
-        // The queue only overflows if the tick has not run for 16 rewires; in that case
+        // The queue only overflows if the tick has not run for many rewires; in that case
         // the message (and the ring half it carries) is simply dropped here.
         let _ = self.msgs.push(msg);
     }
@@ -219,7 +259,7 @@ impl TickControl {
         self.collect();
         let (tx, rx) = feed(1, FEED_CAPACITY_FRAMES);
         self.mic_stats = Some(tx.stats().clone());
-        self.send(TickMsg::MicFeed(Some(rx)));
+        self.send(TickMsg::Mic(Some(rx)));
         CaptureSide {
             tx,
             mode,
@@ -231,7 +271,7 @@ impl TickControl {
     pub fn clear_mic_feed(&mut self) {
         self.collect();
         self.mic_stats = None;
-        self.send(TickMsg::MicFeed(None));
+        self.send(TickMsg::Mic(None));
     }
 
     /// Creates a new monitor feed and returns its playback end.
@@ -239,14 +279,37 @@ impl TickControl {
         self.collect();
         let (tx, rx) = feed(2, FEED_CAPACITY_FRAMES);
         self.monitor_stats = Some(tx.stats().clone());
-        self.send(TickMsg::MonitorFeed(Some(tx)));
+        self.send(TickMsg::Monitor(Some(tx)));
         MonitorSide { rx }
     }
 
     pub fn clear_monitor_feed(&mut self) {
         self.collect();
         self.monitor_stats = None;
-        self.send(TickMsg::MonitorFeed(None));
+        self.send(TickMsg::Monitor(None));
+    }
+
+    pub fn new_application_feed(
+        &mut self,
+        slot: usize,
+        application: String,
+    ) -> Option<FeedProducer> {
+        self.collect();
+        let (producer, consumer) = feed(2, FEED_CAPACITY_FRAMES);
+        let feed = ApplicationFeed {
+            application,
+            consumer,
+            buffer: vec![0.0; MAX_BLOCK * 2],
+        };
+        self.msgs
+            .push(TickMsg::Application(slot, Some(feed)))
+            .ok()?;
+        Some(producer)
+    }
+
+    pub fn clear_application_feed(&mut self, slot: usize) -> bool {
+        self.collect();
+        self.msgs.push(TickMsg::Application(slot, None)).is_ok()
     }
 
     /// Frees ring halves returned by the tick. Call periodically.
@@ -254,8 +317,9 @@ impl TickControl {
         let mut n = 0;
         while let Ok(r) = self.returns.pop() {
             match r {
-                TickReturn::MicFeed(c) => drop(c),
-                TickReturn::MonitorFeed(p) => drop(p),
+                TickReturn::Mic(c) => drop(c),
+                TickReturn::Monitor(p) => drop(p),
+                TickReturn::Application(c) => drop(c),
             }
             n += 1;
         }

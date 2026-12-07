@@ -72,6 +72,14 @@ shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validate
 **Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation
 before a path can send headphones-only audio to the call.
 
+To share audio from a running app, start playback and choose it under **Add application…**
+in **Routing**. Connect its stereo output to a Mix, plugin, or output and click **Apply**.
+For example, connect it to **Call mix** to share the app alongside your microphone.
+The app keeps playing through its normal output. Its routing node goes silent when playback
+ends and reconnects when the app starts playing again. Mico prefers the saved window or
+stream title when the app publishes one and otherwise picks an available stream from that app.
+Drag a node by its header tab. Select it to edit its name and header color in the inspector.
+
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
 If a call is using Mico Mic when you close the window, Mico asks first and lets you
