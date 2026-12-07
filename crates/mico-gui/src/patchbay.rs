@@ -11,6 +11,9 @@ use mico_ipc::{GraphInfo, Request};
 
 use crate::{app::MicoApp, desktop::NodePos, theme};
 
+const MIX_COLOR: Color32 = Color32::from_rgb(102, 191, 174);
+const MIX_FILL: Color32 = Color32::from_rgb(24, 41, 42);
+
 pub(crate) struct Patchbay {
     live: Option<GraphInfo>,
     draft: Option<Graph>,
@@ -581,7 +584,12 @@ impl MicoApp {
                                 self.meters.monitor.rms,
                                 "Headphones output",
                             )),
-                            NodeKind::Plugin { .. } | NodeKind::Mix => None,
+                            NodeKind::Mix => self
+                                .meters
+                                .mixes
+                                .get(&id)
+                                .map(|level| (level.peak, level.rms, "Summed output")),
+                            NodeKind::Plugin { .. } => None,
                         };
                         if let Some((peak, rms, label)) = meter {
                             ui.label(label);
@@ -673,6 +681,8 @@ impl MicoApp {
                                 -60.0..=12.0,
                             ),
                             NodeKind::Mix => {
+                                ui.separator();
+                                ui.strong("Input gains");
                                 for cable in graph.links_to(&id) {
                                     self.cable_gain(ui, cable, &port_title(graph, &cable.from));
                                 }
@@ -845,6 +855,7 @@ impl MicoApp {
         for n in &g.nodes {
             let p = locations.remove(&n.id).expect("every node has a position");
             let rect = Rect::from_min_size(origin + p.to_vec2() * scale, sizes);
+            let mix = matches!(n.kind, NodeKind::Mix);
             let title_rect =
                 Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 30.0 * scale));
             let title = ui
@@ -873,12 +884,14 @@ impl MicoApp {
             title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n.title()));
             ui.painter().rect(
                 rect,
-                8,
-                theme::CARD,
+                if mix { 14 } else { 8 },
+                if mix { MIX_FILL } else { theme::CARD },
                 Stroke::new(
                     1.0,
                     if self.patchbay.node.as_ref() == Some(&n.id) {
                         theme::ACCENT
+                    } else if mix {
+                        MIX_COLOR.gamma_multiply(0.6)
                     } else {
                         theme::LINE
                     },
@@ -886,12 +899,31 @@ impl MicoApp {
                 egui::StrokeKind::Inside,
             );
             ui.painter().text(
-                rect.min + vec2(10.0, 9.0) * scale,
+                rect.min + vec2(if mix { 27.0 } else { 10.0 }, 9.0) * scale,
                 Align2::LEFT_TOP,
-                ellipsize(n.title()),
+                ellipsize(n.title(), if mix { 16 } else { 19 }),
                 FontId::proportional(14.0 * scale),
                 theme::TEXT,
             );
+            if mix {
+                ui.painter().text(
+                    rect.min + vec2(10.0, 9.0) * scale,
+                    Align2::LEFT_TOP,
+                    "Σ",
+                    FontId::proportional(14.0 * scale),
+                    MIX_COLOR,
+                );
+                let bar = Rect::from_min_max(
+                    rect.left_bottom() + vec2(10.0, -16.0) * scale,
+                    rect.right_bottom() + vec2(-10.0, -10.0) * scale,
+                );
+                ui.painter().rect_filled(bar, 2, theme::BG);
+                if let Some(level) = self.meters.mixes.get(&n.id) {
+                    let fill = ((level.rms + 60.0) / 60.0).clamp(0.0, 1.0);
+                    let fill = Rect::from_min_size(bar.min, vec2(bar.width() * fill, bar.height()));
+                    ui.painter().rect_filled(fill, 2, MIX_COLOR);
+                }
+            }
             for (ports, out) in [(&inputs, false), (&outputs, true)] {
                 for (port, p) in ports.iter().filter(|(e, _)| e.node == n.id) {
                     let r = ui
@@ -1047,8 +1079,8 @@ fn port_title(g: &Graph, p: &Endpoint) -> String {
     )
 }
 
-fn ellipsize(title: &str) -> String {
-    let mut s: String = title.chars().take(19).collect();
+fn ellipsize(title: &str, max: usize) -> String {
+    let mut s: String = title.chars().take(max).collect();
     if s.len() < title.len() {
         s.push('…');
     }

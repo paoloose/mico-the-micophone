@@ -309,6 +309,23 @@ impl DaemonLink for Fake {
                 peak: -6.0 + 3.0 * (t * 2.3).sin(),
                 rms: -12.0 + 3.0 * (t * 2.3).sin(),
             },
+            mixes: [
+                (
+                    mico_graph::CALL_MIX.into(),
+                    MeterPair {
+                        peak: mic + 7.0,
+                        rms: mic + 1.0,
+                    },
+                ),
+                (
+                    mico_graph::HEADPHONES_MIX.into(),
+                    MeterPair {
+                        peak: mic + 4.0,
+                        rms: mic - 2.0,
+                    },
+                ),
+            ]
+            .into(),
             effects: vec![
                 EffectMeters {
                     id: "B".into(),

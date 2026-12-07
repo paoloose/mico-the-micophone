@@ -133,6 +133,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
     }
     let default =
         graph::compile(&mico_graph::default_graph(), &[]).expect("the default graph compiles");
+    let mix_meters = default.mix_meters.clone();
     let rt = EngineRt {
         cmd_rx,
         ev_tx,
@@ -167,6 +168,7 @@ pub fn new_engine(cfg: EngineConfig) -> (EngineController, EngineRt) {
         ev_rx,
         garbage_rx,
         shared,
+        mix_meters,
     };
     (ctl, rt)
 }
@@ -177,6 +179,7 @@ pub struct EngineController {
     ev_rx: rtrb::Consumer<Event>,
     garbage_rx: rtrb::Consumer<Garbage>,
     shared: Arc<Shared>,
+    mix_meters: Arc<[(String, MeterBank)]>,
 }
 
 impl std::fmt::Debug for EngineController {
@@ -188,7 +191,17 @@ impl std::fmt::Debug for EngineController {
 impl EngineController {
     /// Queues a command. Returns it back if the queue is full.
     pub fn send(&mut self, cmd: Command) -> Result<(), Command> {
-        self.cmd_tx.push(cmd).map_err(|rtrb::PushError::Full(c)| c)
+        let mix_meters = match &cmd {
+            Command::SetGraph(graph) => Some(graph.mix_meters.clone()),
+            _ => None,
+        };
+        self.cmd_tx
+            .push(cmd)
+            .map_err(|rtrb::PushError::Full(c)| c)?;
+        if let Some(meters) = mix_meters {
+            self.mix_meters = meters;
+        }
+        Ok(())
     }
 
     /// Free space in the command queue.
@@ -258,6 +271,13 @@ impl EngineController {
     /// Takes a meter reading (covers the audio since the previous reading).
     pub fn meters(&self) -> MeterSnapshot {
         self.shared.meters.read()
+    }
+
+    /// Reads the summed signal at each Mix node by its routing ID.
+    pub fn mix_meters(&self) -> impl Iterator<Item = (&str, crate::dsp::MeterReading)> {
+        self.mix_meters
+            .iter()
+            .map(|(id, bank)| (id.as_str(), bank.read().output))
     }
 
     /// Latency from mic input to virtual-mic output added by the engine, in frames.

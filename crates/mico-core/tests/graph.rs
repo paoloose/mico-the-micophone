@@ -19,6 +19,40 @@ fn harness() -> Harness {
     Harness::new(new_engine(EngineConfig::default()))
 }
 
+#[test]
+fn mix_meter_reads_the_weighted_sum_before_outgoing_gain() {
+    let mut h = harness();
+    let mut graph = mico_graph::default_graph();
+    for link in &mut graph.links {
+        match link.id.as_str() {
+            "board-call" => link.gain_db = -6.0206,
+            "call-out" => link.gain_db = f32::NEG_INFINITY,
+            _ => {}
+        }
+    }
+    h.ctl.set_graph(compile(&graph, &[]).unwrap()).unwrap();
+    h.send(Command::Play {
+        key: VoiceKey(1),
+        playback: 0,
+        source: clip(1, vec![0.25; 5000]).into(),
+        gain: 1.0,
+        retrigger: Retrigger::Restart,
+        route: Route::MIC_ONLY,
+    });
+    h.run(&[0.125; 2048], 256);
+    h.ctl.mix_meters().for_each(drop);
+    h.run(&[0.125; 1024], 256);
+    let meters: std::collections::BTreeMap<_, _> = h.ctl.mix_meters().collect();
+    let call = meters[mico_graph::CALL_MIX];
+    assert!((call.rms_db[0] - mico_core::dsp::lin_to_db(0.25)).abs() < 0.01);
+    assert_eq!(call.rms_db, call.peak_db);
+    assert_eq!(
+        meters[mico_graph::HEADPHONES_MIX].rms_db,
+        [f32::NEG_INFINITY; 2]
+    );
+    assert_eq!(h.ctl.meters().output.peak_db, [f32::NEG_INFINITY; 2]);
+}
+
 fn gain_proc(db: f32) -> Box<dyn Processor> {
     let mut g = Gain::default();
     g.set_param(Gain::PARAM_GAIN_DB, db);

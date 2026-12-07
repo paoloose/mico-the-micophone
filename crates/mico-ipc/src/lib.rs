@@ -32,7 +32,7 @@ pub use routing::GraphInfo;
 /// Envelope version (`"v"`).
 pub const ENVELOPE_VERSION: u32 = 1;
 /// Protocol version spoken by this crate.
-pub const PROTO: Proto = Proto { major: 1, minor: 2 };
+pub const PROTO: Proto = Proto { major: 1, minor: 3 };
 /// Longest line the daemon accepts from a client (a request).
 pub const MAX_LINE: usize = 1 << 20;
 /// Longest line a client accepts from the daemon. Replies can be large: one effect from a
@@ -502,6 +502,9 @@ pub struct Meters {
     /// Per effect: input and output levels and its own meters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<EffectMeters>,
+    /// Summed output levels before any outgoing cable gain, keyed by Mix node ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mixes: std::collections::BTreeMap<String, MeterPair>,
 }
 
 /// Daemon → client replies.

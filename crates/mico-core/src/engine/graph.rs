@@ -17,10 +17,13 @@
 //! master and monitor levels and both limiters stay outside, so they never restart when the
 //! graph changes. See [`super::EngineRt`] for the crossfade between graphs.
 
+use std::sync::Arc;
+
 use mico_graph::{BOARD, CALL, Endpoint, Graph, HEADPHONES, Link, LinkLevel, MIC, NodeKind};
 
 use crate::MAX_BLOCK;
 use crate::dsp::db_to_lin;
+use crate::dsp::meter::{MeterBank, MeterId, MeterWriter};
 use crate::fx::{AudioBlock, ProcessContext, Processor};
 
 /// Lane slots of the engine (one per serial run of plugins; the graph allows 16 plugins).
@@ -144,7 +147,12 @@ enum Step {
         out: usize,
     },
     /// Sums `inputs[from..to]`.
-    Mix { from: usize, to: usize, out: usize },
+    Mix {
+        from: usize,
+        to: usize,
+        out: usize,
+        meter: usize,
+    },
 }
 
 /// The engine's lane slots: one processor each, shared by the graphs running during a
@@ -213,6 +221,8 @@ pub(super) struct Sources<'a> {
 pub struct CompiledGraph {
     revision: u64,
     steps: Vec<Step>,
+    pub(super) mix_meters: Arc<[(String, MeterBank)]>,
+    mix_writers: Vec<MeterWriter>,
     inputs: Vec<Input>,
     call_in: Option<Input>,
     headphones_in: Option<Input>,
@@ -273,6 +283,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     let mut max_lat: Vec<u64> = vec![0; FIRST_NODE_BUF];
 
     let mut steps = Vec::new();
+    let mut mix_meters = Vec::new();
     let mut inputs = Vec::new();
     let mut delays = Vec::new();
     let mut delay_bytes = 0;
@@ -363,10 +374,13 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
                 nbufs += 1;
                 max_lat.push(mix_max);
                 out_buf.insert(&node.id, out);
+                let meter = mix_meters.len();
+                mix_meters.push((node.id.clone(), MeterBank::default()));
                 steps.push(Step::Mix {
                     from,
                     to: inputs.len(),
                     out,
+                    meter,
                 });
             }
             NodeKind::Microphone
@@ -381,6 +395,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan]) -> Result<CompiledGraph, String> {
     Ok(CompiledGraph {
         revision: g.revision,
         steps,
+        mix_writers: (0..mix_meters.len())
+            .map(|_| MeterWriter::default())
+            .collect(),
+        mix_meters: mix_meters.into(),
         inputs,
         call_in,
         headphones_in,
@@ -501,7 +519,12 @@ impl CompiledGraph {
                     };
                     self.lat[out] = in_lat + lane_lat;
                 }
-                Step::Mix { from, to, out } => {
+                Step::Mix {
+                    from,
+                    to,
+                    out,
+                    meter,
+                } => {
                     let target = self.inputs[from..to]
                         .iter()
                         .map(|i| self.lat[i.src])
@@ -526,6 +549,13 @@ impl CompiledGraph {
                             *p += b;
                         }
                     }
+                    let [l, r] = &self.bufs[out];
+                    self.mix_writers[meter].record(
+                        &self.mix_meters[meter].1,
+                        MeterId::Output,
+                        &l[..n],
+                        &r[..n],
+                    );
                     self.lat[out] = target;
                 }
             }

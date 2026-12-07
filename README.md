@@ -65,6 +65,7 @@ in a section’s menu to change its order with the mouse or keyboard.
 
 In **Routing**, drag a cable or click an output and then an input. Select a node for its
 controls and level history, including separate input and output meters for each active plugin.
+Mix nodes show the summed signal after their input gains, with a live meter on the canvas.
 Swap adjacent plugins from the inspector. Use the bottom
 shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validated draft.
 **Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation

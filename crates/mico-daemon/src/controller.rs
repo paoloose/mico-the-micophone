@@ -472,6 +472,11 @@ impl Controller {
                     clips: pair(m.clips),
                     output: pair(m.output),
                     monitor: pair(m.monitor),
+                    mixes: self
+                        .engine
+                        .mix_meters()
+                        .map(|(id, level)| (id.to_owned(), pair(level)))
+                        .collect(),
                     limiter_gr_db: m.limiter_gr_db,
                     effects: self
                         .fx
