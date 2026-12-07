@@ -11,7 +11,7 @@ use egui::emath::TSTransform;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 use mico_graph::{Endpoint, Graph, NodeKind};
 
-use super::{PORT_STEP, Spawn, Wire, layout, module_width, port_offset};
+use super::{PORT_STEP, Spawn, Wire, layout, port_offset, width_of};
 use crate::app::MicoApp;
 use crate::desktop::NodePos;
 use crate::theme;
@@ -301,7 +301,7 @@ impl MicoApp {
             let Some(at) = positions.get(&n.id) else {
                 continue;
             };
-            let w = module_width(&n.kind);
+            let w = width_of(&self.desktop.widths, n);
             for (ports, output) in [(n.kind.inputs(), false), (n.kind.outputs(), true)] {
                 for p in ports {
                     let off = port_offset(&n.kind, p.name, output, w).unwrap_or_default();

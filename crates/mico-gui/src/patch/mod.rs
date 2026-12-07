@@ -22,6 +22,35 @@ use crate::desktop::NodePos;
 /// Undo steps kept.
 const HISTORY: usize = 100;
 /// Module width by kind, in canvas points.
+/// Modules whose width can be changed (by the grip in their corner).
+pub(crate) fn resizable(kind: &NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Plugin { .. }
+            | NodeKind::Meter
+            | NodeKind::Note { .. }
+            | NodeKind::Vocoder { .. }
+    )
+}
+
+/// Narrowest and widest a resized module can be.
+pub(crate) const WIDTH_RANGE: (f32, f32) = (160.0, 640.0);
+
+/// The width of module `node`: as resized, or its kind's.
+pub(crate) fn width_of(
+    widths: &std::collections::BTreeMap<String, f32>,
+    node: &mico_graph::Node,
+) -> f32 {
+    widths
+        .get(&node.id)
+        .copied()
+        .filter(|_| resizable(&node.kind))
+        .map_or_else(
+            || module_width(&node.kind),
+            |w| w.clamp(WIDTH_RANGE.0, WIDTH_RANGE.1),
+        )
+}
+
 pub(crate) fn module_width(kind: &NodeKind) -> f32 {
     match kind {
         NodeKind::Plugin { .. } => 250.0,

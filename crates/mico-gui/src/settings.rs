@@ -81,6 +81,7 @@ impl MicoApp {
             if ui.button("Reset patch layout").clicked() {
                 self.desktop.routing.clear();
                 self.desktop.collapsed.clear();
+                self.desktop.widths.clear();
                 self.desktop.patch_view = None;
                 self.patch.view = egui::Rect::ZERO;
                 self.save_desktop();

@@ -80,10 +80,11 @@ to disconnect it. Click a cable to select it and set its gain. Every change appl
 | Go somewhere | click or drag on the minimap (bottom right, while modules are out of view) |
 | Select several | drag a box on empty space; **Shift** adds to the selection |
 | Move selected | drag, or arrows (**Shift** for bigger steps) |
+| Resize | drag the grip in the corner of a plugin, Meter, Note or Vocoder module; double-click it for the usual width |
 | Duplicate / delete | **Ctrl+D**, or **Alt**+drag to carry a copy / **Delete** |
 | Value bars | drag (**Shift** for fine steps), double-click or **Enter** to type a value, **Ctrl**+click to reset, arrows when focused |
 
-Module positions, collapsed modules and the view are saved in `desktop.toml` next to
+Module positions, widths, collapsed modules and the view are saved in `desktop.toml` next to
 `config.toml`.
 
 **Soundboard** tabs open from a Soundboard module (**Open pads**). Click a pad to play it;

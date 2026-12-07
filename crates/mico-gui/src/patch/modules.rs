@@ -7,7 +7,7 @@ use egui::{Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, vec2};
 use mico_graph::{Endpoint, Graph, Node, NodeKind, VocoderSettings};
 use mico_ipc::{MeterPair, NodePatch, Request};
 
-use super::{TITLE_H, module_width};
+use super::{TITLE_H, WIDTH_RANGE, resizable, width_of};
 use crate::app::MicoApp;
 use crate::icons::Icon;
 use crate::theme::{self, Category};
@@ -82,9 +82,46 @@ impl MicoApp {
         }
     }
 
+    /// The grip in a resizable module's bottom-right corner: drag to change its width.
+    fn resize_grip(&mut self, ui: &mut Ui, node: &Node, rect: Rect, w: f32) {
+        let grip = Rect::from_min_max(rect.right_bottom() - vec2(12.0, 12.0), rect.right_bottom());
+        let r = ui.interact(
+            grip,
+            ui.scope_id().with(("resize", &node.id)),
+            Sense::drag(),
+        );
+        let name = format!("Resize {}", self.title(node));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, &name));
+        let r = r.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        let c = if r.hovered() || r.dragged() {
+            theme::TEXT
+        } else {
+            theme::DIM
+        };
+        for k in [4.0, 8.0] {
+            ui.painter().line_segment(
+                [
+                    grip.right_bottom() - vec2(k, 2.0),
+                    grip.right_bottom() - vec2(2.0, k),
+                ],
+                Stroke::new(1.0, c),
+            );
+        }
+        if r.dragged() {
+            let next = (w + r.drag_delta().x).clamp(WIDTH_RANGE.0, WIDTH_RANGE.1);
+            self.desktop.widths.insert(node.id.clone(), next);
+        }
+        if r.double_clicked() {
+            self.desktop.widths.remove(&node.id);
+        }
+        if r.drag_stopped() || r.double_clicked() {
+            self.save_desktop();
+        }
+    }
+
     /// Draws module `node` with its top-left corner at `at`.
     pub(crate) fn module(&mut self, ui: &mut Ui, graph: &Graph, node: &Node, at: Pos2) {
-        let w = module_width(&node.kind);
+        let w = width_of(&self.desktop.widths, node);
         let cat = Category::from(node.kind.group());
         let selected = self.patch.selected.contains(&node.id);
         let collapsed = self.patch.collapsed.contains(&node.id);
@@ -137,6 +174,9 @@ impl MicoApp {
         );
         let rect = inner.response.rect;
         self.patch.rects.insert(id.clone(), rect);
+        if resizable(&node.kind) && !collapsed {
+            self.resize_grip(ui, node, rect, w);
+        }
         let title = inner.inner;
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if title.drag_started() && !selected && !shift {

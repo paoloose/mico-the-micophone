@@ -30,6 +30,9 @@ pub struct Desktop {
     /// The part of the canvas in view: min x, min y, max x, max y.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch_view: Option<[f32; 4]>,
+    /// Widths of modules that were resized (canvas points).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
 }
 
 impl Default for Desktop {
@@ -39,6 +42,7 @@ impl Default for Desktop {
             routing: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             patch_view: None,
+            widths: BTreeMap::new(),
         }
     }
 }
@@ -54,6 +58,7 @@ impl Desktop {
             Ok(mut d) if d.desktop_version <= DESKTOP_VERSION => {
                 d.desktop_version = DESKTOP_VERSION;
                 d.routing.retain(|_, p| p.x.is_finite() && p.y.is_finite());
+                d.widths.retain(|_, w| w.is_finite() && *w > 0.0);
                 if d.patch_view.is_some_and(|v| {
                     v.iter().any(|x| !x.is_finite()) || v[2] <= v[0] || v[3] <= v[1]
                 }) {
@@ -102,6 +107,7 @@ mod tests {
         d.routing.insert("mic".into(), NodePos { x: 10.0, y: 20.0 });
         d.collapsed.insert("board".into());
         d.patch_view = Some([0.0, 0.0, 800.0, 600.0]);
+        d.widths.insert("gate".into(), 320.0);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("desktop.toml");
         d.save(&p).unwrap();
@@ -110,5 +116,8 @@ mod tests {
         assert_eq!(Desktop::load(&p), Desktop::default());
         std::fs::write(&p, "patch_view = [0.0, 0.0, -1.0, 5.0]").unwrap();
         assert_eq!(Desktop::load(&p).patch_view, None);
+        std::fs::write(&p, "[widths]\ngate = -5.0\nmeter = 300.0\n").unwrap();
+        let w = Desktop::load(&p).widths;
+        assert_eq!((w.get("gate"), w.get("meter")), (None, Some(&300.0)));
     }
 }
