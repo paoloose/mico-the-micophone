@@ -41,6 +41,7 @@ fn mix_meter_reads_the_weighted_sum_before_outgoing_gain() {
     });
     h.run(&[0.125; 2048], 256);
     h.ctl.mix_meters().for_each(drop);
+    h.ctl.meters();
     h.run(&[0.125; 1024], 256);
     let meters: std::collections::BTreeMap<_, _> = h.ctl.mix_meters().collect();
     let call = meters[mico_graph::CALL_MIX];
