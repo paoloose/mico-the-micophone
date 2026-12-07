@@ -5,9 +5,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 ## 1. Finish the new window
 
-- [ ] **Soundboard view**: a deck of Now Playing cards (waveform with seek playhead, elapsed /
-      remaining, gain, loop, pause, stop, fade out), a top strip (board level, stop all, fade
-      all), banks as large colored tiles, large pads with a progress fill while playing.
+- [x] **Soundboard view**: a deck of Now Playing cards (waveform with seek playhead, elapsed /
+      remaining, gain, loop, pause, stop, fade out), a top strip (board level, next-play
+      level, fade time, fade all, stop all), banks as tiles, large pads with a progress fill.
 - [ ] **Settings view**: devices, mic open policy, log level, plugin folders and **Rescan**,
       Mico Picks, doctor report, reset window layout.
 - [ ] **Canvas**: double-click a value bar to type a value; Alt+drag duplicates; minimap;
@@ -51,6 +51,7 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 - [ ] Screen-reader bounds on the canvas (egui reports AccessKit bounds without the Scene
       transform; fix upstream or work around).
-- [ ] RNNoise test: an occasional single underrun.
+- [x] RNNoise / LSP tests: under full-suite load the host can miss one block; the tests now
+      accept that one underrun and check the bridge's grown cushion holds afterwards.
 - [ ] Screenshots on Wayland and at 1920×1080 for the new window.
 - [ ] Close the superseded `codex/*` and `redesign/{shell,routing,playback}` branches.

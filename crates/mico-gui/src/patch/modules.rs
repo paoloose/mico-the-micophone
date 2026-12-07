@@ -374,7 +374,7 @@ impl MicoApp {
     }
 
     /// A node's own level as a value bar.
-    fn gain_bar(&mut self, ui: &mut Ui, node: &Node, label: &str, max: f32) {
+    pub(crate) fn gain_bar(&mut self, ui: &mut Ui, node: &Node, label: &str, max: f32) {
         let Some(mut db) = node.kind.gain_db() else {
             return;
         };
@@ -397,7 +397,7 @@ impl MicoApp {
         }
     }
 
-    fn port_meter(
+    pub(crate) fn port_meter(
         &self,
         ui: &mut Ui,
         graph: &Graph,

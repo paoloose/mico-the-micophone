@@ -138,7 +138,7 @@ fn the_window_imports_and_plays_a_clip_and_patches_real_effects() {
 
     // --- import a clip by dropping a file on the window, then play it from its pad
     let wav = stack.dir().join("beep.wav");
-    mico_testkit::wav::write_mono(&wav, &sine(3000.0, -6.0, 48_000 * 4)).unwrap();
+    mico_testkit::wav::write_mono(&wav, &sine(3000.0, -6.0, 48_000 * 8)).unwrap();
     h.input_mut()
         .dropped_files
         .push(std::sync::Arc::new(Dropped(wav.clone())));
@@ -175,6 +175,20 @@ fn the_window_imports_and_plays_a_clip_and_patches_real_effects() {
         "the clip reaches Mico Mic at {clip:.1} dB\n{}",
         d.log()
     );
+
+    // --- the deck has a card per instance; Fade all fades both out and they end
+    run_until(&mut h, 5, "two deck cards", |h| {
+        h.query_all_by_label("Seek beep").count() == 2
+    });
+    h.get_by_label("Fade all").click();
+    run_until(&mut h, 2, "both instances fading", |_| {
+        let voices = playing(&mut c);
+        voices.len() == 2
+            && voices
+                .iter()
+                .all(|v| v.state == mico_ipc::PlaybackState::Stopping)
+    });
+    run_until(&mut h, 5, "faded out", |_| playing(&mut c).is_empty());
 
     // --- add Mico's Input Sensitivity with a preset from the add menu, then put it on the
     // microphone's cable from its module menu

@@ -85,14 +85,20 @@ to disconnect it. Click a cable to select it and set its gain. Every change appl
 Module positions, collapsed modules and the view are saved in `desktop.toml` next to
 `config.toml`.
 
-**Soundboard** tabs open from a Soundboard module (**Open pads**). Click a pad to play it.
-Open its actions with right-click or Shift+F10 to edit its emoji, color, level or board.
-Organize clips in named banks and drag pads within or between banks. Add WAV, MP3, OGG, or
-FLAC files to the active bank with **Add clips…** or by dropping them onto the window.
-Repeated presses start independent instances by default; set **Pressing again** in the pad
-editor to restart or toggle instead. **Now playing** pauses, seeks, loops, sets the level or
-stops each instance. Long files stream from disk, so you can play from two positions in the
-same file.
+**Soundboard** tabs open from a Soundboard module (**Open pads**). Click a pad to play it;
+while it plays, its pad fills up as it goes. Open its actions with right-click or Shift+F10 to
+edit its emoji, color, level or board. Banks are the tiles above the pads: organize clips in
+named banks and drag pads within or between banks. Add WAV, MP3, OGG, or FLAC files to the
+active bank with **Add clips…** or by dropping them onto the window. Repeated presses start
+independent instances by default; set **Pressing again** in the pad editor to restart or
+toggle instead.
+
+The strip at the top sets the board's **Level** (the same as its module on the Patch), a
+**Next play** level added to the pads you play next, and the **Fade time** used by **Fade**
+and **Fade all**. **Now playing** on the left has a card per instance: click or drag on its
+waveform to seek, and pause, loop, fade, stop or set its level. Drag the edge between Now
+playing and the pads to resize it. Long files stream from disk, so you can play from two
+positions in the same file.
 
 **Settings** shows the session: devices, connection, latency, consumers, warnings and
 diagnostics.

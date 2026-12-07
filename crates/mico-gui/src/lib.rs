@@ -17,4 +17,5 @@ mod emoji;
 mod icons;
 mod now_playing;
 mod patch;
+mod soundboard;
 mod widgets;

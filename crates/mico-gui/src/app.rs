@@ -1,7 +1,5 @@
 //! The Mico window.
 
-use crate::icons::Icon;
-
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -11,7 +9,7 @@ use mico_ipc::{
     ClipInfo, ClipPatch, Device, Event, Meters, Request, Response, RetriggerName, Status,
 };
 
-use crate::link::{DaemonLink, Incoming, LinkState, is_audio, pick_audio_files};
+use crate::link::{DaemonLink, Incoming, LinkState, is_audio};
 use crate::theme;
 
 const TOAST_SECS: f32 = 6.0;
@@ -56,7 +54,7 @@ pub struct MicoApp {
     pub link: Box<dyn DaemonLink>,
     pub status: Option<Status>,
     pub clips: Vec<ClipInfo>,
-    board: crate::board::Board,
+    pub(crate) board: crate::board::Board,
     pub(crate) now_playing: crate::now_playing::NowPlaying,
     pub(crate) patch: crate::patch::Patch,
     pub devices: Vec<Device>,
@@ -77,7 +75,7 @@ pub struct MicoApp {
     /// The Session details window is open.
     pub session_open: bool,
     allow_close: bool,
-    picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
+    pub(crate) picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     pub picker_missing: bool,
     logo: Option<egui::TextureHandle>,
 }
@@ -348,6 +346,9 @@ impl MicoApp {
                     }
                 }
                 Incoming::Reply(Response::Doctor { report }) => self.diag.report = Some(report),
+                Incoming::Reply(Response::Waveform { clip, peaks }) => {
+                    self.now_playing.waveform(clip, peaks)
+                }
                 Incoming::Reply(_) => {}
                 Incoming::Error(e) => self.toast(e),
             }
@@ -498,166 +499,10 @@ impl MicoApp {
 
     /// A Soundboard's tab: what it is playing on the left, its pads on the right. A fixed
     /// layout (one column when the window is narrow).
-    pub(crate) fn board_view(&mut self, ui: &mut Ui, board: &str) {
-        let title = self
-            .patch
-            .graph()
-            .and_then(|g| g.node(board))
-            .map_or_else(|| board.to_string(), |n| n.title().to_string());
-        let playing: Vec<ClipInfo> = self.board_clips(board).cloned().collect();
-        let deck = |app: &mut Self, ui: &mut Ui| {
-            theme::card(ui, "Now playing", |ui| {
-                let requests = app.now_playing.draw(ui, &playing);
-                for r in requests {
-                    app.link.send(r);
-                }
-            });
-        };
-        ui.label(RichText::new(&title).size(18.0).strong());
-        ui.add_space(6.0);
-        if ui.available_width() < 760.0 {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                deck(self, ui);
-                ui.add_space(8.0);
-                theme::card(ui, "", |ui| self.pads(ui, board));
-            });
-            return;
-        }
-        let column = egui::Layout::top_down(egui::Align::Min);
-        ui.horizontal_top(|ui| {
-            let h = ui.available_height();
-            ui.allocate_ui_with_layout(Vec2::new(320.0, h), column, |ui| {
-                ui.set_width(320.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("deck")
-                    .show(ui, |ui| deck(self, ui));
-            });
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), column, |ui| {
-                egui::ScrollArea::vertical().id_salt("pads").show(ui, |ui| {
-                    theme::card(ui, "", |ui| self.pads(ui, board));
-                });
-            });
-        });
-    }
-
     /// Settings: devices, session details and diagnostics.
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
         ui.set_max_width(720.0);
         self.session_details(ui, false);
-    }
-
-    pub(crate) fn pads(&mut self, ui: &mut Ui, board: &str) {
-        ui.horizontal(|ui| {
-            if Icon::Import.button(ui, "Add clips…").clicked() && self.picker.is_none() {
-                let (tx, rx) = mpsc::channel();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(pick_audio_files());
-                    ctx.request_repaint();
-                });
-                self.picker = Some(rx);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let any = self.clips.iter().any(|c| c.playing);
-                if Icon::Stop
-                    .toggle(
-                        ui,
-                        "Stop all",
-                        false,
-                        if any { theme::TEXT } else { theme::DIM },
-                    )
-                    .clicked()
-                {
-                    self.link.send(Request::StopAll);
-                }
-            });
-        });
-        if self.picker_missing {
-            ui.label(RichText::new("No file chooser found (zenity/kdialog). Drag audio files onto this window instead.").color(theme::DIM));
-        }
-        let mut actions = Vec::new();
-        self.board.tabs(ui, &mut actions);
-        let clips: Vec<ClipInfo> = self.board_clips(board).cloned().collect();
-        if clips.is_empty() {
-            for request in actions {
-                self.link.send(request);
-            }
-            egui::Frame::new()
-                .stroke(egui::Stroke::new(1.0, theme::LINE))
-                .corner_radius(8)
-                .inner_margin(20)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(
-                                "No clips yet. Click “Add clips…” or drop WAV / MP3 / OGG / FLAC files here.",
-                            )
-                            .color(theme::DIM),
-                        );
-                    });
-                });
-            return;
-        }
-        self.board.preparation(ui, &clips, &mut actions);
-        let visible = self.board.visible(&clips);
-        let bank_clips: Vec<_> = clips
-            .iter()
-            .filter(|c| c.bank == self.board.active)
-            .collect();
-        if visible.is_empty() {
-            ui.label(RichText::new("No matching clips in this bank.").color(theme::DIM));
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            let gap = 6.0;
-            ui.spacing_mut().item_spacing = Vec2::splat(gap);
-            let width = ui.available_width();
-            let columns = ((width + gap) / (110.0 + gap)).floor().clamp(1.0, 9.0);
-            let pad_width = ((width - gap * (columns - 1.0)) / columns).floor();
-            for c in visible {
-                let r = ui.push_id(&c.id, |ui| pad(ui, c, pad_width)).inner;
-                self.board.configure_pad(ui, &r, c, &mut actions);
-                let mut tip = format!(
-                    "{:.1} s — {}",
-                    c.duration_secs,
-                    board_label(self.patch.graph(), &c.board)
-                );
-                if let Some(h) = &c.hotkey {
-                    tip.push_str(&format!("\nShortcut: {h}"));
-                }
-                if let Some(e) = &c.error {
-                    tip.push_str(&format!("\nProblem: {e}"));
-                }
-                tip.push_str("\nRight-click or press Shift+F10 for pad actions");
-                let r = r.on_hover_text(tip);
-                if r.clicked() {
-                    self.link.send(Request::Play {
-                        clip: c.id.clone(),
-                        gain_db: None,
-                        board: None,
-                    });
-                }
-                crate::board::context_menu(&r, |ui| {
-                    if ui.button("Edit…").clicked() {
-                        self.editor = Some(ClipEditor::from(c));
-                        ui.close();
-                    }
-                    if ui.button("Stop").clicked() {
-                        self.link.send(Request::Stop { clip: c.id.clone() });
-                        ui.close();
-                    }
-                    self.board.pad_menu(ui, c, &bank_clips, &mut actions);
-                    if ui.button("Remove clip…").clicked() {
-                        self.confirm_remove = Some(c.id.clone());
-                        ui.close();
-                    }
-                });
-            }
-        });
-        for request in actions {
-            self.link.send(request);
-        }
     }
 
     /// Closing the window turns Mico off, but asks first when a call is using Mico Mic.
@@ -933,66 +778,6 @@ impl MicoApp {
 }
 
 /// One soundboard tile, with distinct areas for the artwork, name, and playback state.
-fn pad(ui: &mut Ui, clip: &ClipInfo, width: f32) -> egui::Response {
-    let color = clip
-        .color
-        .as_deref()
-        .and_then(|hex| Color32::from_hex(hex).ok())
-        .unwrap_or(theme::ACCENT);
-    let size = Vec2::new(width, 70.0);
-    let fill = theme::CONTROL.lerp_to_gamma(color, if clip.playing { 0.38 } else { 0.16 });
-    let stroke = if clip.playing { theme::OK } else { theme::LINE };
-    let r = ui.add_sized(
-        size,
-        egui::Button::new("")
-            .sense(egui::Sense::click_and_drag())
-            .fill(fill)
-            .stroke(egui::Stroke::new(
-                if clip.playing { 1.5 } else { 1.0 },
-                stroke,
-            ))
-            .corner_radius(6),
-    );
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clip.loaded, &clip.name));
-    let icon_rect = egui::Rect::from_min_size(r.rect.min + Vec2::new(9.0, 8.0), Vec2::splat(22.0));
-    let painter = ui
-        .painter()
-        .with_clip_rect(r.rect.intersect(ui.clip_rect()));
-    if !clip
-        .emoji
-        .as_deref()
-        .is_some_and(|emoji| crate::emoji::glyph(ui, icon_rect, emoji))
-    {
-        Icon::Signal
-            .image(ui, theme::TEXT, 18.0)
-            .paint_at(ui, icon_rect.shrink(2.0));
-    }
-    if clip.playing {
-        painter.circle_filled(r.rect.right_top() + Vec2::new(-12.0, 13.0), 3.5, theme::OK);
-    }
-    painter.text(
-        r.rect.right_top() + Vec2::new(-23.0, 12.0),
-        egui::Align2::RIGHT_TOP,
-        format!("{:.1}s", clip.duration_secs),
-        egui::FontId::monospace(10.0),
-        theme::TEXT,
-    );
-    let mut job = egui::text::LayoutJob::simple(
-        clip.name.clone(),
-        egui::FontId::proportional(12.0),
-        if clip.loaded { theme::TEXT } else { theme::DIM },
-        (r.rect.width() - 18.0).max(1.0),
-    );
-    job.wrap.max_rows = 2;
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    painter.galley(
-        r.rect.left_bottom() + Vec2::new(9.0, -7.0 - galley.size().y),
-        galley,
-        theme::TEXT,
-    );
-    r
-}
-
 impl eframe::App for MicoApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);

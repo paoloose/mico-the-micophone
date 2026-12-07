@@ -216,3 +216,127 @@ fn an_overlapping_pad_has_independent_transport_rows() {
         ]
     );
 }
+
+#[test]
+fn the_deck_asks_for_waveforms_seeks_on_them_and_fades_instances() {
+    let link = Link::default();
+    link.emit(Event::Clips {
+        clips: vec![ClipInfo {
+            playing: true,
+            ..clip("")
+        }],
+    });
+    let voice = PlaybackInfo {
+        id: 15,
+        clip: "bed".into(),
+        duration_secs: 3600.0,
+        position_secs: 18.0,
+        state: PlaybackState::Playing,
+        looping: false,
+        gain_db: -6.0,
+        board: "board".into(),
+        underruns: 0,
+    };
+    link.emit(Event::Playbacks {
+        playbacks: vec![
+            voice.clone(),
+            PlaybackInfo {
+                id: 28,
+                ..voice.clone()
+            },
+            PlaybackInfo {
+                id: 40,
+                board: "elsewhere".into(),
+                ..voice
+            },
+        ],
+    });
+    let mut ui = workspace(&link);
+    let asked = link
+        .sent
+        .borrow()
+        .iter()
+        .filter(|r| matches!(r, Request::Waveform { clip } if clip == "bed"))
+        .count();
+    assert_eq!(asked, 1, "one request per clip, not per instance or frame");
+    link.received
+        .borrow_mut()
+        .push(Incoming::Reply(mico_ipc::Response::Waveform {
+            clip: "bed".into(),
+            peaks: vec![128; 256],
+        }));
+    ui.run_steps(2);
+
+    // the other board's instance is not on this deck
+    assert_eq!(ui.get_all_by_label("Seek Night ambience").count(), 2);
+    let wave = ui
+        .get_all_by_label("Seek Night ambience")
+        .next()
+        .unwrap()
+        .rect();
+    pointer(&mut ui, wave.center(), true);
+    pointer(&mut ui, wave.center(), false);
+    let seeks: Vec<f64> = link
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|r| match r {
+            Request::Transport {
+                playback: 15,
+                action: Transport::Seek { secs },
+            } => Some(*secs),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seeks.len(), 1, "{seeks:?}");
+    assert!(
+        (seeks[0] - 1800.0).abs() < 60.0,
+        "seek to the middle: {}",
+        seeks[0]
+    );
+
+    ui.get_all_by_label("Fade").next().unwrap().click();
+    ui.run_steps(2);
+    ui.get_by_label("Fade all").click();
+    ui.run_steps(2);
+    let fades: Vec<_> = link
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|r| match r {
+            Request::Transport {
+                playback,
+                action: Transport::FadeOut { secs },
+            } => Some((*playback, *secs)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fades, [(15, 2.0), (15, 2.0), (28, 2.0)]);
+}
+
+#[test]
+fn next_play_level_is_added_to_the_pads_played_next() {
+    let link = Link::default();
+    link.emit(Event::Clips {
+        clips: vec![clip("")],
+    });
+    let mut ui = workspace(&link);
+    for _ in 0..10 {
+        ui.get_by_label("Next play").decrement_accesskit();
+        ui.run_steps(1);
+    }
+    ui.get_by_label("Night ambience").click();
+    ui.run_steps(2);
+    let plays: Vec<_> = link
+        .sent
+        .borrow()
+        .iter()
+        .filter_map(|r| match r {
+            Request::Play { gain_db, .. } => Some(*gain_db),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plays.len(), 1);
+    let db = plays[0].expect("a level offset");
+    assert!(db < -1.0 && db > -10.0, "{db}");
+}

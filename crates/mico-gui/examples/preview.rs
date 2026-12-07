@@ -270,6 +270,19 @@ impl DaemonLink for Fake {
             Request::ListPlugins => self
                 .replies
                 .push(Incoming::Reply(Response::Plugins(plugin_list()))),
+            Request::Waveform { clip } => {
+                // a made-up shape: a swell with some texture
+                let peaks = (0..256)
+                    .map(|i| {
+                        let t = i as f32 / 255.0;
+                        let swell = (t * std::f32::consts::PI).sin();
+                        let grain = ((i * 37 % 23) as f32 / 23.0) * 0.35 + 0.65;
+                        (swell * grain * 230.0) as u8 + 12
+                    })
+                    .collect();
+                self.replies
+                    .push(Incoming::Reply(Response::Waveform { clip, peaks }))
+            }
             Request::GetGraph => {
                 let g = self.current();
                 self.replies.push(Incoming::Reply(Response::Graph(g)))

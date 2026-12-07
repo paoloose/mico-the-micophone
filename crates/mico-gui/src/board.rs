@@ -1,11 +1,10 @@
 use std::collections::HashMap;
 
-use egui::{Color32, RichText, Ui};
+use egui::{Color32, RichText, Ui, Vec2};
 use mico_ipc::{BoardEdit, ClipInfo, Preparing, Request};
 
 use crate::theme;
 
-#[derive(Default)]
 pub(crate) struct Board {
     pub names: Vec<String>,
     pub active: String,
@@ -13,6 +12,68 @@ pub(crate) struct Board {
     query: String,
     new_name: String,
     creating: bool,
+    /// Added to the clip's level for the next pads played (dB).
+    pub next_gain_db: f32,
+    /// How long Fade takes (seconds).
+    pub fade_secs: f32,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            active: String::new(),
+            progress: HashMap::new(),
+            query: String::new(),
+            new_name: String::new(),
+            creating: false,
+            next_gain_db: 0.0,
+            fade_secs: 2.0,
+        }
+    }
+}
+
+const TILE: Vec2 = Vec2::new(132.0, 52.0);
+
+/// A bank as a large tile: its name and how many pads it holds.
+fn tile(ui: &mut Ui, active: bool, name: &str, count: usize) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(TILE, egui::Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, name));
+    let hover = r.hovered() || r.dragged();
+    let fill = if active {
+        theme::mix(theme::CONTROL, theme::ACCENT, 0.22)
+    } else if hover {
+        theme::mix(theme::CONTROL, theme::TEXT, 0.06)
+    } else {
+        theme::CONTROL
+    };
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, theme::RADIUS, fill);
+    p.rect_stroke(
+        rect,
+        theme::RADIUS,
+        egui::Stroke::new(1.0, if active { theme::ACCENT } else { theme::LINE }),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        rect.left_top() + Vec2::new(10.0, 8.0),
+        egui::Align2::LEFT_TOP,
+        name,
+        egui::FontId::proportional(14.0),
+        theme::TEXT,
+    );
+    p.text(
+        rect.left_bottom() + Vec2::new(10.0, -8.0),
+        egui::Align2::LEFT_BOTTOM,
+        if count == 1 {
+            "1 pad".to_string()
+        } else {
+            format!("{count} pads")
+        },
+        egui::FontId::proportional(11.0),
+        theme::DIM,
+    );
+    r
 }
 
 #[derive(Clone)]
@@ -26,20 +87,29 @@ pub(crate) fn bank_label(bank: &str) -> &str {
 }
 
 impl Board {
-    pub fn tabs(&mut self, ui: &mut Ui, actions: &mut Vec<Request>) {
+    /// The search field for the shown bank.
+    pub fn search(&mut self, ui: &mut Ui) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Search bank")
+                .desired_width(180.0),
+        );
+    }
+
+    /// The banks as tiles; `clips` are the board's clips (for the counts).
+    pub fn tabs(&mut self, ui: &mut Ui, clips: &[ClipInfo], actions: &mut Vec<Request>) {
         if !self.active.is_empty() && !self.names.contains(&self.active) {
             self.active.clear();
         }
         let bank_name = ui.scope_id().with("bank-name");
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             for (index, name) in std::iter::once(&String::new())
                 .chain(self.names.iter())
                 .enumerate()
             {
-                let tab = ui.add(
-                    egui::Button::selectable(self.active == *name, bank_label(name))
-                        .sense(egui::Sense::click_and_drag()),
-                );
+                let count = clips.iter().filter(|c| &c.bank == name).count();
+                let tab = tile(ui, self.active == *name, bank_label(name), count);
                 if tab.clicked() {
                     self.active = name.clone();
                     self.query.clear();
@@ -97,7 +167,13 @@ impl Board {
                     });
                 }
             }
-            if ui.button("New bank…").clicked() {
+            if ui
+                .add_sized(
+                    TILE,
+                    egui::Button::new("New bank…").corner_radius(theme::RADIUS),
+                )
+                .clicked()
+            {
                 self.creating = true;
                 ui.memory_mut(|mem| mem.request_focus(bank_name));
             }
@@ -128,7 +204,6 @@ impl Board {
                 }
             });
         }
-        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search bank"));
     }
 
     pub fn visible<'a>(&self, clips: &'a [ClipInfo]) -> Vec<&'a ClipInfo> {
