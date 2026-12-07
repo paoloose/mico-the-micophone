@@ -1,0 +1,56 @@
+# To do
+
+The working list after the patch redesign ([ADR 0002](adr/0002-patch-model.md)), in the order
+we intend to do it. Strike items as they land; the code wins over this list.
+
+## 1. Finish the new window
+
+- [ ] **Soundboard view**: a deck of Now Playing cards (waveform with seek playhead, elapsed /
+      remaining, gain, loop, pause, stop, fade out), a top strip (board level, stop all, fade
+      all), banks as large colored tiles, large pads with a progress fill while playing.
+- [ ] **Settings view**: devices, mic open policy, log level, plugin folders and **Rescan**,
+      Mico Picks, doctor report, reset window layout.
+- [ ] **Canvas**: double-click a value bar to type a value; Alt+drag duplicates; minimap;
+      resizable Meter / Note / plugin modules; cable width follows the level; a Meter module
+      with history.
+- [ ] **Edit conflicts**: when the daemon refuses a stale edit, reload and replay the local
+      undo stack instead of dropping it.
+
+## 2. Plugins: keep what users set
+
+- [ ] VST3: save the component and controller state on every change, not only while the
+      editor is open.
+- [ ] CLAP: the `state` extension (save and restore whole plugin state).
+- [ ] LV2: the `state` interface (save and restore, including files the plugin references).
+
+## 3. Plugins: audio and instruments
+
+- [ ] Stereo end to end: keep a plugin's stereo output instead of its first channel; feed
+      stereo inputs from stereo sources.
+- [ ] MIDI input: a MIDI device module (PipeWire / ALSA sequencer) with cables to instruments;
+      polyphony, pitch bend, CC.
+- [ ] Instruments in every format: CLAP note ports, LV2 atom MIDI ports.
+- [ ] Transport: a tempo / time signature setting; send it to CLAP and LV2 plugins as well.
+
+## 4. Plugins: reach
+
+- [ ] Plugin windows for CLAP (`gui` extension) and LV2 (UI via suil or X11 embedding).
+- [ ] LV2 `worker` extension (convolvers, sample loaders).
+- [ ] Latency alignment between parallel paths that meet in a Mixer or output.
+- [ ] Modulation sources (LFO, envelope follower, MIDI learn) driving plugin parameters.
+- [ ] A tested "main plugins" set with end-to-end tests: Vital, Surge XT, LSP, x42,
+      Dragonfly, DeepFilterNet, RNNoise; check yabridge-bridged Windows plugins.
+
+## 5. Devices and system
+
+- [ ] Several Microphone and Output modules: one capture / playback stream per module.
+- [ ] Global hotkeys inside the app.
+- [ ] PulseAudio-only systems.
+
+## 6. Housekeeping
+
+- [ ] Screen-reader bounds on the canvas (egui reports AccessKit bounds without the Scene
+      transform; fix upstream or work around).
+- [ ] RNNoise test: an occasional single underrun.
+- [ ] Screenshots on Wayland and at 1920×1080 for the new window.
+- [ ] Close the superseded `codex/*` and `redesign/{shell,routing,playback}` branches.

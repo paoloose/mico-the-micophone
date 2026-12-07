@@ -1,7 +1,7 @@
 # Agent notes
 
 Read `README.md` (what Mico is, architecture) and `docs/development.md` (checks, tests,
-debugging). Effects and plugins: `docs/plugins.md`. `reports/` is pre-implementation research,
+debugging). Effects and plugins: `docs/plugins.md`. What is next: `docs/todo.md`. `reports/` is pre-implementation research,
 not a spec: the code wins.
 
 The gate is `sh scripts/check.sh`. Beyond what it enforces:
