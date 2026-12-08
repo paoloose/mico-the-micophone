@@ -85,7 +85,13 @@ sign "$driver"
 codesign --verify --deep --strict "$app"
 codesign --verify --strict "$driver"
 
-set -- --root "$driver_root" --identifier io.github.paoloose.mico.driver --version "$version" \
+# a relocatable bundle would "upgrade" any other copy of the driver the installer finds
+# (in a build folder, say) instead of going to /Library/Audio/Plug-Ins/HAL
+components=$stage/components.plist
+pkgbuild --analyze --root "$driver_root" "$components" >/dev/null
+plutil -replace 0.BundleIsRelocatable -bool NO "$components"
+set -- --root "$driver_root" --component-plist "$components" \
+    --identifier io.github.paoloose.mico.driver --version "$version" \
     --install-location / --scripts "$stage/scripts"
 if [ -n "${MICO_INSTALLER_IDENTITY:-}" ]; then
     set -- "$@" --sign "$MICO_INSTALLER_IDENTITY"

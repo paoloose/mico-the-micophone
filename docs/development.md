@@ -9,8 +9,21 @@ sh scripts/check.sh        # fmt, clippy -D warnings, all tests, integration tes
 sh scripts/check-macos.sh  # clippy for aarch64-apple-darwin (part of check.sh when installed)
 ```
 
-macOS code is written on Linux for now: `rustup target add aarch64-apple-darwin` and the gate
-also compile-checks and lints the workspace for macOS. Nothing macOS-only runs in the tests yet.
+With `rustup target add aarch64-apple-darwin` the gate also compile-checks and lints the
+workspace for macOS. On a Mac, `cargo test` covers the macOS crates' unit tests; the audio
+path is checked by hand:
+
+```sh
+MICO_MAC_TARGETS=aarch64-apple-darwin sh scripts/package-macos.sh   # the .dmg, one arch
+sh scripts/macos/e2e.sh /Applications/Mico.app/Contents/MacOS hello  # records Mico Mic
+swiftc scripts/macos/probe.swift -o probe && ./probe props          # driver state
+log show --last 5m --predicate 'eventMessage BEGINSWITH "Mico Mic:"' # driver clients
+```
+
+macOS gives silence to recorders without microphone access, and over SSH every recording is
+one of those: run `e2e.sh` from a terminal app that has it. A driver crash shows up as
+`com.apple.audio.Core-Audio-Driver-Service.helper-*.ips` in `/Library/Logs/DiagnosticReports`,
+with Mico Mic missing from System Settings > Sound.
 
 What the tests cover, cheapest first:
 

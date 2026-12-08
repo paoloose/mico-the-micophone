@@ -67,21 +67,23 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 ## 6. macOS
 
-Groundwork happens on Linux (there is no Mac to run on yet): every step must pass
-`scripts/check-macos.sh`, and code that only runs on macOS is marked untested until it ran.
+Written on Linux (every step passes `scripts/check-macos.sh`) and run on an M4 MacBook Pro
+with macOS 26: Mico Mic loads, apps recording it hear the mic and the clips, and they are
+counted. See `docs/development.md` for checking it on a Mac.
 
 - [x] The workspace builds for macOS: portable wake-up (pipe), shared memory (`shm_open`),
       peer checks (`getpeereid`), bundle swaps (`renamex_np`), real-time threads (Mach
       time-constraint policy); PipeWire is Linux-only. Checked by the gate.
-- [x] Core Audio backend (`micod-coreaudio`, written, not yet run): one private aggregate
+- [x] Core Audio backend (`micod-coreaudio`): one private aggregate
       device clocked by Mico Mic, with the mic and headphones drift-corrected, runs the engine
       in one callback; devices polled for hot-plug; the launcher picks it on macOS. The plan
       (device choice, aggregate layout) is unit-tested.
 - [x] Files on macOS: `~/Library/Application Support/mico`, `~/Library/Caches/mico`, the
       socket in `$TMPDIR`.
-- [x] The virtual microphone (`mico-mic-driver`, written, not yet run): an AudioServerPlugIn
+- [x] The virtual microphone (`mico-mic-driver`): an AudioServerPlugIn
       loopback device "Mico Mic"; the daemon plays to its output, apps record its input. It
-      counts the apps recording (the daemon's own I/O aside) for on-demand mic opening. Ring,
+      reports the apps recording; the daemon counts them from Core Audio's process objects
+      (macOS 14+), since the driver only hears of the client that starts the device. Ring,
       clock, client counting and the property table are unit-tested; the property codes are
       checked against Apple's constants at compile time.
 - [ ] Application capture through Core Audio process taps (macOS 14.4+).
@@ -91,10 +93,15 @@ Groundwork happens on Linux (there is no Mac to run on yet): every step must pas
 - [ ] Plugin windows in Cocoa (`NSView`) for VST3, CLAP and Audio Units.
 - [x] A `.dmg` (`scripts/package-macos.sh`, a macOS job in the release workflow): universal
       `Mico.app`, a driver installer package, ad hoc signing or Developer ID and notarization
-      when configured. Not yet run.
+      when configured.
 - [ ] Start the daemon at login (a launch agent), like the systemd user unit on Linux.
 - [ ] File chooser: `osascript` on macOS (done); native menus and Dock behaviour.
-- [ ] A Mac to run the tests on (or a macOS CI runner).
+- [ ] Automated audio tests on macOS (today `scripts/macos/e2e.sh`, by hand, since recording
+      needs microphone access granted in the GUI).
+- [ ] Changing the aggregate (the mic opening when an app starts recording) restarts its
+      I/O: a short gap. Keep the mic in the aggregate and only gate it, or reuse the device.
+- [ ] If the aggregate cannot be built at start-up (a headphone device refusing to join),
+      the daemon exits; it should run without that device and say so.
 
 ## 7. Housekeeping
 
