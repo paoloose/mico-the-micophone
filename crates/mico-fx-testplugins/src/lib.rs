@@ -8,8 +8,10 @@
 //!   bundles such as LSP's), `mico.test.latch` (passes audio until it hears a sample above
 //!   0.5, then stays silent: the latch is plugin state, saved and restored, not a parameter);
 //! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
-//! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port), whose
-//!   bundle is in `lv2/` next to this crate (the test copies the library into it).
+//! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port) and
+//!   `urn:mico:test:latch` (the CLAP latch, keeping its latch through the LV2 state
+//!   interface), whose bundle is in `lv2/` next to this crate (the test copies the library
+//!   into it).
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 
@@ -458,13 +460,185 @@ static LV2_DESC: SyncLv2 = SyncLv2(Lv2Descriptor {
     extension_data: None,
 });
 
+// ---- urn:mico:test:latch: plugin state through LV2 State
+
+#[repr(C)]
+struct Lv2Feature {
+    uri: *const c_char,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct UridMap {
+    handle: *mut c_void,
+    map: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
+}
+
+type StoreFn = unsafe extern "C" fn(*mut c_void, u32, *const c_void, usize, u32, u32) -> u32;
+type RetrieveFn =
+    unsafe extern "C" fn(*mut c_void, u32, *mut usize, *mut u32, *mut u32) -> *const c_void;
+
+#[repr(C)]
+struct StateInterface {
+    save: unsafe extern "C" fn(*mut c_void, StoreFn, *mut c_void, u32, *const *const c_void) -> u32,
+    restore: unsafe extern "C" fn(
+        *mut c_void,
+        RetrieveFn,
+        *mut c_void,
+        u32,
+        *const *const c_void,
+    ) -> u32,
+}
+
+struct V2Latch {
+    input: *mut f32,
+    output: *mut f32,
+    latched: bool,
+    key: u32,
+    int_type: u32,
+}
+
+unsafe extern "C" fn latch_inst(
+    _d: *const Lv2Descriptor,
+    _sr: f64,
+    _b: *const c_char,
+    features: *const *const c_void,
+) -> *mut c_void {
+    // SAFETY: a null-terminated list of LV2 features from the host.
+    let map = unsafe {
+        let mut i = 0;
+        let mut found = None;
+        while !features.is_null() && !(*features.add(i)).is_null() {
+            let f = &*(*features.add(i)).cast::<Lv2Feature>();
+            if std::ffi::CStr::from_ptr(f.uri) == c"http://lv2plug.in/ns/ext/urid#map" {
+                found = Some(&*f.data.cast::<UridMap>());
+            }
+            i += 1;
+        }
+        found
+    };
+    let Some(map) = map else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the host's map, valid during instantiation.
+    let (key, int_type) = unsafe {
+        (
+            (map.map)(map.handle, c"urn:mico:test:latched".as_ptr()),
+            (map.map)(map.handle, c"http://lv2plug.in/ns/ext/atom#Int".as_ptr()),
+        )
+    };
+    Box::into_raw(Box::new(V2Latch {
+        input: std::ptr::null_mut(),
+        output: std::ptr::null_mut(),
+        latched: false,
+        key,
+        int_type,
+    }))
+    .cast()
+}
+unsafe extern "C" fn latch_connect(h: *mut c_void, port: u32, data: *mut c_void) {
+    // SAFETY: h is our V2Latch.
+    let l = unsafe { &mut *h.cast::<V2Latch>() };
+    match port {
+        0 => l.input = data.cast(),
+        1 => l.output = data.cast(),
+        _ => {}
+    }
+}
+unsafe extern "C" fn latch_run(h: *mut c_void, n: u32) {
+    // SAFETY: h is our V2Latch with both audio ports connected to `n` samples.
+    unsafe {
+        let l = &mut *h.cast::<V2Latch>();
+        let input = std::slice::from_raw_parts(l.input, n as usize);
+        let output = std::slice::from_raw_parts_mut(l.output, n as usize);
+        if input.iter().any(|x| x.abs() > 0.5) {
+            l.latched = true;
+        }
+        for (o, i) in output.iter_mut().zip(input) {
+            *o = if l.latched { 0.0 } else { *i };
+        }
+    }
+}
+unsafe extern "C" fn latch_cleanup(h: *mut c_void) {
+    // SAFETY: created by latch_inst.
+    drop(unsafe { Box::from_raw(h.cast::<V2Latch>()) });
+}
+unsafe extern "C" fn latch_save(
+    h: *mut c_void,
+    store: StoreFn,
+    handle: *mut c_void,
+    _flags: u32,
+    _features: *const *const c_void,
+) -> u32 {
+    // SAFETY: h is our V2Latch; `store` copies the value.
+    unsafe {
+        let l = &*h.cast::<V2Latch>();
+        let v = i32::from(l.latched);
+        // LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE
+        store(
+            handle,
+            l.key,
+            (&v as *const i32).cast(),
+            4,
+            l.int_type,
+            1 | 2,
+        )
+    }
+}
+unsafe extern "C" fn latch_restore(
+    h: *mut c_void,
+    retrieve: RetrieveFn,
+    handle: *mut c_void,
+    _flags: u32,
+    _features: *const *const c_void,
+) -> u32 {
+    // SAFETY: h is our V2Latch; a returned value is valid during the call.
+    unsafe {
+        let l = &mut *h.cast::<V2Latch>();
+        let (mut size, mut ty, mut flags) = (0usize, 0u32, 0u32);
+        let v = retrieve(handle, l.key, &mut size, &mut ty, &mut flags);
+        if !v.is_null() && size == 4 && ty == l.int_type {
+            l.latched = *v.cast::<i32>() != 0;
+        }
+    }
+    0
+}
+static LATCH_STATE: SyncState = SyncState(StateInterface {
+    save: latch_save,
+    restore: latch_restore,
+});
+#[repr(transparent)]
+struct SyncState(StateInterface);
+// SAFETY: static, immutable.
+unsafe impl Sync for SyncState {}
+
+unsafe extern "C" fn latch_extension(uri: *const c_char) -> *const c_void {
+    // SAFETY: a C string from the host.
+    if unsafe { std::ffi::CStr::from_ptr(uri) } == c"http://lv2plug.in/ns/ext/state#interface" {
+        (&LATCH_STATE.0 as *const StateInterface).cast()
+    } else {
+        std::ptr::null()
+    }
+}
+
+static LV2_LATCH: SyncLv2 = SyncLv2(Lv2Descriptor {
+    uri: c"urn:mico:test:latch".as_ptr(),
+    instantiate: latch_inst,
+    connect_port: latch_connect,
+    activate: None,
+    run: latch_run,
+    deactivate: None,
+    cleanup: latch_cleanup,
+    extension_data: Some(latch_extension),
+});
+
 /// # Safety
 /// LV2 entry point.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lv2_descriptor(index: u32) -> *const Lv2Descriptor {
-    if index == 0 {
-        &LV2_DESC.0
-    } else {
-        std::ptr::null()
+    match index {
+        0 => &LV2_DESC.0,
+        1 => &LV2_LATCH.0,
+        _ => std::ptr::null(),
     }
 }

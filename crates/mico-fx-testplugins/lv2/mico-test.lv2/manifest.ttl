@@ -5,3 +5,8 @@
     a lv2:Plugin ;
     lv2:binary <libmico_fx_testplugins.so> ;
     rdfs:seeAlso <gain.ttl> .
+
+<urn:mico:test:latch>
+    a lv2:Plugin ;
+    lv2:binary <libmico_fx_testplugins.so> ;
+    rdfs:seeAlso <latch.ttl> .

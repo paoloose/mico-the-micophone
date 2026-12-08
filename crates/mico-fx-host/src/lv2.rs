@@ -11,17 +11,22 @@
 //! `patch:Set` message on the plugin's control atom port at the start of the next block.
 //! Ports marked `notOnGUI` or designated `lv2:enabled` / `lv2:freeWheeling` are driven by the
 //! host and not shown.
+//!
+//! Plugins with the **State** interface keep their state per module: restored when the module
+//! loads (before activation, then the stored control values apply) and saved through lilv
+//! from the main thread every few seconds when it changed and when the module goes away.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use libloading::Library;
 use mico_ipc::{MeterInfo, ParamInfo, ParamKind, PluginFormat, PluginInfo};
 
-use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, SAMPLE_RATE, sanitize};
+use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE, sanitize};
 
 type P = *mut c_void;
 
@@ -93,6 +98,23 @@ lilv_api! {
     lilv_new_file_uri: fn(P, *const c_char, *const c_char) -> P;
     lilv_file_uri_parse: fn(*const c_char, *mut *mut c_char) -> *mut c_char;
     lilv_free: fn(*mut c_void) -> ();
+    lilv_state_new_from_instance: fn(
+        P,
+        *mut LilvInstance,
+        *mut c_void,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_void,
+        *mut c_void,
+        u32,
+        *const *const Lv2Feature
+    ) -> P;
+    lilv_state_to_string: fn(P, *mut c_void, *mut c_void, P, *const c_char, *const c_char) -> *mut c_char;
+    lilv_state_new_from_string: fn(P, *mut c_void, *const c_char) -> P;
+    lilv_state_restore: fn(P, *mut LilvInstance, *const c_void, *mut c_void, u32, *const *const Lv2Feature) -> ();
+    lilv_state_free: fn(P) -> ();
 }
 
 #[repr(C)]
@@ -943,8 +965,99 @@ enum Target {
     Patch { urid: u32, kind: AtomKind },
 }
 
+const STATE_INTERFACE: &CStr = c"http://lv2plug.in/ns/ext/state#interface";
+/// LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE
+const STATE_FLAGS: u32 = 1 | 2;
+const STATE_POLL: Duration = Duration::from_secs(5);
+
+/// The instance implements LV2 State.
+unsafe fn has_state(instance: *mut LilvInstance) -> bool {
+    // SAFETY: valid instance; `extension_data` is the plugin's `const void* (*)(const char*)`.
+    unsafe {
+        let desc = &*(*instance).descriptor;
+        if desc.extension_data.is_null() {
+            return false;
+        }
+        let f: unsafe extern "C" fn(*const c_char) -> *const c_void =
+            std::mem::transmute(desc.extension_data);
+        !f(STATE_INTERFACE.as_ptr()).is_null()
+    }
+}
+
+/// The instance's state as text (lilv's Turtle), on the main thread.
+fn save_state(plugin: P, instance: *mut LilvInstance) -> Option<Vec<u8>> {
+    let w = world().ok()?.lock().ok()?;
+    let api = &w.api;
+    let f = features();
+    let (map, unmap) = (f.list[0].data, f.list[1].data);
+    // SAFETY: valid plugin and instance; LV2 State's save may run while the plugin runs.
+    unsafe {
+        let state = (api.lilv_state_new_from_instance)(
+            plugin,
+            instance,
+            map,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            STATE_FLAGS,
+            f.ptrs.as_ptr(),
+        );
+        if state.is_null() {
+            return None;
+        }
+        let text = (api.lilv_state_to_string)(
+            w.world,
+            map,
+            unmap,
+            state,
+            c"urn:mico:state".as_ptr(),
+            ptr::null(),
+        );
+        (api.lilv_state_free)(state);
+        if text.is_null() {
+            return None;
+        }
+        let bytes = CStr::from_ptr(text).to_bytes().to_vec();
+        (api.lilv_free)(text.cast());
+        Some(bytes)
+    }
+}
+
+/// Gives the instance a saved state, before it is activated.
+unsafe fn restore_state(w: &World, instance: *mut LilvInstance, bytes: &[u8]) -> bool {
+    let Ok(text) = CString::new(bytes) else {
+        return false;
+    };
+    let f = features();
+    // SAFETY: valid world and instance; not running yet (restore is an instantiation call).
+    unsafe {
+        let state = (w.api.lilv_state_new_from_string)(w.world, f.list[0].data, text.as_ptr());
+        if state.is_null() {
+            return false;
+        }
+        (w.api.lilv_state_restore)(
+            state,
+            instance,
+            ptr::null(),
+            ptr::null_mut(),
+            STATE_FLAGS,
+            f.ptrs.as_ptr(),
+        );
+        (w.api.lilv_state_free)(state);
+    }
+    true
+}
+
 pub struct Lv2Effect {
     instance: *mut LilvInstance,
+    /// lilv's plugin (lives as long as the world: the whole process).
+    plugin: P,
+    reference: String,
+    state_path: Option<PathBuf>,
+    restored: Option<Vec<u8>>,
     free: unsafe extern "C" fn(*mut LilvInstance),
     info: PluginInfo,
     controls: Box<[f32]>,
@@ -969,7 +1082,7 @@ pub struct Lv2Effect {
 unsafe impl Send for Lv2Effect {}
 
 impl Lv2Effect {
-    pub fn load(uri: &str) -> Result<Self, String> {
+    pub fn load(uri: &str, state: Option<PathBuf>) -> Result<Self, String> {
         let w = world()?.lock().unwrap();
         let api = &w.api;
         let c = CString::new(uri).map_err(|e| e.to_string())?;
@@ -991,8 +1104,18 @@ impl Lv2Effect {
             if instance.is_null() {
                 return Err("plugin failed to instantiate".into());
             }
+            let reference = format!("lv2:{uri}");
+            let state_path = state.filter(|_| has_state(instance));
+            let restored = state_path
+                .as_deref()
+                .and_then(|p| crate::state_file::read(p, &reference))
+                .filter(|bytes| restore_state(&w, instance, bytes));
             let mut e = Lv2Effect {
                 instance,
+                plugin,
+                reference,
+                state_path,
+                restored,
                 free: api.lilv_instance_free,
                 controls: vec![0.0; d.roles.len()].into_boxed_slice(),
                 targets: vec![Target::Port(0); d.info.params.len()],
@@ -1100,6 +1223,18 @@ impl Effect for Lv2Effect {
         &self.info
     }
 
+    fn take_main_thread_handle(&mut self) -> Option<Box<dyn MainThreadHandle>> {
+        let path = self.state_path.take()?;
+        Some(Box::new(Lv2Main {
+            plugin: self.plugin,
+            instance: self.instance,
+            path,
+            reference: self.reference.clone(),
+            last: self.restored.take(),
+            next_poll: Instant::now() + STATE_POLL,
+        }))
+    }
+
     fn values(&self) -> Vec<f32> {
         self.values.clone()
     }
@@ -1165,8 +1300,61 @@ impl Drop for Lv2Effect {
     }
 }
 
-/// Loads an LV2 plugin by reference rest (the URI), for the chain.
-pub fn load(uri: &str, path_hint: &Path) -> Result<Lv2Effect, String> {
+/// Saves an LV2 instance's state from the host's main thread.
+struct Lv2Main {
+    plugin: P,
+    instance: *mut LilvInstance,
+    path: PathBuf,
+    reference: String,
+    last: Option<Vec<u8>>,
+    next_poll: Instant,
+}
+
+// SAFETY: only used on the main thread while the effect is alive (the chain owner drops the
+// handle before the effect).
+unsafe impl Send for Lv2Main {}
+
+impl Lv2Main {
+    fn checkpoint(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force && now < self.next_poll {
+            return;
+        }
+        self.next_poll = now + STATE_POLL;
+        let Some(bytes) = save_state(self.plugin, self.instance) else {
+            return;
+        };
+        if self.last.as_ref() == Some(&bytes) {
+            return;
+        }
+        match crate::state_file::write(&self.path, &self.reference, &bytes) {
+            Ok(()) => self.last = Some(bytes),
+            Err(e) => eprintln!("mico-fx-host: could not save {} state: {e}", self.reference),
+        }
+    }
+}
+
+impl MainThreadHandle for Lv2Main {
+    fn idle(&mut self) {
+        self.checkpoint(false);
+    }
+
+    fn parameter_changed(&mut self, _key: &str, _value: f32) {
+        // LV2 Parameters are often part of the state: save soon
+        self.next_poll = self
+            .next_poll
+            .min(Instant::now() + Duration::from_millis(500));
+    }
+}
+
+impl Drop for Lv2Main {
+    fn drop(&mut self) {
+        self.checkpoint(true);
+    }
+}
+
+/// Loads an LV2 plugin by reference rest (the URI), for the chain, with its saved state.
+pub fn load(uri: &str, path_hint: &Path, state: Option<PathBuf>) -> Result<Lv2Effect, String> {
     let _ = path_hint;
-    Lv2Effect::load(uri)
+    Lv2Effect::load(uri, state)
 }

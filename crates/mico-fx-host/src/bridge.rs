@@ -77,7 +77,7 @@ fn load_instance(
     let mut e: Box<dyn Effect> = match format {
         PluginFormat::Clap => unreachable!("CLAP is loaded with its state"),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
-        PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
+        PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path), state)?),
         PluginFormat::Vst3 => unreachable!("VST3 is loaded with its state"),
     };
     {
@@ -338,9 +338,9 @@ pub fn run() -> Result<(), String> {
                     region.set_current(Some(tel));
                     let state = state_root.as_deref().and_then(|root| {
                         crate::vst3::instance_path(root, &id, &plugin).or_else(|| {
-                            plugin
-                                .starts_with("clap:")
-                                .then(|| clap::state_path(root, &id))
+                            let format = plugin.split(':').next()?;
+                            matches!(format, "clap" | "lv2")
+                                .then(|| crate::state_file::path(root, &id, format))
                                 .flatten()
                         })
                     });

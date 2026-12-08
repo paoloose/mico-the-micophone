@@ -519,43 +519,6 @@ impl Drop for Instance {
 
 // ---------------------------------------------------------------------------- plugin state
 
-/// A CLAP instance's saved state: `MICO-CS1`, the plugin reference (so another plugin under
-/// the same node id never gets it), then the plugin's bytes.
-const STATE_MAGIC: &[u8; 8] = b"MICO-CS1";
-const MAX_STATE: usize = 64 << 20;
-
-/// Where node `id`'s CLAP state is kept under `root`.
-pub(crate) fn state_path(root: &Path, id: &str) -> Option<PathBuf> {
-    (!id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-    .then(|| root.join(format!("{id}-clap.state")))
-}
-
-fn read_state(path: &Path, reference: &str) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(path).ok()?;
-    let rest = bytes.strip_prefix(STATE_MAGIC.as_slice())?;
-    let len = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-    let (name, state) = rest.get(4..)?.split_at_checked(len)?;
-    (name == reference.as_bytes()).then(|| state.to_vec())
-}
-
-fn write_state(path: &Path, reference: &str, state: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut out = Vec::with_capacity(state.len() + reference.len() + 12);
-    out.extend_from_slice(STATE_MAGIC);
-    out.extend_from_slice(&(reference.len() as u32).to_le_bytes());
-    out.extend_from_slice(reference.as_bytes());
-    out.extend_from_slice(state);
-    let tmp = path.with_extension("state.tmp");
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(tmp, path)
-}
-
 struct ReadStream<'a> {
     data: &'a [u8],
 }
@@ -577,7 +540,7 @@ unsafe extern "C" fn stream_write(s: *const clap_ostream, buf: *const c_void, si
     // `size` bytes.
     unsafe {
         let out = &mut *(*s).ctx.cast::<Vec<u8>>();
-        if out.len() + size as usize > MAX_STATE {
+        if out.len() + size as usize > crate::state_file::MAX_STATE {
             return -1;
         }
         out.extend_from_slice(std::slice::from_raw_parts(buf.cast::<u8>(), size as usize));
@@ -665,7 +628,7 @@ impl ClapEffect {
         // listed are the restored ones
         let restored = state_path
             .as_deref()
-            .and_then(|p| read_state(p, &reference))
+            .and_then(|p| crate::state_file::read(p, &reference))
             .filter(|bytes| load_plugin_state(inst.plugin, bytes));
         let d = unsafe { describe(inst.plugin, path) };
         if let Some(r) = &d.info.unsupported {
@@ -918,7 +881,7 @@ impl ClapMain {
         if store.last.as_ref() == Some(&bytes) {
             return;
         }
-        match write_state(&store.path, &store.reference, &bytes) {
+        match crate::state_file::write(&store.path, &store.reference, &bytes) {
             Ok(()) => store.last = Some(bytes),
             Err(e) => eprintln!(
                 "mico-fx-host: could not save {} state: {e}",

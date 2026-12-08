@@ -27,7 +27,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
       editor is open, on close), restored after a crash.
 - [x] CLAP: the `state` extension (save and restore whole plugin state), also in
       `mico-clap` for Mico's own plugins.
-- [ ] LV2: the `state` interface (save and restore, including files the plugin references).
+- [x] LV2: the State interface, through lilv (restored at load, saved every few seconds when
+      changed and on unload).
+- [ ] LV2/CLAP: copy files a plugin's state refers to (`state:mapPath`, `makePath`).
 
 ## 3. Plugins: audio and instruments
 

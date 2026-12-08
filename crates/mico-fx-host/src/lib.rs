@@ -10,6 +10,7 @@ pub mod ladspa;
 pub mod lv2;
 pub mod offline;
 pub mod scan;
+mod state_file;
 mod vst3;
 
 /// Writes a one-second stereo diagnostic recording of a VST3 instrument responding to a note.

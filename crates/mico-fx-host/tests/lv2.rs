@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use mico_fx_host::bridge::load;
+use mico_fx_host::bridge::{load, load_with_state};
 use mico_fx_host::lv2;
 
 #[test]
@@ -13,7 +13,7 @@ fn lv2_gain_with_atom_port() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("mico-test.lv2");
     std::fs::create_dir(&bundle).unwrap();
-    for f in ["manifest.ttl", "gain.ttl"] {
+    for f in ["manifest.ttl", "gain.ttl", "latch.ttl"] {
         std::fs::copy(common::lv2_bundle_src().join(f), bundle.join(f)).unwrap();
     }
     std::fs::copy(
@@ -43,4 +43,34 @@ fn lv2_gain_with_atom_port() {
     e.process(&[0.1, -0.2], &mut out, &mut m);
     assert!((out[0] - 0.3).abs() < 1e-6 && (out[1] + 0.6).abs() < 1e-6);
     assert!((m[0] - 0.2).abs() < 1e-6);
+
+    // LV2 State: a module's state is saved and comes back when it loads again
+    let state = dir.path().join("fx-1-lv2.state");
+    let none = BTreeMap::new();
+    let latch = "lv2:urn:mico:test:latch";
+    let run = |e: &mut dyn mico_fx_host::effect::Effect, x: f32| {
+        let mut out = [0.0f32; 4];
+        e.process(&[x; 4], &mut out, &mut []);
+        out[0]
+    };
+    let (mut e, _) = load_with_state(latch, "", &none, state.clone()).unwrap();
+    let main = e.take_main_thread_handle().expect("a state saver");
+    assert_eq!(run(&mut *e, 0.2), 0.2);
+    run(&mut *e, 0.9);
+    assert_eq!(run(&mut *e, 0.2), 0.0, "latched");
+    drop(main);
+    drop(e);
+    assert!(state.is_file(), "the state was saved");
+    let (mut e, _) = load_with_state(latch, "", &none, state.clone()).unwrap();
+    assert_eq!(run(&mut *e, 0.2), 0.0, "still latched after a reload");
+    drop(e);
+    // the gain has no state: nothing to save
+    let (mut e, _) = load_with_state(
+        "lv2:urn:mico:test:gain",
+        "",
+        &none,
+        dir.path().join("g.state"),
+    )
+    .unwrap();
+    assert!(e.take_main_thread_handle().is_none());
 }

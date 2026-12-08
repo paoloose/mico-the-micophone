@@ -213,12 +213,15 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
   (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
   extension) show up as "cannot use: needs LV2 feature …".
-- **Saved state**: VST3 plugins, and CLAP plugins with the `state` extension (most
-  modern ones: Surge XT, Vital's CLAP build, LSP…), keep their whole state (presets, loaded
+- **Saved state**: VST3 plugins, CLAP plugins with the `state` extension and LV2 plugins
+  with the State interface (most modern ones: Surge XT, LSP, JUCE and DPF builds…) keep
+  their whole state (presets, loaded
   files, internal settings) per module in `~/.local/state/mico/plugins/`. Mico saves it after
   you change a control, when the plugin says it changed, every few seconds if it changed on
   its own, and when the module goes away; it is restored when the module loads again, even
-  after a plugin crash. LV2 and LADSPA plugins keep only their control values.
+  after a plugin crash. Other plugins (and all LADSPA ones) keep only their control values.
+  Files a plugin refers to in its state (samples, impulse responses) are not copied yet:
+  keep them where they are.
 - Gates and compressors from other vendors whose "Threshold" control is in dB get the same
   level bar as Input Sensitivity.
 
