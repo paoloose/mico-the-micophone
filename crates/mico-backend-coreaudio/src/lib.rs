@@ -5,8 +5,8 @@
 //! aggregate device from that device (the clock), the chosen microphone and the headphones,
 //! and runs the engine in its single I/O callback ([`plan`] decides what goes in it).
 //!
-//! [`plan`] is pure and tested everywhere; the rest only builds on macOS and has not run on a
-//! Mac yet.
+//! [`plan`] is pure and tested everywhere; the rest builds and runs on macOS only (checked by
+//! hand on a Mac: `scripts/macos/e2e.sh`).
 
 pub mod plan;
 

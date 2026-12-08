@@ -92,7 +92,7 @@ fn start_daemon(socket: &Path) -> Res<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Err(Failure::Unreachable(
-        "micod did not start within 5 s (see `journalctl --user -u mico` or run `micod`)".into(),
+        "micod did not start within 5 s (see `mico logs`, or run `micod` to watch it start)".into(),
     ))
 }
 

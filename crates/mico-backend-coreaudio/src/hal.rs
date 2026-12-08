@@ -1,5 +1,5 @@
 //! The Core Audio (HAL) calls the backend makes: reading devices, building the private
-//! aggregate device, and its I/O callback. Compiles on macOS; has not run on a Mac yet.
+//! aggregate device, and its I/O callback.
 
 #![allow(unsafe_code)]
 
@@ -23,8 +23,10 @@ use objc2_core_audio::{
     kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB,
     kAudioDeviceTransportTypeVirtual, kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioProcessPropertyDevices,
+    kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyPID,
     kAudioSubDeviceDriftCompensationKey, kAudioSubDeviceUIDKey,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
@@ -203,13 +205,44 @@ fn transport(device: AudioObjectID) -> Transport {
     .map_or(Transport::Other, |(_, kind)| kind)
 }
 
-fn device_ids() -> Vec<AudioObjectID> {
-    let Ok(buf) = get_bytes(SYSTEM, kAudioHardwarePropertyDevices, GLOBAL) else {
-        return Vec::new();
-    };
+/// Reads a property holding an array of AudioObjectIDs.
+fn get_ids(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> Result<Vec<AudioObjectID>, Status> {
+    let buf = get_bytes(object, selector, scope)?;
     let n = buf.len() * 8 / std::mem::size_of::<AudioObjectID>();
     // SAFETY: the property is an array of AudioObjectIDs (u32) inside `buf`.
-    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<AudioObjectID>(), n) }.to_vec()
+    Ok(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<AudioObjectID>(), n) }.to_vec())
+}
+
+fn device_ids() -> Vec<AudioObjectID> {
+    get_ids(SYSTEM, kAudioHardwarePropertyDevices, GLOBAL).unwrap_or_default()
+}
+
+/// Other processes recording from `device`, from Core Audio's process objects (macOS 14 and
+/// later); `None` where those do not exist. The driver cannot count them itself: it hears of
+/// a client's I/O only when that client starts the device, and the daemon usually has.
+fn recording_processes(device: AudioObjectID) -> Option<u32> {
+    let processes = get_ids(SYSTEM, kAudioHardwarePropertyProcessObjectList, GLOBAL).ok()?;
+    let me = std::process::id() as i32;
+    let n = processes
+        .into_iter()
+        .filter(|&p| get::<i32>(p, kAudioProcessPropertyPID, GLOBAL).is_ok_and(|pid| pid != me))
+        .filter(|&p| {
+            get::<u32>(p, kAudioProcessPropertyIsRunningInput, GLOBAL).is_ok_and(|r| r != 0)
+        })
+        .filter(|&p| {
+            get_ids(
+                p,
+                kAudioProcessPropertyDevices,
+                kAudioObjectPropertyScopeInput,
+            )
+            .is_ok_and(|ds| ds.contains(&device))
+        })
+        .count();
+    Some(n as u32)
 }
 
 fn uid(device: AudioObjectID) -> Option<String> {
@@ -238,7 +271,8 @@ pub fn snapshot() -> (Snapshot, Vec<(String, AudioObjectID)>) {
     let default = |sel| get::<AudioObjectID>(SYSTEM, sel, GLOBAL).ok().and_then(uid);
     // unreadable: assume someone records, so the mic is not held shut
     let consumers = mico.map_or(0, |id| {
-        get_number(id, CONSUMERS_PROPERTY).unwrap_or(1).max(0) as u32
+        recording_processes(id)
+            .unwrap_or_else(|| get_number(id, CONSUMERS_PROPERTY).unwrap_or(1).max(0) as u32)
     });
     let snap = Snapshot {
         devices,
@@ -284,7 +318,8 @@ pub struct AggregateDevice {
 
 impl AggregateDevice {
     /// Creates the aggregate `plan` describes, at 48 kHz with `block` frames per cycle.
-    pub fn create(plan: &Aggregate, block: u32) -> Result<AggregateDevice, Status> {
+    /// The error names the step that failed.
+    pub fn create(plan: &Aggregate, block: u32) -> Result<AggregateDevice, String> {
         let subs: Vec<CFRetained<CFDictionary<CFString, CFType>>> = plan
             .devices
             .iter()
@@ -324,14 +359,17 @@ impl AggregateDevice {
         // SAFETY: a valid description dictionary and out pointer.
         check(unsafe {
             AudioHardwareCreateAggregateDevice(desc.as_opaque(), NonNull::from(&mut id))
-        })?;
+        })
+        .map_err(|e| format!("Core Audio refused it ({e})"))?;
         let device = AggregateDevice { id };
-        set(
-            id,
-            kAudioDevicePropertyNominalSampleRate,
-            GLOBAL,
-            f64::from(mico_core::ENGINE_RATE),
-        )?;
+        // the clock (Mico Mic) runs at the engine rate, and the aggregate follows its clock;
+        // asking for the rate it already has is refused ('nope'), so only change a wrong one
+        let rate = f64::from(mico_core::ENGINE_RATE);
+        let current = get::<f64>(id, kAudioDevicePropertyNominalSampleRate, GLOBAL).unwrap_or(0.0);
+        if (current - rate).abs() > 0.5 {
+            set(id, kAudioDevicePropertyNominalSampleRate, GLOBAL, rate)
+                .map_err(|e| format!("cannot set its sample rate from {current} Hz ({e})"))?;
+        }
         // a refused block size keeps the device's own
         if let Err(e) = set(id, kAudioDevicePropertyBufferFrameSize, GLOBAL, block) {
             tracing::warn!(error = %e, block, "the aggregate keeps its own block size");

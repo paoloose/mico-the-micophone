@@ -1,5 +1,5 @@
 //! The backend thread: answers requests, polls the devices, and rebuilds the aggregate when
-//! the plan changes. Compiles on macOS; has not run on a Mac yet.
+//! the plan changes.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -157,6 +157,7 @@ impl State {
             return Ok(());
         }
         self.halt();
+        tracing::info!(aggregate = ?plan.aggregate, "building the aggregate device");
         let device = AggregateDevice::create(&plan.aggregate, self.cfg.latency_frames)
             .map_err(|e| format!("cannot create the aggregate device: {e}"))?;
         let capture = plan
