@@ -212,8 +212,9 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
   right on its own channels (more inputs alternate left, right) and its first two outputs are
   kept; a mono plugin gets the average of both sides and its output goes to both. Your mono
   mic reaches both sides equally.
-- Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
-  draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
+- Controls: numbers, integers, on/off and choices, drawn by Mico in the module. VST3 and CLAP
+  plugins with their own window open it from the module's **•••** menu (**Open editor**), on
+  X11 or XWayland; LV2 plugin windows are not shown yet. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
   CV ports get empty buffers; notes go to the atom input that supports MIDI events, and the
   tempo (Settings) to the one that supports `time:Position`. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins

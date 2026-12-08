@@ -46,7 +46,10 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 ## 4. Plugins: reach
 
-- [ ] Plugin windows for CLAP (`gui` extension) and LV2 (UI via suil or X11 embedding).
+- [x] CLAP plugin windows (`gui` extension, embedded in an X11 window; timer and fd support).
+      An X error in a plugin window no longer ends the effects host.
+- [ ] LV2 plugin windows (UI via suil or X11 embedding).
+- [ ] One X11 host window for VST3 and CLAP editors (`vst3::editor` still has its own).
 - [ ] LV2 `worker` extension (convolvers, sample loaders).
 - [ ] Latency alignment between parallel paths that meet in a Mixer or output.
 - [ ] Modulation sources (LFO, envelope follower, MIDI learn) driving plugin parameters.

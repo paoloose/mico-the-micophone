@@ -13,6 +13,7 @@ pub mod scan;
 mod state_file;
 pub mod transport;
 mod vst3;
+mod x11_window;
 
 /// Writes a one-second stereo diagnostic recording of a VST3 instrument responding to a note.
 pub fn render_vst3_note(

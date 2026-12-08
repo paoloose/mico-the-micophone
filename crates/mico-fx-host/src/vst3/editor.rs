@@ -222,6 +222,7 @@ impl Editor {
             let (width, height) =
                 dimensions(rect).ok_or("the plugin returned an invalid editor size")?;
             let x11 = xlib::Xlib::open().map_err(|err| err.to_string())?;
+            crate::x11_window::keep_running_on_x_errors(&x11);
             let display = (x11.XOpenDisplay)(ptr::null());
             if display.is_null() {
                 return Err("the plugin editor needs an X11 or XWayland display".into());

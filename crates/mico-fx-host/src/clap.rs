@@ -25,6 +25,10 @@ use clap_sys::events::{
 use clap_sys::ext::audio_ports::{
     CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_host_audio_ports, clap_plugin_audio_ports,
 };
+use clap_sys::ext::gui::{
+    CLAP_EXT_GUI, CLAP_WINDOW_API_X11, clap_host_gui, clap_plugin_gui, clap_window,
+    clap_window_handle,
+};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::log::{CLAP_EXT_LOG, clap_host_log, clap_log_severity};
 use clap_sys::ext::note_ports::{CLAP_EXT_NOTE_PORTS, clap_plugin_note_ports};
@@ -33,8 +37,15 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_clear_flags, clap_param_info,
     clap_param_rescan_flags, clap_plugin_params,
 };
+use clap_sys::ext::posix_fd_support::{
+    CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, clap_host_posix_fd_support,
+    clap_plugin_posix_fd_support,
+};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
+use clap_sys::ext::timer_support::{
+    CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support,
+};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::host::clap_host;
@@ -155,6 +166,12 @@ struct HostState {
     restart_requested: AtomicBool,
     /// The plugin said its state changed (`clap_host_state.mark_dirty`).
     state_dirty: AtomicBool,
+    /// The plugin closed its editor, or asked for another editor size.
+    gui_closed: AtomicBool,
+    gui_resize: Mutex<Option<(u32, u32)>>,
+    /// Timers (id, period, next) and file descriptors (fd, flags) the plugin registered.
+    timers: Mutex<Vec<(clap_id, Duration, Instant)>>,
+    fds: Mutex<Vec<(i32, u32)>>,
     name: String,
 }
 
@@ -173,6 +190,12 @@ unsafe extern "C" fn get_extension(_h: *const clap_host, id: *const c_char) -> *
         (&HOST_AUDIO_PORTS as *const clap_host_audio_ports).cast()
     } else if id == CLAP_EXT_STATE {
         (&HOST_STATE as *const clap_host_state).cast()
+    } else if id == CLAP_EXT_GUI {
+        (&HOST_GUI as *const clap_host_gui).cast()
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        (&HOST_TIMERS as *const clap_host_timer_support).cast()
+    } else if id == CLAP_EXT_POSIX_FD_SUPPORT {
+        (&HOST_FDS as *const clap_host_posix_fd_support).cast()
     } else {
         ptr::null()
     }
@@ -240,6 +263,74 @@ static HOST_LATENCY: clap_host_latency = clap_host_latency {
 };
 static HOST_STATE: clap_host_state = clap_host_state {
     mark_dirty: Some(mark_dirty),
+};
+
+unsafe extern "C" fn gui_hints_changed(_h: *const clap_host) {}
+unsafe extern "C" fn gui_request_resize(h: *const clap_host, width: u32, height: u32) -> bool {
+    state(h).is_some_and(|s| {
+        if let Ok(mut r) = s.gui_resize.lock() {
+            *r = Some((width, height));
+        }
+        true
+    })
+}
+unsafe extern "C" fn gui_request_show(_h: *const clap_host) -> bool {
+    true
+}
+unsafe extern "C" fn gui_request_hide(_h: *const clap_host) -> bool {
+    false
+}
+unsafe extern "C" fn gui_closed(h: *const clap_host, _was_destroyed: bool) {
+    if let Some(s) = state(h) {
+        s.gui_closed.store(true, Ordering::Release);
+    }
+}
+static HOST_GUI: clap_host_gui = clap_host_gui {
+    resize_hints_changed: Some(gui_hints_changed),
+    request_resize: Some(gui_request_resize),
+    request_show: Some(gui_request_show),
+    request_hide: Some(gui_request_hide),
+    closed: Some(gui_closed),
+};
+
+unsafe extern "C" fn register_timer(h: *const clap_host, period_ms: u32, id: *mut clap_id) -> bool {
+    let Some(s) = state(h) else { return false };
+    let Ok(mut timers) = s.timers.lock() else {
+        return false;
+    };
+    let next = timers.iter().map(|t| t.0 + 1).max().unwrap_or(1);
+    let period = Duration::from_millis(u64::from(period_ms.max(10)));
+    timers.push((next, period, Instant::now() + period));
+    // SAFETY: the plugin passes storage for the id.
+    unsafe { *id = next };
+    true
+}
+unsafe extern "C" fn unregister_timer(h: *const clap_host, id: clap_id) -> bool {
+    state(h).is_some_and(|s| s.timers.lock().map(|mut t| t.retain(|x| x.0 != id)).is_ok())
+}
+static HOST_TIMERS: clap_host_timer_support = clap_host_timer_support {
+    register_timer: Some(register_timer),
+    unregister_timer: Some(unregister_timer),
+};
+
+unsafe extern "C" fn register_fd(h: *const clap_host, fd: i32, flags: u32) -> bool {
+    state(h).is_some_and(|s| {
+        s.fds
+            .lock()
+            .map(|mut f| {
+                f.retain(|x| x.0 != fd);
+                f.push((fd, flags));
+            })
+            .is_ok()
+    })
+}
+unsafe extern "C" fn unregister_fd(h: *const clap_host, fd: i32) -> bool {
+    state(h).is_some_and(|s| s.fds.lock().map(|mut f| f.retain(|x| x.0 != fd)).is_ok())
+}
+static HOST_FDS: clap_host_posix_fd_support = clap_host_posix_fd_support {
+    register_fd: Some(register_fd),
+    modify_fd: Some(register_fd),
+    unregister_fd: Some(unregister_fd),
 };
 static HOST_AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports {
     is_rescan_flag_supported: Some(ports_flag_supported),
@@ -471,6 +562,10 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
     let latency = unsafe { lat.as_ref() }
         .and_then(|l| l.get)
         .map_or(0, |g| unsafe { g(plugin) });
+    let gui = ext(CLAP_EXT_GUI).cast::<clap_plugin_gui>();
+    let native_editor = unsafe { gui.as_ref() }
+        .and_then(|g| g.is_api_supported)
+        .is_some_and(|f| unsafe { f(plugin, CLAP_WINDOW_API_X11.as_ptr(), false) });
     let np = ext(CLAP_EXT_NOTE_PORTS).cast::<clap_plugin_note_ports>();
     let note_input = unsafe { np.as_ref() }
         .and_then(|n| n.count)
@@ -493,7 +588,7 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
             vendor: cstr(d.vendor),
             path: path.display().to_string(),
             note_input,
-            native_editor: false,
+            native_editor,
             sidechain_inputs: 0,
             audio_inputs: ins,
             audio_outputs: outs,
@@ -563,6 +658,10 @@ impl Instance {
             latency_changed: AtomicBool::new(false),
             restart_requested: AtomicBool::new(false),
             state_dirty: AtomicBool::new(false),
+            gui_closed: AtomicBool::new(false),
+            gui_resize: Mutex::new(None),
+            timers: Mutex::new(Vec::new()),
+            fds: Mutex::new(Vec::new()),
             name: id.to_string(),
         });
         let host = make_host(&mut *state);
@@ -918,6 +1017,8 @@ impl Effect for ClapEffect {
         Some(Box::new(ClapMain {
             plugin: self.inst.plugin,
             state: &*self.inst.state,
+            title: self.info.name.clone(),
+            editor: None,
             store: self.state_path.take().map(|path| StateStore {
                 path,
                 reference: self.reference.clone(),
@@ -946,7 +1047,128 @@ impl Drop for ClapEffect {
 struct ClapMain {
     plugin: *const clap_plugin,
     state: *const HostState,
+    title: String,
+    /// The plugin's own editor, embedded in a window of ours.
+    editor: Option<crate::x11_window::HostWindow>,
     store: Option<StateStore>,
+}
+
+fn gui_ext(plugin: *const clap_plugin) -> Option<&'static clap_plugin_gui> {
+    // SAFETY: valid plugin; extension tables live as long as its library.
+    unsafe {
+        (*plugin)
+            .get_extension
+            .map_or(ptr::null(), |g| g(plugin, CLAP_EXT_GUI.as_ptr()))
+            .cast::<clap_plugin_gui>()
+            .as_ref()
+    }
+}
+
+impl ClapMain {
+    fn host(&self) -> &HostState {
+        // SAFETY: the host state lives as long as the plugin (see the Send impl).
+        unsafe { &*self.state }
+    }
+
+    fn close_editor(&mut self) {
+        // the plugin tears its editor down first, while our window still exists
+        let Some(window) = self.editor.take() else {
+            return;
+        };
+        if let Some(destroy) = gui_ext(self.plugin).and_then(|g| g.destroy) {
+            // SAFETY: main thread; the GUI was created by `open_editor`.
+            unsafe { destroy(self.plugin) };
+        }
+        drop(window);
+    }
+
+    /// The plugin's timers and file descriptors, on the main thread.
+    fn run_callbacks(&mut self) {
+        let now = Instant::now();
+        let due: Vec<clap_id> = self
+            .host()
+            .timers
+            .lock()
+            .map(|mut timers| {
+                timers
+                    .iter_mut()
+                    .filter(|t| t.2 <= now)
+                    .map(|t| {
+                        t.2 = now + t.1;
+                        t.0
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !due.is_empty() {
+            // SAFETY: valid plugin; timer callbacks run on the main thread.
+            let ext = unsafe {
+                (*self.plugin)
+                    .get_extension
+                    .map_or(ptr::null(), |g| {
+                        g(self.plugin, CLAP_EXT_TIMER_SUPPORT.as_ptr())
+                    })
+                    .cast::<clap_plugin_timer_support>()
+                    .as_ref()
+            };
+            if let Some(on_timer) = ext.and_then(|e| e.on_timer) {
+                for id in due {
+                    // SAFETY: as above.
+                    unsafe { on_timer(self.plugin, id) };
+                }
+            }
+        }
+        let fds = self
+            .host()
+            .fds
+            .lock()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        if fds.is_empty() {
+            return;
+        }
+        // SAFETY: valid plugin; fd callbacks run on the main thread.
+        let ext = unsafe {
+            (*self.plugin)
+                .get_extension
+                .map_or(ptr::null(), |g| {
+                    g(self.plugin, CLAP_EXT_POSIX_FD_SUPPORT.as_ptr())
+                })
+                .cast::<clap_plugin_posix_fd_support>()
+                .as_ref()
+        };
+        let Some(on_fd) = ext.and_then(|e| e.on_fd) else {
+            return;
+        };
+        for (fd, flags) in fds {
+            let mut events = 0;
+            if flags & CLAP_POSIX_FD_READ != 0 {
+                events |= libc::POLLIN;
+            }
+            if flags & CLAP_POSIX_FD_WRITE != 0 {
+                events |= libc::POLLOUT;
+            }
+            let mut p = libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            };
+            // SAFETY: a nonblocking poll of the plugin's descriptor.
+            if unsafe { libc::poll(&mut p, 1, 0) } > 0 {
+                let mut ready = 0;
+                if p.revents & libc::POLLIN != 0 {
+                    ready |= CLAP_POSIX_FD_READ;
+                }
+                if p.revents & libc::POLLOUT != 0 {
+                    ready |= CLAP_POSIX_FD_WRITE;
+                }
+                if ready != 0 {
+                    // SAFETY: main thread, registered descriptor.
+                    unsafe { on_fd(self.plugin, fd, ready) };
+                }
+            }
+        }
+    }
 }
 
 /// Saving an instance's state: after a parameter change, when the plugin marks it dirty, every
@@ -999,6 +1221,7 @@ impl ClapMain {
 impl Drop for ClapMain {
     fn drop(&mut self) {
         // the effect is still alive (the handle goes first)
+        self.close_editor();
         self.checkpoint(true);
     }
 }
@@ -1008,6 +1231,60 @@ impl Drop for ClapMain {
 unsafe impl Send for ClapMain {}
 
 impl MainThreadHandle for ClapMain {
+    fn editor_open(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    fn open_editor(&mut self) -> Result<(), String> {
+        if let Some(w) = &self.editor {
+            w.raise();
+            return Ok(());
+        }
+        let gui = gui_ext(self.plugin).ok_or("the plugin has no editor")?;
+        let x11 = CLAP_WINDOW_API_X11.as_ptr();
+        // SAFETY: main thread; the GUI calls follow the CLAP gui extension's order.
+        unsafe {
+            if !gui
+                .is_api_supported
+                .is_some_and(|f| f(self.plugin, x11, false))
+            {
+                return Err("the plugin editor does not support X11".into());
+            }
+            if !gui.create.is_some_and(|f| f(self.plugin, x11, false)) {
+                return Err("the plugin could not create its editor".into());
+            }
+            let (mut w, mut h) = (640u32, 480u32);
+            if let Some(size) = gui.get_size {
+                size(self.plugin, &mut w, &mut h);
+            }
+            let window = match crate::x11_window::HostWindow::open(&self.title, w, h) {
+                Ok(window) => window,
+                Err(e) => {
+                    if let Some(d) = gui.destroy {
+                        d(self.plugin);
+                    }
+                    return Err(e);
+                }
+            };
+            let parent = clap_window {
+                api: x11,
+                specific: clap_window_handle { x11: window.id() },
+            };
+            if !gui.set_parent.is_some_and(|f| f(self.plugin, &parent)) {
+                if let Some(d) = gui.destroy {
+                    d(self.plugin);
+                }
+                return Err("the plugin editor could not be placed in its window".into());
+            }
+            if let Some(show) = gui.show {
+                show(self.plugin);
+            }
+            self.host().gui_closed.store(false, Ordering::Release);
+            self.editor = Some(window);
+        }
+        Ok(())
+    }
+
     fn parameter_changed(&mut self, _key: &str, _value: f32) {
         if let Some(store) = &mut self.store {
             store.dirty = true;
@@ -1024,6 +1301,19 @@ impl MainThreadHandle for ClapMain {
                 && let Some(f) = (*self.plugin).on_main_thread
             {
                 f(self.plugin);
+            }
+        }
+        self.run_callbacks();
+        // SAFETY: the host state lives as long as the plugin (see the Send impl).
+        let host = unsafe { &*self.state };
+        if let Some(w) = &mut self.editor {
+            let closed = w.idle() || host.gui_closed.swap(false, Ordering::AcqRel);
+            let resize = host.gui_resize.lock().ok().and_then(|mut r| r.take());
+            if let Some((width, height)) = resize {
+                w.resize(width, height);
+            }
+            if closed {
+                self.close_editor();
             }
         }
         self.checkpoint(false);
