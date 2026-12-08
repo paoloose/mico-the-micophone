@@ -33,8 +33,8 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 ## 3. Plugins: audio and instruments
 
-- [ ] Stereo end to end: keep a plugin's stereo output instead of its first channel; feed
-      stereo inputs from stereo sources.
+- [x] Stereo end to end (it already was: lanes are stereo, stereo plugins keep left and right
+      apart; the docs said otherwise and are fixed). Outputs beyond the first two are not used.
 - [ ] MIDI input: a MIDI device module (PipeWire / ALSA sequencer) with cables to instruments;
       polyphony, pitch bend, CC.
 - [ ] Instruments in every format: CLAP note ports, LV2 atom MIDI ports.

@@ -204,8 +204,10 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 
 ## What Mico supports (and what not)
 
-- Audio effects with 1–8 input and output channels. Your mono mic is copied into every input
-  channel and the first output channel is used.
+- Audio effects with 1–8 input and output channels, in stereo: a stereo plugin gets left and
+  right on its own channels (more inputs alternate left, right) and its first two outputs are
+  kept; a mono plugin gets the average of both sides and its output goes to both. Your mono
+  mic reaches both sides equally.
 - Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
   draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
