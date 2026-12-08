@@ -30,6 +30,8 @@ fn env() -> &'static Env {
                 "mico-fx-host",
                 "-p",
                 "mico-fx-testplugins",
+                "-p",
+                "mico-delay",
             ])
             .current_dir(&root)
             .status()
@@ -40,11 +42,16 @@ fn env() -> &'static Env {
             .unwrap_or_else(|| root.join("target"));
         let dir = std::env::temp_dir().join(format!("mico-fx-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(
-            target.join("debug/libmico_fx_testplugins.so"),
-            dir.join("mico-tests.clap"),
-        )
-        .unwrap();
+        let lib = |name: &str| {
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            target.join(format!("debug/lib{name}.{ext}"))
+        };
+        std::fs::copy(lib("mico_fx_testplugins"), dir.join("mico-tests.clap")).unwrap();
+        std::fs::copy(lib("mico_delay"), dir.join("mico-delay.clap")).unwrap();
         Env {
             exe: target.join("debug/mico-fx-host"),
             dir,
@@ -415,4 +422,41 @@ fn plugins_follow_the_tempo_set_in_mico() {
         "{}",
         out.last().unwrap()
     );
+}
+
+#[test]
+fn a_delay_plays_out_what_it_holds_after_the_input_falls_silent() {
+    // longer than the second of silence after which an idle lane stops waking the host
+    const DELAY_MS: f32 = 1500.0;
+    let mut fx = fx();
+    let id = add(&mut fx, "clap:site.paoloose.apps.mico.delay");
+    let mut d = Driver::new(&fx);
+    assert!(wait_status(
+        &mut fx,
+        &mut d,
+        |s| *s == EffectStatus::Running,
+        5
+    ));
+    fx.set_param(&id, "Time", DELAY_MS).unwrap();
+    d.run_const(&mut fx, 40, 0.0);
+    assert!(fx.stats(0).wet.load(Ordering::Relaxed), "processed audio");
+
+    // a short burst, then silence for longer than the delay plus the idle second
+    let burst = d.run_const(&mut fx, 20, 0.5);
+    let after = d.run_const(&mut fx, 700, 0.0);
+    let out: Vec<f32> = burst.into_iter().chain(after).collect();
+    let at = (DELAY_MS * 48.0) as usize + d.latency();
+    let heard = out[at..at + 20 * 256]
+        .iter()
+        .filter(|x| (**x - 0.5).abs() < 1e-3);
+    assert!(
+        heard.count() > 19 * 256,
+        "the burst comes out {DELAY_MS} ms later"
+    );
+    assert!(
+        out[..at - 256].iter().all(|x| x.abs() < 1e-6),
+        "and not before"
+    );
+    // then, with nothing left to play, the lane rests
+    assert!(!fx.stats(0).wet.load(Ordering::Relaxed), "idle afterwards");
 }

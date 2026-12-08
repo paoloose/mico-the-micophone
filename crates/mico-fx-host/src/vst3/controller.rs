@@ -260,6 +260,7 @@ impl Controller {
                     };
                     Some((
                         ParamInfo {
+                            slider_max: None,
                             key: info.id.to_string(),
                             name: utf16(&info.title),
                             min: 0.0,

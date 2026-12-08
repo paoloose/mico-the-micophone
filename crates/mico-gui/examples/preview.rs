@@ -181,6 +181,7 @@ impl Fake {
 
 fn param(key: &str, name: &str, min: f32, max: f32, unit: &str, kind: ParamKind) -> ParamInfo {
     ParamInfo {
+        slider_max: None,
         key: key.into(),
         name: name.into(),
         min,

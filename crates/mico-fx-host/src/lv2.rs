@@ -672,6 +672,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                         lo
                     };
                     params.push(ParamInfo {
+                        slider_max: None,
                         key: symbol,
                         name: pname,
                         min: lo,
@@ -790,6 +791,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                     key = uri.clone();
                 }
                 params.push(ParamInfo {
+                    slider_max: None,
                     key,
                     name: if label.is_empty() {
                         short_key(&uri)

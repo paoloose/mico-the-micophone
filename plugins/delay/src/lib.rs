@@ -1,9 +1,13 @@
 //! A stereo buffer that plays each input frame once, after the configured delay.
+//!
+//! The buffer is sized for the longest delay but allocated zeroed, so the system only
+//! commits memory for the part a shorter delay actually uses.
 
 use mico_clap::{Info, Param, Plugin, export_clap};
 
 const MIN_MS: f64 = 10.0;
-const MAX_MS: f64 = 5000.0;
+/// Ten minutes. Mico's window slides up to five seconds; longer delays are typed.
+const MAX_MS: f64 = 600_000.0;
 const DEFAULT_MS: f64 = 250.0;
 
 pub struct Delay {
@@ -37,6 +41,7 @@ impl Plugin for Delay {
     fn new(sample_rate: f32, _max_frames: u32) -> Self {
         let samples_per_ms = f64::from(sample_rate) / 1000.0;
         Self {
+            // zeroed: untouched pages stay uncommitted
             buffer: vec![[0.0; 2]; (MAX_MS * samples_per_ms).ceil().max(1.0) as usize],
             samples_per_ms,
             frames: (DEFAULT_MS * samples_per_ms).round().max(1.0) as usize,
@@ -81,6 +86,11 @@ impl Plugin for Delay {
         }
     }
 
+    /// What is still in the buffer plays out after the input falls silent.
+    fn tail(&self) -> u32 {
+        u32::try_from(self.frames).unwrap_or(u32::MAX)
+    }
+
     fn reset(&mut self) {
         self.cursor = 0;
         self.buffered = 0;
@@ -96,7 +106,12 @@ mod tests {
     #[test]
     fn buffers_one_copy_at_the_selected_delay_without_leaking_old_audio() {
         let mut plugin = Delay::new(48_000.0, 4096);
-        for (time_ms, delay_frames) in [(250.0, 12_000), (2345.125, 112_566), (5000.0, 240_000)] {
+        for (time_ms, delay_frames) in [
+            (250.0, 12_000),
+            (2345.125, 112_566),
+            (5000.0, 240_000),
+            (100_000.0, 4_800_000),
+        ] {
             plugin.set_param(0, time_ms);
             // Old projects may still have the old feedback and mix parameter keys.
             plugin.set_param(1, 50.0);
@@ -119,6 +134,7 @@ mod tests {
             assert!(left[..delay_frames].iter().all(|&sample| sample == 0.0));
             assert_eq!(left[delay_frames], 1.0);
             assert!(left[delay_frames + 1..].iter().all(|&sample| sample == 0.0));
+            assert_eq!(plugin.tail() as usize, delay_frames);
         }
     }
 }

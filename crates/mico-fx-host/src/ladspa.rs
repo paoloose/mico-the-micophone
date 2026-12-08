@@ -169,6 +169,7 @@ unsafe fn ports(d: &Descriptor) -> Ports {
                     ParamKind::Float
                 };
                 p.params.push(ParamInfo {
+                    slider_max: None,
                     key: i.to_string(),
                     name,
                     min: lo,

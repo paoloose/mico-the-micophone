@@ -37,6 +37,7 @@ use clap_sys::ext::params::{
     clap_plugin_params,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::host::clap_host;
 use clap_sys::id::{CLAP_INVALID_ID, clap_id};
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
@@ -84,6 +85,11 @@ pub trait Plugin: Sized + Send + 'static {
     /// Processes `inputs` into `outputs` (same channel count and length).
     fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]);
     fn latency(&self) -> u32 {
+        0
+    }
+    /// Frames of output that may follow silent input (a delay's buffer, a reverb's decay);
+    /// `u32::MAX` for endless. Hosts keep processing that long after the input falls silent.
+    fn tail(&self) -> u32 {
         0
     }
     fn reset(&mut self) {}
@@ -544,10 +550,15 @@ unsafe extern "C" fn latency_get<P: Plugin>(p: *const clap_plugin) -> u32 {
     inst::<P>(p).dsp.as_ref().map_or(0, |d| d.latency())
 }
 
+unsafe extern "C" fn tail_get<P: Plugin>(p: *const clap_plugin) -> u32 {
+    inst::<P>(p).dsp.as_ref().map_or(0, |d| d.tail())
+}
+
 struct Exts {
     params: clap_plugin_params,
     ports: clap_plugin_audio_ports,
     latency: clap_plugin_latency,
+    tail: clap_plugin_tail,
     state: clap_plugin_state,
     note_ports: clap_plugin_note_ports,
 }
@@ -626,6 +637,9 @@ impl<P: Plugin> HasExts for P {
         latency: clap_plugin_latency {
             get: Some(latency_get::<P>),
         },
+        tail: clap_plugin_tail {
+            get: Some(tail_get::<P>),
+        },
         state: clap_plugin_state {
             save: Some(state_save::<P>),
             load: Some(state_load::<P>),
@@ -651,6 +665,8 @@ unsafe extern "C" fn get_extension<P: Plugin>(
         (&e.ports as *const clap_plugin_audio_ports).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&e.latency as *const clap_plugin_latency).cast()
+    } else if id == CLAP_EXT_TAIL {
+        (&e.tail as *const clap_plugin_tail).cast()
     } else if id == CLAP_EXT_NOTE_PORTS && P::INSTRUMENT {
         (&e.note_ports as *const clap_plugin_note_ports).cast()
     } else if id == CLAP_EXT_STATE && P::HAS_STATE {

@@ -189,7 +189,11 @@ impl MicoApp {
                 }
                 (_, kind) => {
                     ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(60.0);
-                    let mut s = egui::Slider::new(&mut v, p.min..=p.max).trailing_fill(true);
+                    // a typed value may go past the slider's end, up to the real maximum
+                    let end = p.slider_max.unwrap_or(p.max).clamp(p.min, p.max);
+                    let mut s = egui::Slider::new(&mut v, p.min..=end)
+                        .trailing_fill(true)
+                        .clamping(egui::SliderClamping::Never);
                     if kind == ParamKind::Int || kind == ParamKind::Enum {
                         s = s.integer();
                     }
@@ -219,6 +223,7 @@ impl MicoApp {
                     if editable_time {
                         r = r.on_hover_text("Click the value to type a time in milliseconds");
                     }
+                    v = v.clamp(p.min, p.max);
                     changed = r.changed();
                     release = r.drag_stopped() || (r.changed() && !r.dragged());
                 }

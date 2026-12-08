@@ -94,6 +94,9 @@ struct LaneStatus {
     out_base: AtomicU64,
     /// Latency of the lane's plugins in frames (the ones that are on).
     chain_latency: AtomicU32,
+    /// Frames the lane's plugins may still play after their input falls silent
+    /// (`u32::MAX`: endless).
+    chain_tail: AtomicU32,
 }
 
 const fn align64(n: usize) -> usize {
@@ -441,6 +444,15 @@ impl<'a> Lane<'a> {
     /// Latency of the lane's plugins, in frames (the bridge's own delay excluded).
     pub fn chain_latency(&self) -> u32 {
         self.h.status.0.chain_latency.load(Ordering::Acquire)
+    }
+
+    pub fn set_chain_tail(&self, frames: u32) {
+        self.h.status.0.chain_tail.store(frames, Ordering::Relaxed);
+    }
+
+    /// How long the lane's plugins may still sound after silent input, in frames.
+    pub fn chain_tail(&self) -> u32 {
+        self.h.status.0.chain_tail.load(Ordering::Relaxed)
     }
 }
 

@@ -138,6 +138,7 @@ fn harness_with(app: MicoApp, size: egui::Vec2) -> Harness<'static, MicoApp> {
 /// Mico's Input Sensitivity, as the daemon describes an instance of it.
 fn gate(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
     let p = |key: &str, name: &str, min: f32, max: f32, kind| ParamInfo {
+        slider_max: None,
         key: key.into(),
         name: name.into(),
         min,

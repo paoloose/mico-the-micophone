@@ -75,6 +75,10 @@ pub struct ParamInfo {
     /// Logarithmic scale (frequencies, times).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log: bool,
+    /// The end of the slider when the useful range is much smaller than the allowed one
+    /// (a delay time): dragging stays there, a typed value may go up to `max`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slider_max: Option<f32>,
 }
 
 /// A read-only value a plugin reports (LV2 / LADSPA output control ports).

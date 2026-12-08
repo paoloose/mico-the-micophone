@@ -16,6 +16,12 @@ pub trait Effect: Send {
     /// Latency in samples.
     fn latency(&self) -> u32;
 
+    /// Samples of output that may follow silent input (a delay's buffer, a reverb's decay);
+    /// `u32::MAX` for endless. Audio thread; may change with parameters. Unknown is 0.
+    fn tail(&self) -> u32 {
+        0
+    }
+
     /// Sets parameter `index` (of `info().params`). Audio thread; takes effect from the next
     /// `process` call.
     fn set_param(&mut self, index: usize, value: f32);

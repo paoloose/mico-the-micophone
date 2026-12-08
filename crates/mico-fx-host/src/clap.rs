@@ -42,6 +42,7 @@ use clap_sys::ext::posix_fd_support::{
     clap_plugin_posix_fd_support,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::ext::timer_support::{
     CLAP_EXT_TIMER_SUPPORT, clap_host_timer_support, clap_plugin_timer_support,
@@ -534,6 +535,7 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
             ids.push(pi.id);
             values.push(cur as f32);
             params.push(ParamInfo {
+                slider_max: None,
                 key: pi.id.to_string(),
                 name: cbuf(&pi.name),
                 min,
@@ -918,6 +920,15 @@ impl Effect for ClapEffect {
 
     fn latency(&self) -> u32 {
         self.latency
+    }
+
+    fn tail(&self) -> u32 {
+        let t = self.ext(CLAP_EXT_TAIL).cast::<clap_plugin_tail>();
+        // SAFETY: `get` may be called on the audio thread of an active plugin.
+        unsafe { t.as_ref() }
+            .and_then(|t| t.get)
+            .filter(|_| self.active)
+            .map_or(0, |get| unsafe { get(self.inst.plugin) })
     }
 
     fn set_param(&mut self, index: usize, value: f32) {
