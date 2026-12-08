@@ -545,6 +545,18 @@ pub struct Meters {
     /// Routing ports whose levels cannot be read from the mix and effect meters.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub ports: std::collections::BTreeMap<mico_graph::Endpoint, MeterPair>,
+    /// Each running LFO and Envelope Follower, keyed by node ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub modulators: std::collections::BTreeMap<String, ModulatorMeter>,
+}
+
+/// What a modulator does now.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct ModulatorMeter {
+    /// An LFO's place in its cycle (0..1, phase offset included), a Follower's envelope (0..1).
+    pub phase: f32,
+    /// The value it gives its control now, in the control's units.
+    pub value: f32,
 }
 
 /// Daemon → client replies.

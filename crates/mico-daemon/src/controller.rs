@@ -475,6 +475,7 @@ impl Controller {
                         .map(|(port, level)| (port.clone(), pair(level)))
                         .collect(),
                     limiter_gr_db: m.limiter_gr_db,
+                    modulators: self.routing.modulator_meters(),
                     effects: self
                         .fx
                         .as_ref()

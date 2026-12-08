@@ -1735,6 +1735,8 @@ fn an_lfo_moves_a_plugin_control_and_lets_go_when_off() {
         },
         rate_hz: 2.0,
         shape: mico_graph::LfoShape::Square,
+        phase: 0.0,
+        skew: 0.5,
     });
     c.request(Request::ApplyGraph {
         base_revision: g.revision,

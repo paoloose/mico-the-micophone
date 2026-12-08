@@ -153,6 +153,8 @@ impl MicoApp {
                 target: Default::default(),
                 rate_hz: 1.0,
                 shape: Default::default(),
+                phase: 0.0,
+                skew: 0.5,
             },
             "LFO",
             "moves a plugin control back and forth",

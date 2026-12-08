@@ -142,13 +142,24 @@ impl MicoApp {
         let mut changed = false;
         let mut release = false;
         let compact = ui.available_width() < 280.0;
+        // a control an LFO or Follower moves is theirs: locked, showing the moving value
+        let moved = self.moved_by(&id, &p.key);
+        if let Some(m) = &moved
+            && let Some(live) = self.meters.modulators.get(&m.id)
+        {
+            v = live.value;
+        }
+        let hinted = self.patch.hint_param_shown.as_ref() == Some(&(id.clone(), p.key.clone()));
         let label = RichText::new(&p.name).color(theme::DIM);
         if compact {
             ui.label(label.clone());
         }
-        ui.horizontal(|ui| {
+        let row = ui.horizontal(|ui| {
             if !compact {
                 crate::app::field_label(ui, label);
+            }
+            if moved.is_some() {
+                ui.disable();
             }
             match (&p.widget, p.kind) {
                 (Some(Widget::Threshold), _) => {
@@ -228,6 +239,34 @@ impl MicoApp {
                 }
             }
         });
+        if hinted {
+            ui.painter().rect_stroke(
+                row.response.rect.expand(2.0),
+                theme::RADIUS,
+                egui::Stroke::new(2.0, theme::ACCENT),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if let Some(m) = &moved {
+            let name = self.title(m);
+            let r = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(format!("moved by {name}"))
+                            .size(11.0)
+                            .color(theme::Category::Utilities.color()),
+                    )
+                    .sense(egui::Sense::click()),
+                )
+                .on_hover_text(format!(
+                    "{name} moves this control; turn it off or point it elsewhere to set it \
+                     by hand. Click to select {name}."
+                ));
+            if r.clicked() {
+                self.patch.selected = [m.id.clone()].into();
+            }
+            return;
+        }
         if changed || release {
             if let Some(x) = self.fx.effects[e_idx].values.get_mut(p_idx) {
                 *x = v;

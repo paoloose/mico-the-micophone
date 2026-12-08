@@ -115,6 +115,8 @@ impl Fake {
                     },
                     rate_hz: 0.5,
                     shape: mico_graph::LfoShape::Triangle,
+                    phase: 0.0,
+                    skew: 0.5,
                 },
             ));
         }
@@ -547,6 +549,18 @@ impl DaemonLink for Fake {
                     meters: vec![],
                 },
             ],
+            modulators: [(
+                "lfo-1".to_string(),
+                mico_ipc::ModulatorMeter {
+                    phase: (t * 0.5).rem_euclid(1.0),
+                    value: -60.0
+                        + 30.0
+                            * mico_graph::LfoShape::Triangle
+                                .at(f64::from((t * 0.5).rem_euclid(1.0)))
+                                as f32,
+                },
+            )]
+            .into(),
             ..Default::default()
         })));
         out

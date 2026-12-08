@@ -67,6 +67,8 @@ pub struct Routing {
     mod_phase: HashMap<String, f64>,
     mod_sent: HashMap<(String, String), f32>,
     mod_at: Option<Instant>,
+    /// What each running modulator does now, for the meters.
+    mod_now: std::collections::BTreeMap<String, mico_ipc::ModulatorMeter>,
 }
 
 impl Routing {
@@ -85,6 +87,8 @@ impl Routing {
             .map(|(e, r)| (e.node.as_str(), r.rms_db[0].max(r.rms_db[1])))
             .collect();
         let mut active = std::collections::HashSet::new();
+        let mut readings: HashMap<String, f64> = HashMap::new();
+        let mut now_state = std::collections::BTreeMap::new();
         for n in &self.graph.nodes {
             let Some(t) = n.kind.mod_target() else {
                 continue;
@@ -97,9 +101,17 @@ impl Routing {
             }
             let state = self.mod_phase.entry(n.id.clone()).or_insert(0.0);
             let x = match &n.kind {
-                NodeKind::Lfo { rate_hz, shape, .. } => {
+                NodeKind::Lfo {
+                    rate_hz,
+                    shape,
+                    phase,
+                    skew,
+                    ..
+                } => {
                     *state = (*state + dt * f64::from(rate_hz.max(0.0))).rem_euclid(1.0);
-                    shape.at(*state)
+                    let at = (*state + f64::from(*phase)).rem_euclid(1.0);
+                    readings.insert(n.id.clone(), at);
+                    shape.skewed(at, f64::from(*skew))
                 }
                 NodeKind::Follower {
                     attack_ms,
@@ -122,11 +134,21 @@ impl Routing {
                     };
                     let k = 1.0 - (-dt * 1000.0 / f64::from(ms.max(1.0))).exp();
                     *state += (target - *state) * k;
+                    readings.insert(n.id.clone(), *state);
                     *state
                 }
                 _ => continue,
             };
             let v = t.min + (t.max - t.min) * x as f32;
+            if let Some(at) = readings.get(&n.id) {
+                now_state.insert(
+                    n.id.clone(),
+                    mico_ipc::ModulatorMeter {
+                        phase: *at as f32,
+                        value: v,
+                    },
+                );
+            }
             let key = (node.clone(), param.clone());
             active.insert(key.clone());
             let step = (t.max - t.min).abs() / 1000.0;
@@ -139,6 +161,7 @@ impl Routing {
                 self.mod_sent.insert(key, v);
             }
         }
+        self.mod_now = now_state;
         let graph = &self.graph;
         self.mod_phase.retain(|id, _| {
             graph
@@ -155,6 +178,13 @@ impl Routing {
             self.mod_sent.remove(&(node.clone(), param.clone()));
             let _ = fx.restore_param(&node, &param);
         }
+    }
+}
+
+impl Routing {
+    /// What each running LFO and Envelope Follower does now.
+    pub fn modulator_meters(&self) -> std::collections::BTreeMap<String, mico_ipc::ModulatorMeter> {
+        self.mod_now.clone()
     }
 }
 
@@ -232,6 +262,7 @@ impl Routing {
             mod_phase: HashMap::new(),
             mod_sent: HashMap::new(),
             mod_at: None,
+            mod_now: Default::default(),
         };
         // the patch exists (it was loaded or saved): the legacy settings can go
         let mut took_over = writable && !created;

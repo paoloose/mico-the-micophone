@@ -297,6 +297,46 @@ fn the_patch_shows_every_node_as_a_module() {
 }
 
 #[test]
+fn a_control_an_lfo_moves_is_locked_until_the_lfo_is_off() {
+    let mock = Mock::default();
+    let mut g = patch();
+    let mut lfo = Node::new(
+        "lfo-1",
+        NodeKind::Lfo {
+            target: mico_graph::ModTarget {
+                target_node: Some("B".into()),
+                target_param: Some("0".into()),
+                min: -60.0,
+                max: -30.0,
+            },
+            rate_hz: 1.0,
+            shape: mico_graph::LfoShape::Sine,
+            phase: 0.0,
+            skew: 0.5,
+        },
+    );
+    g.nodes.push(lfo.clone());
+    let mut h = loaded_with(&mock, 0, g.clone(), vec![]);
+    h.get_by_label("moved by LFO");
+    let locked = |h: &Harness<'static, MicoApp>| {
+        h.query_all(thresholds())
+            .filter(|n| n.accesskit_node().is_disabled())
+            .count()
+    };
+    // Gate 2 is off, so its threshold is disabled too; Gate's is now the LFO's
+    assert_eq!(locked(&h), 2);
+    h.get_by_label("LFO curve");
+    // an LFO that is off lets go
+    lfo.enabled = false;
+    g.nodes.retain(|n| n.id != "lfo-1");
+    g.nodes.push(lfo);
+    mock.push(Incoming::Event(Event::Graph(graph_info(g))));
+    h.run_steps(3);
+    assert!(h.query_by_label("moved by LFO").is_none());
+    assert_eq!(locked(&h), 1);
+}
+
+#[test]
 fn the_light_turns_a_node_off_and_on() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);

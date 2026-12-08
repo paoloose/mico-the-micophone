@@ -72,6 +72,9 @@ impl MicoApp {
         };
         let positions = layout(&graph, &self.desktop.routing);
         self.patch.positions = positions.clone();
+        // hints last one frame: whatever hovers a picker this frame sets them again
+        self.patch.hint = None;
+        self.patch.hint_param_shown = self.patch.hint_param.take();
 
         let mut view = self.patch.view;
         let space = ui.input(|i| i.key_down(egui::Key::Space)) && !ui.ctx().text_edit_focused();
@@ -108,6 +111,7 @@ impl MicoApp {
                     self.module(ui, &graph, node, *p);
                 }
             }
+            self.paint_hint(ui);
             self.port_widgets(ui, &graph, &ports);
             self.selected_cable_controls(ui, &graph, &ports);
             self.paint_wire(ui, &ports);

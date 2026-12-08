@@ -119,6 +119,11 @@ pub(crate) struct Patch {
     pub(crate) cable: Option<String>,
     /// The cable under the pointer (a click there selects it).
     pub(crate) hover_cable: Option<String>,
+    /// The module a picker is about to choose (ringed on the canvas this frame), and the
+    /// control (highlighted in its plugin from the next frame).
+    pub(crate) hint: Option<String>,
+    pub(crate) hint_param: Option<(String, String)>,
+    pub(crate) hint_param_shown: Option<(String, String)>,
     /// The visible part of the canvas (canvas coordinates).
     pub(crate) view: Rect,
     /// A cable being dragged out of a port.
@@ -173,6 +178,9 @@ impl Default for Patch {
             selected: BTreeSet::new(),
             cable: None,
             hover_cable: None,
+            hint: None,
+            hint_param: None,
+            hint_param_shown: None,
             // nothing yet: the canvas fits the modules on its first frame
             view: Rect::ZERO,
             wire: None,
