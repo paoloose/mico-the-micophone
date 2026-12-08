@@ -43,6 +43,9 @@ fn bezier_point(p: &[Pos2; 4], t: f32) -> Pos2 {
     )
 }
 
+/// How close (screen points) a click must be to a cable to pick it.
+const CABLE_PICK: f32 = 12.0;
+
 fn distance_to_bezier(p: &[Pos2; 4], q: Pos2) -> f32 {
     (0..=24)
         .map(|i| bezier_point(p, i as f32 / 24.0).distance(q))
@@ -88,6 +91,16 @@ impl MicoApp {
                 .unwrap_or_default();
             self.paint_grid(ui);
             ports = self.cables_and_ports_layout(&graph, &positions);
+            let hover = ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|p| to_screen.inverse() * p)
+                .filter(|c| !self.patch.rects.values().any(|r| r.contains(*c)));
+            self.patch.hover_cable = hover
+                .filter(|_| self.patch.wire.is_none() && self.patch.lasso.is_none())
+                .and_then(|c| self.cable_near(&graph, &ports, c, to_screen.scaling));
+            if self.patch.hover_cable.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             self.paint_cables(ui, &graph, &ports);
             self.paint_mod_links(ui, &graph);
             for node in &graph.nodes {
@@ -150,12 +163,7 @@ impl MicoApp {
         {
             let c = to_canvas * p;
             // a click near a cable selects it
-            let near = graph.links.iter().find_map(|l| {
-                let a = ports.iter().find(|p| p.output && p.end == l.from)?;
-                let b = ports.iter().find(|p| !p.output && p.end == l.to)?;
-                (distance_to_bezier(&bezier(a.center, b.center), c) < 8.0).then(|| l.id.clone())
-            });
-            self.patch.cable = near;
+            self.patch.cable = self.cable_near(&graph, &ports, c, to_screen.scaling);
             self.patch.selected.clear();
             if self.patch.wire.is_some() {
                 self.patch.wire = None;
@@ -321,6 +329,22 @@ impl MicoApp {
         out
     }
 
+    /// The cable nearest to canvas point `c`, within [`CABLE_PICK`] screen points.
+    fn cable_near(&self, graph: &Graph, ports: &[Port], c: Pos2, zoom: f32) -> Option<String> {
+        let reach = CABLE_PICK / zoom.max(0.05);
+        graph
+            .links
+            .iter()
+            .filter_map(|l| {
+                let a = ports.iter().find(|p| p.output && p.end == l.from)?;
+                let b = ports.iter().find(|p| !p.output && p.end == l.to)?;
+                let d = distance_to_bezier(&bezier(a.center, b.center), c);
+                (d < reach).then(|| (d, l.id.clone()))
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, id)| id)
+    }
+
     fn paint_cables(&self, ui: &Ui, graph: &Graph, ports: &[Port]) {
         let painter = ui.painter();
         for l in &graph.links {
@@ -341,6 +365,7 @@ impl MicoApp {
                 0.0
             };
             let selected = self.patch.cable.as_deref() == Some(&l.id);
+            let hovered = self.patch.hover_cable.as_deref() == Some(&l.id);
             let base = crate::theme::Category::from(a.kind).color();
             let color = if selected {
                 theme::ACCENT
@@ -349,7 +374,16 @@ impl MicoApp {
             } else {
                 theme::mix(theme::mix(theme::CANVAS, base, 0.55), base, lively)
             };
-            let width = if selected { 3.0 } else { 1.8 + 1.6 * lively };
+            let width = if selected {
+                3.0
+            } else {
+                1.8 + 1.6 * lively + if hovered { 1.5 } else { 0.0 }
+            };
+            let color = if hovered && !selected {
+                theme::mix(color, Color32::WHITE, 0.3)
+            } else {
+                color
+            };
             let pts = bezier(a.center, b.center);
             if a.notes {
                 // notes: a dashed cable in the keyboard's color

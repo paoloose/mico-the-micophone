@@ -64,6 +64,8 @@ pub(crate) const ELEMENT: f32 = 30.0;
 pub(crate) fn module_width(kind: &NodeKind) -> f32 {
     match kind {
         k if is_element(k) => ELEMENT,
+        // Mico Delay has one control: no need for a wide module
+        NodeKind::Plugin { plugin, .. } if plugin.ends_with("mico.delay") => 180.0,
         NodeKind::Plugin { .. } => 250.0,
         NodeKind::Vocoder { .. } | NodeKind::Soundboard { .. } => 220.0,
         NodeKind::Note { .. } => 200.0,
@@ -115,6 +117,8 @@ pub(crate) struct Patch {
     retry: Option<u8>,
     pub(crate) selected: BTreeSet<String>,
     pub(crate) cable: Option<String>,
+    /// The cable under the pointer (a click there selects it).
+    pub(crate) hover_cable: Option<String>,
     /// The visible part of the canvas (canvas coordinates).
     pub(crate) view: Rect,
     /// A cable being dragged out of a port.
@@ -168,6 +172,7 @@ impl Default for Patch {
             retry: None,
             selected: BTreeSet::new(),
             cable: None,
+            hover_cable: None,
             // nothing yet: the canvas fits the modules on its first frame
             view: Rect::ZERO,
             wire: None,

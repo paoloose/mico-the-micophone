@@ -285,9 +285,27 @@ impl MicoApp {
         spawn.highlighted = spawn.highlighted.min(entries.len().saturating_sub(1));
         let mut chosen = None;
         let mut close = false;
+        // A fixed size that fits the window: the list never shrinks to what an earlier search
+        // or a spot near the bottom left it (the area remembers its last size).
+        let screen = ctx.content_rect();
+        const HEAD: f32 = 70.0;
+        let list_h = (screen.height() - HEAD - 16.0).clamp(120.0, 420.0);
+        let at = egui::pos2(
+            spawn
+                .screen
+                .x
+                .min(screen.right() - 316.0)
+                .max(screen.left()),
+            spawn
+                .screen
+                .y
+                .min(screen.bottom() - list_h - HEAD - 8.0)
+                .max(screen.top()),
+        );
         egui::Area::new(egui::Id::unique("patch-spawn"))
             .order(egui::Order::Foreground)
-            .fixed_pos(spawn.screen)
+            .fixed_pos(at)
+            .constrain(false)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style())
                     .fill(theme::CARD)
@@ -337,7 +355,9 @@ impl MicoApp {
                             ui.label(RichText::new("Looking for plugins…").color(theme::DIM));
                         }
                         egui::ScrollArea::vertical()
-                            .max_height(360.0)
+                            .min_scrolled_height(list_h)
+                            .max_height(list_h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let mut last = None;
                                 let reveal = std::mem::take(&mut spawn.reveal);
