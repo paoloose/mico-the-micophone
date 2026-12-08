@@ -40,7 +40,7 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [ ] MIDI devices: a module per MIDI input (PipeWire / ALSA sequencer) feeding the same notes
       cables; pitch bend, CC. Needs a MIDI device (or `snd-virmidi`) to verify.
 - [x] CLAP instruments (note ports, polyphonic notes; also in `mico-clap`).
-- [ ] LV2 instruments (atom MIDI input ports).
+- [x] LV2 instruments (notes as MIDI events on the atom input that supports them).
 - [ ] Transport: a tempo / time signature setting; send it to CLAP and LV2 plugins as well.
 
 ## 4. Plugins: reach

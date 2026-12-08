@@ -68,7 +68,7 @@ utilities (**Mixer**, **Gain**, **Pan**, **Meter**, **Note**, **Vocoder**) and o
 modules arrive unconnected where you clicked. Drop a cable on empty space to add a module
 already connected to it, or drop a module onto a cable to insert it there.
 
-**Instruments** (VST3 and CLAP plugins that play notes) are Sources. Add a **Keyboard** and
+**Instruments** (VST3, CLAP and LV2 plugins that play notes) are Sources. Add a **Keyboard** and
 connect its square notes output to an instrument's notes input (notes cables are dashed); then
 click its keys, or select it and play on your computer keyboard (A W S E D F T G Y H U J K O
 L; Z / X change the octave). Several notes play at once.

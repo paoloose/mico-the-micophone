@@ -204,7 +204,8 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 
 ## What Mico supports (and what not)
 
-- Instruments: VST3 and CLAP plugins with a note input and no audio input are **Sources** on
+- Instruments: VST3, CLAP and LV2 plugins with a note (or MIDI) input and no audio input are
+  **Sources** on
   the Patch; their module plays notes (several at once). Cable an instrument into Mico Mic,
   Headphones, an effect or the Vocoder's carrier.
 - Audio effects with 1–8 input and output channels, in stereo: a stereo plugin gets left and
@@ -214,7 +215,7 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 - Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
   draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
-  CV ports get empty buffers. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
+  CV ports get empty buffers; notes go to the atom input that supports MIDI events. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
   (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
   extension) show up as "cannot use: needs LV2 feature …".

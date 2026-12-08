@@ -115,6 +115,7 @@ lilv_api! {
     lilv_state_new_from_string: fn(P, *mut c_void, *const c_char) -> P;
     lilv_state_restore: fn(P, *mut LilvInstance, *const c_void, *mut c_void, u32, *const *const Lv2Feature) -> ();
     lilv_state_free: fn(P) -> ();
+    lilv_port_supports_event: fn(P, P, P) -> bool;
 }
 
 #[repr(C)]
@@ -403,6 +404,10 @@ fn world() -> Result<&'static Mutex<World>, String> {
                 ("patch_message", format!("{PATCH}Message")),
                 ("supports", format!("{ATOM}supports")),
                 (
+                    "midi_event",
+                    "http://lv2plug.in/ns/ext/midi#MidiEvent".to_string(),
+                ),
+                (
                     "label",
                     "http://www.w3.org/2000/01/rdf-schema#label".to_string(),
                 ),
@@ -521,6 +526,8 @@ struct Described {
     patch: Vec<PatchParam>,
     /// Index (in port order) of the atom input that takes patch messages.
     control_port: Option<usize>,
+    /// Index (in port order) of the atom input that takes MIDI (an instrument's notes).
+    midi_port: Option<usize>,
 }
 
 /// Short key for a parameter URI: the part after the last '#', ':' or '/'.
@@ -580,6 +587,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
         let mut roles = Vec::with_capacity(n);
         let mut control_port: Option<usize> = None;
         let mut control_preferred = false;
+        let mut midi_port: Option<usize> = None;
         let (mut params, mut meters) = (Vec::new(), Vec::new());
         let (mut ins, mut outs) = (0u32, 0u32);
         let mut problem = None;
@@ -684,6 +692,11 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                         }
                         s == node_str(api, u("patch_message"))
                     };
+                    if midi_port.is_none()
+                        && (api.lilv_port_supports_event)(plugin, port, u("midi_event"))
+                    {
+                        midi_port = Some(i);
+                    }
                     // prefer the port meant for control messages; else the first atom input
                     if (control || supports_patch) && !control_preferred {
                         control_port = Some(i);
@@ -818,8 +831,11 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
             }
             (api.lilv_nodes_free)(req);
         }
-        if problem.is_none() && (ins == 0 || outs == 0) {
-            problem = Some("not an audio effect (needs audio input and output)".into());
+        if problem.is_none() && (outs == 0 || (ins == 0 && midi_port.is_none())) {
+            problem = Some(
+                "not an audio effect or instrument (needs an audio output, and an audio or MIDI input)"
+                    .into(),
+            );
         }
         if problem.is_none() && (ins > 8 || outs > 8) {
             problem = Some("too many audio channels".into());
@@ -831,7 +847,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 name,
                 vendor,
                 path,
-                note_input: false,
+                note_input: midi_port.is_some(),
                 native_editor: false,
                 sidechain_inputs: 0,
                 audio_inputs: ins,
@@ -843,6 +859,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
             roles,
             patch,
             control_port,
+            midi_port,
         }
     }
 }
@@ -904,6 +921,28 @@ impl PatchUrids {
 
 /// Writes an atom sequence of `patch:Set` events (one per `(property URID, kind, value)`)
 /// into `buf`. Allocation-free; stops early if the buffer is full.
+/// Appends MIDI note on/off events (at frame 0) to an input sequence already holding events.
+fn append_midi(buf: &mut [u64], midi: u32, notes: &[(u8, u8)]) {
+    // SAFETY: viewing our own u64 buffer as bytes.
+    let b: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len() * 8) };
+    let size = u32::from_ne_bytes(b[0..4].try_into().expect("4 bytes")) as usize;
+    // events start after the atom header (8) and the sequence body header (8), 8-aligned
+    let mut off = (8 + size).next_multiple_of(8);
+    for &(key, velocity) in notes {
+        if off + 24 > b.len() {
+            break;
+        }
+        b[off..off + 8].copy_from_slice(&0i64.to_ne_bytes());
+        b[off + 8..off + 12].copy_from_slice(&3u32.to_ne_bytes());
+        b[off + 12..off + 16].copy_from_slice(&midi.to_ne_bytes());
+        let status = if velocity > 0 { 0x90 } else { 0x80 };
+        b[off + 16..off + 24].copy_from_slice(&[status, key, velocity, 0, 0, 0, 0, 0]);
+        off += 24;
+    }
+    b[0..4].copy_from_slice(&((off - 8) as u32).to_ne_bytes());
+}
+
 fn forge_patch_sets(buf: &mut [u64], u: &PatchUrids, events: &[(u32, AtomKind, f32)]) {
     // SAFETY: viewing our own u64 buffer as bytes.
     let b: &mut [u8] =
@@ -1072,6 +1111,11 @@ pub struct Lv2Effect {
     atoms: Vec<(usize, bool, Box<[u64]>)>,
     /// Index into `atoms` of the port that takes patch messages.
     control_atom: Option<usize>,
+    /// Index into `atoms` of the port that takes MIDI, and the notes for the next block.
+    midi_atom: Option<usize>,
+    notes: Vec<(u8, u8)>,
+    held: [bool; 128],
+    midi_urid: u32,
     _cv: Vec<Box<[f32]>>,
     seq_urid: u32,
     chunk_urid: u32,
@@ -1129,6 +1173,10 @@ impl Lv2Effect {
                 ),
                 atoms: Vec::new(),
                 control_atom: None,
+                midi_atom: None,
+                notes: Vec::with_capacity(64),
+                held: [false; 128],
+                midi_urid: map_uri("http://lv2plug.in/ns/ext/midi#MidiEvent"),
                 _cv: Vec::new(),
                 seq_urid: map_uri(&format!("{ATOM}Sequence")),
                 chunk_urid: map_uri(&format!("{ATOM}Chunk")),
@@ -1177,6 +1225,9 @@ impl Lv2Effect {
                         let p = b.as_mut_ptr().cast();
                         if d.control_port == Some(i) {
                             e.control_atom = Some(e.atoms.len());
+                        }
+                        if d.midi_port == Some(i) {
+                            e.midi_atom = Some(e.atoms.len());
                         }
                         e.atoms.push((i, *r == Role::AtomIn, b));
                         p
@@ -1262,6 +1313,22 @@ impl Effect for Lv2Effect {
         }
     }
 
+    fn play_note(&mut self, pitch: u8, velocity: u8) {
+        let key = pitch.min(127);
+        if self.midi_atom.is_some() && self.notes.len() < self.notes.capacity() {
+            self.notes.push((key, velocity.min(127)));
+            self.held[key as usize] = velocity > 0;
+        }
+    }
+
+    fn release_notes(&mut self) {
+        for key in 0..128u8 {
+            if self.held[key as usize] {
+                self.play_note(key, 0);
+            }
+        }
+    }
+
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], meters: &mut [f32]) {
         let n = input[0].len().min(input[1].len()).min(MAX_BLOCK);
         self.bufs.load([&input[0][..n], &input[1][..n]]);
@@ -1271,6 +1338,12 @@ impl Effect for Lv2Effect {
         {
             forge_patch_sets(&mut self.atoms[k].2, &self.patch_urids, &self.pending);
             self.pending.clear();
+        }
+        if !self.notes.is_empty()
+            && let Some(k) = self.midi_atom
+        {
+            append_midi(&mut self.atoms[k].2, self.midi_urid, &self.notes);
+            self.notes.clear();
         }
         // SAFETY: instance valid, ports connected to buffers of MAX_BLOCK samples.
         unsafe {

@@ -13,7 +13,7 @@ fn lv2_gain_with_atom_port() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("mico-test.lv2");
     std::fs::create_dir(&bundle).unwrap();
-    for f in ["manifest.ttl", "gain.ttl", "latch.ttl"] {
+    for f in ["manifest.ttl", "gain.ttl", "latch.ttl", "synth.ttl"] {
         std::fs::copy(common::lv2_bundle_src().join(f), bundle.join(f)).unwrap();
     }
     std::fs::copy(
@@ -73,4 +73,28 @@ fn lv2_gain_with_atom_port() {
     )
     .unwrap();
     assert!(e.take_main_thread_handle().is_none());
+    drop(e);
+
+    // an LV2 instrument: notes as MIDI on its atom port, several at once
+    let synth = all
+        .iter()
+        .find(|p| p.reference == "lv2:urn:mico:test:synth")
+        .expect("the synth");
+    assert!(synth.note_input && synth.audio_inputs == 0 && synth.unsupported.is_none());
+    let mut e = load("lv2:urn:mico:test:synth", "", &none).unwrap();
+    let peak = |e: &mut dyn mico_fx_host::effect::Effect| {
+        let mut out = [0.0f32; 2048];
+        e.process(&[0.0; 2048], &mut out, &mut []);
+        out.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    };
+    assert_eq!(peak(&mut *e), 0.0);
+    e.play_note(69, 100);
+    e.play_note(76, 100);
+    let two = peak(&mut *e);
+    assert!(two > 0.15, "two notes: {two}");
+    e.play_note(69, 0);
+    let one = peak(&mut *e);
+    assert!((one - 0.1).abs() < 0.01, "one note left: {one}");
+    e.release_notes();
+    assert_eq!(peak(&mut *e), 0.0, "all released");
 }
