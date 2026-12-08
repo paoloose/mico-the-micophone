@@ -6,8 +6,13 @@ Mico for macOS (preview)
    which interrupts sound for a moment.
 3. Open Mico, then pick "Mico Mic" as the microphone in your call app.
 
-If macOS says Mico cannot be opened because it is from an unidentified developer,
-right-click Mico and choose Open (preview builds may not be notarized).
+Preview builds are not notarized by Apple, so macOS refuses them the first time
+("Apple could not verify Mico is free of malware"). To open one anyway:
+  1. Click Done in that message.
+  2. Open System Settings > Privacy & Security, scroll down, and click "Open Anyway"
+     next to the line about Mico. Confirm with your password.
+  The installer package needs the same step. Or, in Terminal, before opening:
+  xattr -dr com.apple.quarantine /Applications/Mico.app "/Volumes/Mico/Install Mico Mic.pkg"
 
 To remove the driver:
   sudo rm -rf "/Library/Audio/Plug-Ins/HAL/Mico Mic.driver"
