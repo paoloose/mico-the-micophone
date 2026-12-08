@@ -39,9 +39,16 @@ macro_rules! lilv_api {
         }
         impl Lilv {
             fn load() -> Result<Lilv, String> {
-                let lib = crate::bundle::lilv_names(crate::bundle::Os::current())
-                    .iter()
-                    // SAFETY: loading a well-known system library.
+                let os = crate::bundle::Os::current();
+                let own = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| crate::bundle::bundled_lilv(os, &exe))
+                    .filter(|p| p.is_file())
+                    .map(std::ffi::OsString::from);
+                let lib = own
+                    .into_iter()
+                    .chain(crate::bundle::lilv_names(os).iter().map(Into::into))
+                    // SAFETY: loading lilv: Mico's own copy or a well-known system library.
                     .find_map(|name| unsafe { Library::new(name) }.ok())
                     .ok_or_else(|| "liblilv is not installed".to_string())?;
                 // SAFETY: symbol types follow lilv.h.

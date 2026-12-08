@@ -73,11 +73,7 @@ impl MicoApp {
             if let Some(log) = &log
                 && ui.button("Open log").on_hover_text(log).clicked()
             {
-                let _ = std::process::Command::new("xdg-open")
-                    .arg(log)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                let _ = crate::open_external(log);
             }
             if ui
                 .button("Copy report")

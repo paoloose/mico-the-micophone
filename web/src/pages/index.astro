@@ -90,7 +90,7 @@ if (import.meta.env.PROD) {
         </form>
         <div class="cards">{picks.map((pick) => {
           const kind = pick.reference.split(':', 1)[0].toUpperCase();
-          const command = pick.download ? 'mico plugin get ' + pick.id : pick.bundled ? 'mico fx add "' + pick.name + '"' : '';
+          const command = pick.downloads?.length ? 'mico plugin get ' + pick.id : pick.bundled ? 'mico fx add "' + pick.name + '"' : '';
           return <article class="pick">
             <div class="pick-meta"><span>{pick.publisher}</span><span class="tag">{kind}</span></div>
             <h3>{pick.name}</h3><p class="description">{pick.description}</p>

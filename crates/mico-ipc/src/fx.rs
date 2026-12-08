@@ -137,21 +137,46 @@ pub struct PluginPick {
     pub bundled: bool,
     #[serde(default)]
     pub sources: Vec<PluginSource>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub download: Option<PluginDownload>,
+    /// Reviewed downloads, at most one per platform.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub downloads: Vec<PluginDownload>,
     #[serde(default)]
     pub presets: Vec<PluginPreset>,
 }
 
-/// A reviewed Linux x86-64 ZIP. Only the named artifact and bundle members are installed.
+impl PluginPick {
+    /// The reviewed download for the platform this runs on.
+    pub fn download(&self) -> Option<&PluginDownload> {
+        self.downloads
+            .iter()
+            .find(|d| d.platform == PluginDownload::THIS_PLATFORM)
+    }
+}
+
+/// A reviewed ZIP for one platform. Only the named artifact and bundle members are installed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginDownload {
+    /// One of [`PluginDownload::PLATFORMS`].
+    pub platform: String,
     pub url: String,
     pub sha256: String,
     pub path: String,
     #[serde(default)]
     pub files: Vec<String>,
+}
+
+impl PluginDownload {
+    /// Platforms a download can be for: x86-64 Linux, and macOS (universal binaries).
+    pub const PLATFORMS: [&str; 2] = ["linux-x86_64", "macos"];
+    /// The platform this build runs on ("other" matches no download).
+    pub const THIS_PLATFORM: &str = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-x86_64"
+    } else {
+        "other"
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

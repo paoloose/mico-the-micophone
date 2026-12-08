@@ -11,10 +11,10 @@ standard formats:
 | **LADSPA** | `$LADSPA_PATH`, `~/.ladspa`, `/usr/lib/ladspa`, `/usr/local/lib/ladspa` |
 | **VST3** | `$VST3_PATH`, `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
 
-On macOS (in progress, not yet run on a Mac) each format has its own folder under
-`~/Library/Audio/Plug-Ins` and `/Library/Audio/Plug-Ins` (`CLAP`, `LV2`, `LADSPA`, `VST3`);
-CLAP and VST3 plugins are bundles whose binary sits in `Contents/MacOS`, and lilv is looked
-for where Homebrew installs it.
+On macOS each format has its own folder under `~/Library/Audio/Plug-Ins` and
+`/Library/Audio/Plug-Ins` (`CLAP`, `LV2`, `LADSPA`, `VST3`); CLAP and VST3 plugins are bundles
+whose binary sits in `Contents/MacOS`. Mico.app ships its own lilv (Homebrew's is the fallback)
+and RNNoise's LADSPA build.
 
 Plus any directory in `MICO_PLUGIN_PATH` (it may hold `.lv2` bundles next to other files). LV2 needs `liblilv` (installed on most desktops
 because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other
@@ -54,9 +54,10 @@ mico plugin get rnnoise-lv2
 mico plugin list
 ```
 
-You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise builds are for Linux
-x86-64. The CLI downloads the publisher's pinned release using curl, verifies its SHA-256
-with sha256sum, and streams the selected files from the ZIP using unzip. Only after those
+You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise picks have reviewed
+builds for x86-64 Linux and macOS (the window's **Install** button does the same). The CLI
+downloads the publisher's pinned release using curl, verifies its SHA-256 with sha256sum
+(shasum on macOS), and streams the selected files from the ZIP using unzip. Only after those
 steps succeed does it replace the managed artifact. A running Mico picks it up automatically.
 Input Sensitivity ships with Mico. Install Compressor Mono using your distribution's LSP
 package so its dependencies match your system.

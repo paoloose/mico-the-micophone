@@ -13,9 +13,12 @@ fn invalid(message: &str) -> io::Error {
 
 fn bundle(name: &OsStr) -> io::Result<bool> {
     match Path::new(name).extension().and_then(OsStr::to_str) {
-        Some("clap" | "so") => Ok(false),
+        // .dylib: LADSPA on macOS
+        Some("clap" | "so" | "dylib") => Ok(false),
         Some("lv2") => Ok(true),
-        _ => Err(invalid("expected a .clap file, .so file, or .lv2 bundle")),
+        _ => Err(invalid(
+            "expected a .clap file, .so or .dylib file, or .lv2 bundle",
+        )),
     }
 }
 

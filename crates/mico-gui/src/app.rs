@@ -85,6 +85,8 @@ pub struct MicoApp {
     allow_close: bool,
     pub(crate) picker: Option<mpsc::Receiver<Option<Vec<PathBuf>>>>,
     pub picker_missing: bool,
+    /// A Mico Pick the CLI is downloading: its name, and how it went.
+    pub(crate) installing: Option<(String, mpsc::Receiver<Result<(), String>>)>,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -198,6 +200,7 @@ impl MicoApp {
             allow_close: false,
             picker: None,
             picker_missing: false,
+            installing: None,
             logo: None,
         }
     }
@@ -276,6 +279,39 @@ impl MicoApp {
             }
             h.push_back((level.rms, level.peak));
         }
+    }
+
+    /// Downloads a reviewed Mico Pick with the CLI (`mico plugin get`), off the UI thread.
+    pub(crate) fn install_pick(&mut self, id: &str, name: &str, ctx: &egui::Context) {
+        if self.installing.is_some() {
+            self.toast("Another plugin is still installing");
+            return;
+        }
+        let mico = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("mico")))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("mico"));
+        let (tx, rx) = mpsc::channel();
+        let (id, ctx) = (id.to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = match std::process::Command::new(mico)
+                .args(["plugin", "get", &id])
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(out) if out.status.success() => Ok(()),
+                Ok(out) => Err(String::from_utf8_lossy(&out.stderr)
+                    .trim()
+                    .trim_start_matches("mico: ")
+                    .to_string()),
+                Err(e) => Err(format!("cannot run mico ({e})")),
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.installing = Some((name.to_string(), rx));
+        self.toast(format!("Installing {name}…"));
     }
 
     pub(crate) fn toast(&mut self, msg: impl Into<String>) {
@@ -407,6 +443,19 @@ impl MicoApp {
             match result {
                 Some(files) => self.import(files),
                 None => self.picker_missing = true,
+            }
+        }
+        if let Some((name, rx)) = &self.installing
+            && let Ok(result) = rx.try_recv()
+        {
+            let name = name.clone();
+            self.installing = None;
+            match result {
+                Ok(()) => {
+                    self.toast(format!("Installed {name}"));
+                    self.link.send(Request::RescanPlugins);
+                }
+                Err(e) => self.toast(format!("Could not install {name}: {e}")),
             }
         }
         self.toasts

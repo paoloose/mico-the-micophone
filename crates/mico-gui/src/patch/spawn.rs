@@ -62,6 +62,8 @@ enum Entry {
     Install {
         name: String,
         url: String,
+        /// The pick's id, when Mico can download it for this computer.
+        pick: Option<String>,
     },
     Application(Application),
 }
@@ -89,6 +91,7 @@ impl Entry {
             Entry::Kind { hint, .. } => (*hint).into(),
             Entry::Plugin { vendor, pick, .. } if *pick => format!("Mico Pick · {vendor}"),
             Entry::Plugin { vendor, .. } => vendor.clone(),
+            Entry::Install { pick: Some(_), .. } => "not installed · click to install".into(),
             Entry::Install { .. } => "not installed · how to install".into(),
             Entry::Application(_) => "application audio".into(),
         }
@@ -221,6 +224,7 @@ impl MicoApp {
                             out.push(Entry::Install {
                                 name: pick.name.clone(),
                                 url: url.to_string(),
+                                pick: pick.download().map(|_| pick.id.clone()),
                             });
                         }
                     }
@@ -360,7 +364,14 @@ impl MicoApp {
                 .layer_id_at(ctx.input(|i| i.pointer.interact_pos().unwrap_or_default()))
                 .is_some_and(|l| l.id == egui::Id::unique("patch-spawn"));
         if let Some(i) = chosen {
-            self.spawn_entry(&spawn, entries[i].clone());
+            match &entries[i] {
+                Entry::Install {
+                    pick: Some(id),
+                    name,
+                    ..
+                } => self.install_pick(id, name, ctx),
+                e => self.spawn_entry(&spawn, e.clone()),
+            }
         } else if !close && !clicked_away {
             self.patch.spawn = Some(spawn);
         }
@@ -374,7 +385,7 @@ impl MicoApp {
             Entry::Kind { kind, .. } => (kind, None),
             Entry::Application(application) => (NodeKind::Application { application }, None),
             Entry::Install { url, .. } => {
-                if let Err(e) = std::process::Command::new("xdg-open").arg(&url).spawn() {
+                if let Err(e) = crate::open_external(&url) {
                     self.toast(format!("Could not open {url}: {e}"));
                 }
                 return;

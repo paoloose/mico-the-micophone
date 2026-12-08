@@ -251,7 +251,7 @@ fn print_picks(list: &PluginList, query: Option<&str>) {
             pick.reference, pick.tested_version
         );
         if installed.is_none() && !list.scanning {
-            if pick.download.is_some() {
+            if pick.download().is_some() {
                 println!("  mico plugin get {}", pick.id);
             }
             for source in &pick.sources {
@@ -1078,7 +1078,7 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
                 for pick in &catalog.picks {
                     let action = if pick.bundled {
                         "included with Mico".into()
-                    } else if pick.download.is_some() {
+                    } else if pick.download().is_some() {
                         format!("mico plugin get {}", pick.id)
                     } else {
                         pick.sources[0].url.clone()

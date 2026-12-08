@@ -300,9 +300,24 @@ impl MicoApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if installed {
                         ui.label(RichText::new("Installed").color(theme::OK));
+                    } else if self
+                        .installing
+                        .as_ref()
+                        .is_some_and(|(n, _)| n == &pick.name)
+                    {
+                        ui.spinner();
+                    } else if pick.download().is_some() {
+                        if ui
+                            .button("Install")
+                            .on_hover_text("Downloads the reviewed build and checks it")
+                            .clicked()
+                        {
+                            let ctx = ui.ctx().clone();
+                            self.install_pick(&pick.id, &pick.name, &ctx);
+                        }
                     } else if let Some(url) = &url {
                         if ui.button("How to install").on_hover_text(url).clicked()
-                            && let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn()
+                            && let Err(e) = crate::open_external(url)
                         {
                             self.toast(format!("Could not open {url}: {e}"));
                         }

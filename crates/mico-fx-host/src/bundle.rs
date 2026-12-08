@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | CLAP | `.clap` file | `.clap` bundle, binary in `Contents/MacOS` |
 //! | VST3 | bundle, `Contents/<arch>-linux/<name>.so` | bundle, binary in `Contents/MacOS` |
-//! | LV2 | bundle (lilv loads it) | the same |
+//! | LV2 | bundle (lilv loads it) | the same (Mico.app ships its own lilv) |
 //! | LADSPA | `.so` file | the same |
 
 use std::path::{Path, PathBuf};
@@ -130,6 +130,15 @@ pub fn binary_path(os: Os, format: PluginFormat, path: &Path) -> Result<PathBuf,
     }
 }
 
+/// The lilv Mico.app ships (`Contents/Frameworks`), for a host binary `exe` in
+/// `Contents/MacOS`. Tried before any other copy.
+pub fn bundled_lilv(os: Os, exe: &Path) -> Option<PathBuf> {
+    match os {
+        Os::MacOs => Some(exe.parent()?.parent()?.join("Frameworks/liblilv-0.0.dylib")),
+        Os::Linux => None,
+    }
+}
+
 /// Library names to try for lilv, most specific first.
 pub fn lilv_names(os: Os) -> &'static [&'static str] {
     match os {
@@ -151,6 +160,16 @@ mod tests {
     fn touch(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b"").unwrap();
+    }
+
+    #[test]
+    fn the_app_s_own_lilv_comes_from_its_frameworks() {
+        let exe = Path::new("/Applications/Mico.app/Contents/MacOS/mico-fx-host");
+        assert_eq!(
+            bundled_lilv(Os::MacOs, exe).unwrap(),
+            Path::new("/Applications/Mico.app/Contents/Frameworks/liblilv-0.0.dylib")
+        );
+        assert_eq!(bundled_lilv(Os::Linux, exe), None);
     }
 
     #[test]
