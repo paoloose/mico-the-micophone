@@ -33,8 +33,8 @@ use objc2_core_foundation::{
 };
 
 use crate::plan::{
-    AGGREGATE_UID_PREFIX, Aggregate, CONSUMERS_PROPERTY, Device, MICO_DEVICE_UID, Snapshot, Span,
-    Transport,
+    AGGREGATE_UID_PREFIX, Aggregate, CONSUMERS_PROPERTY, Device, MICO_DEVICE_UID, OWNER_PROPERTY,
+    Snapshot, Span, Transport,
 };
 
 /// A Core Audio error status.
@@ -236,9 +236,9 @@ pub fn snapshot() -> (Snapshot, Vec<(String, AudioObjectID)>) {
         ids.push((uid, id));
     }
     let default = |sel| get::<AudioObjectID>(SYSTEM, sel, GLOBAL).ok().and_then(uid);
-    // a driver without the property: assume someone records, so the mic is not held shut
+    // unreadable: assume someone records, so the mic is not held shut
     let consumers = mico.map_or(0, |id| {
-        get::<u32>(id, CONSUMERS_PROPERTY, GLOBAL).unwrap_or(1)
+        get_number(id, CONSUMERS_PROPERTY).unwrap_or(1).max(0) as u32
     });
     let snap = Snapshot {
         devices,
@@ -247,6 +247,30 @@ pub fn snapshot() -> (Snapshot, Vec<(String, AudioObjectID)>) {
         consumers,
     };
     (snap, ids)
+}
+
+/// Reads a custom property holding a CFNumber.
+fn get_number(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<i32> {
+    let raw = get::<usize>(object, selector, GLOBAL).ok()? as *mut CFNumber;
+    // SAFETY: custom property-list properties return a +1 reference the caller releases.
+    let n = unsafe { CFRetained::from_raw(NonNull::new(raw)?) };
+    n.as_i32()
+}
+
+/// Tells the driver which process is the daemon, so its own I/O is not counted as an app
+/// recording Mico Mic.
+pub fn claim_driver() {
+    let Some(id) = device_ids()
+        .into_iter()
+        .find(|&id| uid(id).as_deref() == Some(MICO_DEVICE_UID))
+    else {
+        return;
+    };
+    let pid = CFNumber::new_i32(std::process::id() as i32);
+    let ptr: *const CFNumber = &*pid;
+    if let Err(e) = set(id, OWNER_PROPERTY, GLOBAL, ptr) {
+        tracing::warn!(error = %e, "the Mico Mic driver does not take the daemon's pid");
+    }
 }
 
 fn cf_key(key: &CStr) -> CFRetained<CFString> {

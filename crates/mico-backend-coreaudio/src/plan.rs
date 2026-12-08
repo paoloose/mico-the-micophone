@@ -14,11 +14,10 @@ use mico_backend::{
 };
 
 /// The UID of the Mico Mic driver's device (a loopback: what the daemon plays to its output,
-/// apps record from its input). The driver publishes the same string.
-pub const MICO_DEVICE_UID: &str = "mico.virtual-mic";
-
-/// A property of the driver's device: how many apps record Mico Mic (`u32`, global scope).
-pub const CONSUMERS_PROPERTY: u32 = u32::from_be_bytes(*b"mcon");
+/// apps record from its input).
+pub use mico_mic_driver::protocol::DEVICE_UID as MICO_DEVICE_UID;
+/// The driver's count of apps recording Mico Mic, and the daemon's pid it is told.
+pub use mico_mic_driver::protocol::{CONSUMERS_PROPERTY, OWNER_PROPERTY};
 
 /// Prefix of the private aggregate devices the backend creates.
 pub const AGGREGATE_UID_PREFIX: &str = "mico.aggregate.";

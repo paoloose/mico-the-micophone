@@ -79,8 +79,11 @@ Groundwork happens on Linux (there is no Mac to run on yet): every step must pas
       (device choice, aggregate layout) is unit-tested.
 - [x] Files on macOS: `~/Library/Application Support/mico`, `~/Library/Caches/mico`, the
       socket in `$TMPDIR`.
-- [ ] The virtual microphone: an AudioServerPlugIn driver ("Mico Mic") fed by the daemon
-      through shared memory; installer and removal.
+- [x] The virtual microphone (`mico-mic-driver`, written, not yet run): an AudioServerPlugIn
+      loopback device "Mico Mic"; the daemon plays to its output, apps record its input. It
+      counts the apps recording (the daemon's own I/O aside) for on-demand mic opening. Ring,
+      clock, client counting and the property table are unit-tested; the property codes are
+      checked against Apple's constants at compile time.
 - [ ] Application capture through Core Audio process taps (macOS 14.4+).
 - [x] Plugins: macOS folders and bundles for VST3, CLAP, LV2 and LADSPA (`bundle.rs`, tested
       with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv from Homebrew.

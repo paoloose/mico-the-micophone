@@ -240,6 +240,7 @@ fn run(
         reported: Reported::default(),
     };
 
+    crate::hal::claim_driver();
     // the first plan decides whether the backend can start at all
     let (snap, _) = crate::hal::snapshot();
     let started = decide(&state.cfg, &snap)

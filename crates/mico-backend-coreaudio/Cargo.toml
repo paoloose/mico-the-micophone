@@ -14,6 +14,7 @@ rt-check = ["mico-backend/rt-check", "dep:assert_no_alloc"]
 [dependencies]
 mico-backend.workspace = true
 mico-core.workspace = true
+mico-mic-driver = { path = "../mico-mic-driver" }
 thiserror.workspace = true
 tracing.workspace = true
 assert_no_alloc = { workspace = true, optional = true }
