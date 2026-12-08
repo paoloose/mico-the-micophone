@@ -103,7 +103,8 @@ const _: () = {
 type OSStatus = i32;
 type HResult = i32;
 type DriverRef = *mut *const DriverInterface;
-type HostRef = *const *const HostInterface;
+/// `AudioServerPlugInHostRef`: one pointer, straight to the function table.
+type HostRef = *const HostInterface;
 
 /// `CFUUIDBytes`, passed by value.
 #[repr(C)]
@@ -127,6 +128,20 @@ unsafe extern "C" {
     fn CFUUIDGetUUIDBytes(uuid: *const c_void) -> UuidBytes;
     fn CFNumberGetValue(number: *const c_void, kind: isize, out: *mut c_void) -> u8;
 }
+unsafe extern "C" {
+    fn syslog(priority: i32, format: *const std::ffi::c_char, ...);
+}
+
+/// A line in the system log (`log show --predicate 'eventMessage BEGINSWITH "Mico Mic:"'`);
+/// for rare events only, never from the I/O path.
+fn log(message: &str) {
+    let Ok(text) = std::ffi::CString::new(format!("Mico Mic: {message}")) else {
+        return;
+    };
+    // SAFETY: a "%s" format with one NUL-terminated string. 5 is LOG_NOTICE.
+    unsafe { syslog(5, c"%s".as_ptr(), text.as_ptr()) };
+}
+
 /// `kCFNumberSInt32Type`.
 const CF_NUMBER_SINT32: isize = 3;
 
@@ -146,9 +161,19 @@ struct HostInterface {
 struct IoCycleInfo {
     cycle: u64,
     nominal_frames: u32,
+    current_time: AudioTimeStamp,
     input_time: AudioTimeStamp,
     output_time: AudioTimeStamp,
 }
+
+// the header's layout (AudioServerPlugIn.h): a field missing here shifts every time read
+const _: () = {
+    use std::mem::offset_of;
+    assert!(std::mem::size_of::<AudioTimeStamp>() == 64);
+    assert!(offset_of!(IoCycleInfo, current_time) == 16);
+    assert!(offset_of!(IoCycleInfo, input_time) == 80);
+    assert!(offset_of!(IoCycleInfo, output_time) == 144);
+};
 
 #[repr(C)]
 struct DriverInterface {
@@ -315,7 +340,7 @@ fn notify(selectors: &[u32]) {
         .collect();
     // SAFETY: the host interface Core Audio gave `initialize`.
     unsafe {
-        ((**host).properties_changed)(host, model::DEVICE, addrs.len() as u32, addrs.as_ptr())
+        ((*host).properties_changed)(host, model::DEVICE, addrs.len() as u32, addrs.as_ptr())
     };
 }
 
@@ -409,6 +434,10 @@ unsafe extern "C" fn add_device_client(
     }
     // SAFETY: checked non-null; valid for this call.
     let info = unsafe { &*info };
+    log(&format!(
+        "client {} added (pid {})",
+        info.mClientID, info.mProcessID
+    ));
     with_device(|d| d.clients.add(info.mClientID, info.mProcessID));
     0
 }
@@ -423,6 +452,7 @@ unsafe extern "C" fn remove_device_client(
     }
     // SAFETY: as above.
     let id = unsafe { (*info).mClientID };
+    log(&format!("client {id} removed"));
     with_device(|d| d.clients.remove(id));
     notify(&[CONSUMERS_PROPERTY, sel::IS_RUNNING]);
     0
@@ -716,6 +746,7 @@ unsafe extern "C" fn set_property_data(
     if !ok || a.mSelector != OWNER_PROPERTY {
         return kAudioHardwareIllegalOperationError;
     }
+    log(&format!("owner is pid {pid}"));
     with_device(|d| d.clients.set_owner((pid > 0).then_some(pid)));
     notify(&[CONSUMERS_PROPERTY]);
     0
@@ -732,6 +763,7 @@ unsafe extern "C" fn start_io(_: DriverRef, device: u32, client: u32) -> OSStatu
         }
         d.clients.start(client);
     });
+    log(&format!("client {client} started I/O"));
     notify(&[CONSUMERS_PROPERTY, sel::IS_RUNNING]);
     0
 }
@@ -740,6 +772,7 @@ unsafe extern "C" fn stop_io(_: DriverRef, device: u32, client: u32) -> OSStatus
     if device != model::DEVICE {
         return kAudioHardwareBadObjectError;
     }
+    log(&format!("client {client} stopped I/O"));
     with_device(|d| {
         d.clients.stop(client);
         if !d.clients.any_running() {
