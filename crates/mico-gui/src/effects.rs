@@ -105,6 +105,9 @@ fn status_line(e: &EffectInfo) -> Option<(String, Color32)> {
     }
 }
 
+/// Above this many controls, a plugin's controls start folded.
+const MANY_PARAMS: usize = 64;
+
 impl MicoApp {
     fn send_param(&mut self, id: &str, key: &str, value: f32, force: bool) {
         let k = (id.to_string(), key.to_string());
@@ -278,8 +281,10 @@ impl MicoApp {
                     }
                 }
             };
-            if e.native_editor && !e.params.is_empty() {
-                ui.collapsing("Plugin parameters", rows);
+            // a plugin with hundreds of controls (Vital) keeps them folded; the rest show
+            // them in the module
+            if e.params.len() > MANY_PARAMS {
+                ui.collapsing(format!("Plugin parameters ({})", e.params.len()), rows);
             } else {
                 rows(ui);
             }
