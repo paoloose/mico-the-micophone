@@ -12,7 +12,7 @@ Preview builds are not notarized by Apple, so macOS refuses them the first time
   2. Open System Settings > Privacy & Security, scroll down, and click "Open Anyway"
      next to the line about Mico. Confirm with your password.
   The installer package needs the same step. Or, in Terminal, before opening:
-  xattr -dr com.apple.quarantine /Applications/Mico.app "/Volumes/Mico/Install Mico Mic.pkg"
+  xattr -dr com.apple.quarantine /Applications/Mico.app "/Volumes/Mico "*"/Install Mico Mic.pkg"
 
 To remove the driver:
   sudo rm -rf "/Library/Audio/Plug-Ins/HAL/Mico Mic.driver"
