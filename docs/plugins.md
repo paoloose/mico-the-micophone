@@ -204,6 +204,9 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 
 ## What Mico supports (and what not)
 
+- Instruments: VST3 and CLAP plugins with a note input and no audio input are **Sources** on
+  the Patch; their module plays notes (several at once). Cable an instrument into Mico Mic,
+  Headphones, an effect or the Vocoder's carrier.
 - Audio effects with 1–8 input and output channels, in stereo: a stereo plugin gets left and
   right on its own channels (more inputs alternate left, right) and its first two outputs are
   kept; a mono plugin gets the average of both sides and its output goes to both. Your mono

@@ -16,14 +16,16 @@ use std::time::{Duration, Instant};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_header, clap_event_param_value,
-    clap_input_events, clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE,
+    clap_event_header, clap_event_note, clap_event_param_value, clap_input_events,
+    clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
     CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_host_audio_ports, clap_plugin_audio_ports,
 };
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::log::{CLAP_EXT_LOG, clap_host_log, clap_log_severity};
+use clap_sys::ext::note_ports::{CLAP_EXT_NOTE_PORTS, clap_plugin_note_ports};
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY,
     CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_clear_flags, clap_param_info,
@@ -259,8 +261,16 @@ fn make_host(state: *mut HostState) -> Box<clap_host> {
 // ---------------------------------------------------------------------------- event lists
 
 /// Parameter events for one `process` call; preallocated, never grows on the audio thread.
+/// One event of a block: a parameter change or a note.
+#[repr(C)]
+#[derive(Clone, Copy)]
+union Event {
+    param: clap_event_param_value,
+    note: clap_event_note,
+}
+
 struct EventList {
-    events: Vec<clap_event_param_value>,
+    events: Vec<Event>,
 }
 
 unsafe extern "C" fn ev_size(list: *const clap_input_events) -> u32 {
@@ -273,7 +283,10 @@ unsafe extern "C" fn ev_get(list: *const clap_input_events, i: u32) -> *const cl
         let l = &*(*list).ctx.cast::<EventList>();
         l.events
             .get(i as usize)
-            .map_or(ptr::null(), |e| (&e.header) as *const clap_event_header)
+            // SAFETY: both members start with the header.
+            .map_or(ptr::null(), |e| {
+                (&e.param.header) as *const clap_event_header
+            })
     }
 }
 unsafe extern "C" fn out_try_push(
@@ -284,22 +297,47 @@ unsafe extern "C" fn out_try_push(
     true
 }
 
-fn param_event(id: clap_id, value: f64) -> clap_event_param_value {
-    clap_event_param_value {
-        header: clap_event_header {
-            size: std::mem::size_of::<clap_event_param_value>() as u32,
-            time: 0,
-            space_id: CLAP_CORE_EVENT_SPACE_ID,
-            type_: CLAP_EVENT_PARAM_VALUE,
-            flags: 0,
+fn note_event(key: u8, velocity: u8) -> Event {
+    Event {
+        note: clap_event_note {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_note>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: if velocity > 0 {
+                    CLAP_EVENT_NOTE_ON
+                } else {
+                    CLAP_EVENT_NOTE_OFF
+                },
+                flags: 0,
+            },
+            note_id: -1,
+            port_index: 0,
+            channel: 0,
+            key: i16::from(key),
+            velocity: f64::from(velocity) / 127.0,
         },
-        param_id: id,
-        cookie: ptr::null_mut(),
-        note_id: -1,
-        port_index: -1,
-        channel: -1,
-        key: -1,
-        value,
+    }
+}
+
+fn param_event(id: clap_id, value: f64) -> Event {
+    Event {
+        param: clap_event_param_value {
+            header: clap_event_header {
+                size: std::mem::size_of::<clap_event_param_value>() as u32,
+                time: 0,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: id,
+            cookie: ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        },
     }
 }
 
@@ -398,8 +436,15 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
     let latency = unsafe { lat.as_ref() }
         .and_then(|l| l.get)
         .map_or(0, |g| unsafe { g(plugin) });
-    let unsupported = if ins == 0 || outs == 0 {
-        Some("not an audio effect (needs a main audio input and output)".to_string())
+    let np = ext(CLAP_EXT_NOTE_PORTS).cast::<clap_plugin_note_ports>();
+    let note_input = unsafe { np.as_ref() }
+        .and_then(|n| n.count)
+        .is_some_and(|count| unsafe { count(plugin, true) } > 0);
+    let unsupported = if outs == 0 || (ins == 0 && !note_input) {
+        Some(
+            "not an audio effect or instrument (needs an audio output, and an audio or note input)"
+                .to_string(),
+        )
     } else if ins > 8 || outs > 8 {
         Some("too many audio channels".to_string())
     } else {
@@ -412,7 +457,7 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
             name: cstr(d.name),
             vendor: cstr(d.vendor),
             path: path.display().to_string(),
-            note_input: false,
+            note_input,
             native_editor: false,
             sidechain_inputs: 0,
             audio_inputs: ins,
@@ -600,6 +645,8 @@ pub struct ClapEffect {
     steady: i64,
     processing: bool,
     active: bool,
+    /// Keys held down (to release them when the instrument is turned off).
+    held: [bool; 128],
     /// `clap:<id>`, recorded with the saved state.
     reference: String,
     /// Where this instance's state is saved, when it has any to save.
@@ -665,6 +712,7 @@ impl ClapEffect {
             steady: 0,
             processing: false,
             active: false,
+            held: [false; 128],
             reference,
             state_path,
             restored,
@@ -748,6 +796,22 @@ impl Effect for ClapEffect {
         }
     }
 
+    fn play_note(&mut self, pitch: u8, velocity: u8) {
+        let key = pitch.min(127);
+        if self.events.events.len() < self.events.events.capacity() {
+            self.events.events.push(note_event(key, velocity));
+            self.held[key as usize] = velocity > 0;
+        }
+    }
+
+    fn release_notes(&mut self) {
+        for key in 0..128u8 {
+            if self.held[key as usize] {
+                self.play_note(key, 0);
+            }
+        }
+    }
+
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _meters: &mut [f32]) {
         let plugin = self.inst.plugin;
         if !self.processing {
@@ -781,9 +845,14 @@ impl Effect for ClapEffect {
             steady_time: self.steady,
             frames_count: n as u32,
             transport: ptr::null(),
-            audio_inputs: &ins,
+            // instruments have no audio input port
+            audio_inputs: if self.in_ptrs.is_empty() {
+                ptr::null()
+            } else {
+                &ins
+            },
             audio_outputs: &mut outs,
-            audio_inputs_count: 1,
+            audio_inputs_count: u32::from(!self.in_ptrs.is_empty()),
             audio_outputs_count: 1,
             in_events: &self.in_events,
             out_events: &self.out_events,

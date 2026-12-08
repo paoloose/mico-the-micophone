@@ -604,7 +604,7 @@ impl Fx {
             return Err("MIDI note and velocity must be between 0 and 127".into());
         }
         if !e.info.as_ref().is_some_and(|info| info.note_input) {
-            return Err("this plugin is not a VST3 instrument".into());
+            return Err("this plugin is not an instrument (it has no note input)".into());
         }
         if !e.spec.enabled || !matches!(e.status, mico_ipc::EffectStatus::Running) {
             return Err("the instrument is not running".into());

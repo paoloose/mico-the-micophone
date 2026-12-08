@@ -19,14 +19,19 @@ use std::sync::{Arc, Mutex};
 
 pub use clap_sys;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_param_value, clap_input_events,
-    clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
+    CLAP_EVENT_PARAM_VALUE, clap_event_midi, clap_event_note, clap_event_param_value,
+    clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_MONO, CLAP_PORT_STEREO,
     clap_audio_port_info, clap_plugin_audio_ports,
 };
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::note_ports::{
+    CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI, clap_note_port_info,
+    clap_plugin_note_ports,
+};
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED, clap_param_info,
     clap_plugin_params,
@@ -88,6 +93,11 @@ pub trait Plugin: Sized + Send + 'static {
     const HAS_STATE: bool = false;
     /// Called after [`Plugin::new`] with the state the host restored (empty if none).
     fn attach_state(&mut self, _state: StateCell) {}
+
+    /// An instrument: no audio input, a note input instead (see [`Plugin::note`]).
+    const INSTRUMENT: bool = false;
+    /// A note starts (`velocity` > 0, 0..1) or ends (0) at the start of the block.
+    fn note(&mut self, _key: u8, _velocity: f32) {}
 }
 
 /// A plugin's saved state, shared between the plugin and the host. Set it when the state
@@ -287,8 +297,35 @@ fn apply_events<P: Plugin>(i: &mut Instance<P>, ev: *const clap_input_events) {
         let Some(hdr) = (unsafe { h.as_ref() }) else {
             continue;
         };
-        if hdr.space_id != CLAP_CORE_EVENT_SPACE_ID || hdr.type_ != CLAP_EVENT_PARAM_VALUE {
+        if hdr.space_id != CLAP_CORE_EVENT_SPACE_ID {
             continue;
+        }
+        match hdr.type_ {
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
+                let e = unsafe { &*h.cast::<clap_event_note>() };
+                let on = hdr.type_ == CLAP_EVENT_NOTE_ON;
+                if let (Some(d), Ok(key)) = (i.dsp.as_mut(), u8::try_from(e.key)) {
+                    d.note(
+                        key.min(127),
+                        if on { e.velocity.max(1e-3) as f32 } else { 0.0 },
+                    );
+                }
+                continue;
+            }
+            CLAP_EVENT_MIDI => {
+                let e = unsafe { &*h.cast::<clap_event_midi>() };
+                let (status, key, vel) = (e.data[0] & 0xf0, e.data[1] & 0x7f, e.data[2] & 0x7f);
+                if let Some(d) = i.dsp.as_mut() {
+                    match status {
+                        0x90 => d.note(key, f32::from(vel) / 127.0),
+                        0x80 => d.note(key, 0.0),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            CLAP_EVENT_PARAM_VALUE => {}
+            _ => continue,
         }
         let e = unsafe { &*h.cast::<clap_event_param_value>() };
         if let Some(idx) = P::PARAMS.iter().position(|p| p.id == e.param_id) {
@@ -313,22 +350,30 @@ unsafe extern "C" fn process<P: Plugin>(
     let Some(d) = i.dsp.as_mut() else {
         return CLAP_PROCESS_ERROR;
     };
-    if pr.audio_inputs_count < 1 || pr.audio_outputs_count < 1 {
+    if (!P::INSTRUMENT && pr.audio_inputs_count < 1) || pr.audio_outputs_count < 1 {
         return CLAP_PROCESS_ERROR;
     }
     let n = pr.frames_count as usize;
-    // SAFETY: the host provides CHANNELS channels of n frames on port 0.
+    // SAFETY: the host provides CHANNELS channels of n frames on port 0 (outputs, and inputs
+    // for effects).
     unsafe {
-        let ib = &*pr.audio_inputs;
         let ob = &*pr.audio_outputs;
-        let ch = (P::CHANNELS.min(ib.channel_count).min(ob.channel_count)) as usize;
-        let mut ins: [&[f32]; 8] = [&[]; 8];
+        let ch = (P::CHANNELS.min(ob.channel_count)) as usize;
         let mut outs: [&mut [f32]; 8] = Default::default();
-        for c in 0..ch.min(8) {
-            ins[c] = std::slice::from_raw_parts(*ib.data32.add(c), n);
-            outs[c] = std::slice::from_raw_parts_mut(*ob.data32.add(c), n);
+        for (c, o) in outs.iter_mut().enumerate().take(ch.min(8)) {
+            *o = std::slice::from_raw_parts_mut(*ob.data32.add(c), n);
         }
-        d.process(&ins[..ch], &mut outs[..ch]);
+        if P::INSTRUMENT {
+            d.process(&[], &mut outs[..ch]);
+        } else {
+            let ib = &*pr.audio_inputs;
+            let ch = ch.min(ib.channel_count as usize);
+            let mut ins: [&[f32]; 8] = [&[]; 8];
+            for (c, i) in ins.iter_mut().enumerate().take(ch.min(8)) {
+                *i = std::slice::from_raw_parts(*ib.data32.add(c), n);
+            }
+            d.process(&ins[..ch], &mut outs[..ch]);
+        }
     }
     CLAP_PROCESS_CONTINUE
 }
@@ -439,17 +484,37 @@ unsafe extern "C" fn params_flush<P: Plugin>(
     apply_events(inst::<P>(p), ev);
 }
 
-unsafe extern "C" fn ports_count(_p: *const clap_plugin, _input: bool) -> u32 {
-    1
+unsafe extern "C" fn ports_count<P: Plugin>(_p: *const clap_plugin, input: bool) -> u32 {
+    u32::from(!(input && P::INSTRUMENT))
+}
+unsafe extern "C" fn note_ports_count<P: Plugin>(_p: *const clap_plugin, input: bool) -> u32 {
+    u32::from(input && P::INSTRUMENT)
+}
+unsafe extern "C" fn note_ports_get<P: Plugin>(
+    _p: *const clap_plugin,
+    index: u32,
+    input: bool,
+    info: *mut clap_note_port_info,
+) -> bool {
+    if !(input && P::INSTRUMENT && index == 0) {
+        return false;
+    }
+    // SAFETY: the host passes storage for one port.
+    let info = unsafe { &mut *info };
+    info.id = 0;
+    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    copy_str(&mut info.name, "Notes");
+    true
 }
 
 unsafe extern "C" fn ports_get<P: Plugin>(
     _p: *const clap_plugin,
     idx: u32,
-    _input: bool,
+    input: bool,
     out: *mut clap_audio_port_info,
 ) -> bool {
-    if idx != 0 {
+    if idx != 0 || (input && P::INSTRUMENT) {
         return false;
     }
     // SAFETY: host struct.
@@ -476,6 +541,7 @@ struct Exts {
     ports: clap_plugin_audio_ports,
     latency: clap_plugin_latency,
     state: clap_plugin_state,
+    note_ports: clap_plugin_note_ports,
 }
 
 unsafe extern "C" fn state_save<P: Plugin>(
@@ -546,7 +612,7 @@ impl<P: Plugin> HasExts for P {
             flush: Some(params_flush::<P>),
         },
         ports: clap_plugin_audio_ports {
-            count: Some(ports_count),
+            count: Some(ports_count::<P>),
             get: Some(ports_get::<P>),
         },
         latency: clap_plugin_latency {
@@ -555,6 +621,10 @@ impl<P: Plugin> HasExts for P {
         state: clap_plugin_state {
             save: Some(state_save::<P>),
             load: Some(state_load::<P>),
+        },
+        note_ports: clap_plugin_note_ports {
+            count: Some(note_ports_count::<P>),
+            get: Some(note_ports_get::<P>),
         },
     };
 }
@@ -573,6 +643,8 @@ unsafe extern "C" fn get_extension<P: Plugin>(
         (&e.ports as *const clap_plugin_audio_ports).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&e.latency as *const clap_plugin_latency).cast()
+    } else if id == CLAP_EXT_NOTE_PORTS && P::INSTRUMENT {
+        (&e.note_ports as *const clap_plugin_note_ports).cast()
     } else if id == CLAP_EXT_STATE && P::HAS_STATE {
         (&e.state as *const clap_plugin_state).cast()
     } else {

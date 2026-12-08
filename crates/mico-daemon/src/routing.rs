@@ -581,7 +581,6 @@ impl Routing {
                 source: fx
                     .catalog()
                     .find(&spec.plugin)
-                    .filter(|info| info.format == mico_ipc::PluginFormat::Vst3)
                     .map(|info| info.audio_inputs == 0),
                 plugin: spec.plugin,
                 params: spec.params,

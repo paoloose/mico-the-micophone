@@ -5,7 +5,7 @@
 
 use egui::{Pos2, RichText, Ui};
 use mico_graph::{Application, Endpoint, Group, Node, NodeKind};
-use mico_ipc::{PluginFormat, Request};
+use mico_ipc::Request;
 
 use super::Wire;
 use crate::app::MicoApp;
@@ -55,7 +55,6 @@ enum Entry {
         vendor: String,
         instrument: bool,
         sidechain: bool,
-        vst3: bool,
         params: std::collections::BTreeMap<String, f32>,
         pick: bool,
     },
@@ -176,7 +175,6 @@ impl MicoApp {
                 vendor: p.vendor.clone(),
                 instrument: p.audio_inputs == 0,
                 sidechain: p.sidechain_inputs > 0,
-                vst3: p.format == PluginFormat::Vst3,
                 params,
                 pick,
             };
@@ -349,7 +347,6 @@ impl MicoApp {
                 name,
                 instrument,
                 sidechain,
-                vst3,
                 params,
                 ..
             } => {
@@ -368,7 +365,7 @@ impl MicoApp {
                 (
                     NodeKind::Plugin {
                         plugin: reference,
-                        source: vst3.then_some(instrument),
+                        source: Some(instrument),
                         sidechain,
                         params,
                     },

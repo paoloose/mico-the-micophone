@@ -1644,3 +1644,96 @@ fn a_routing_version_1_profile_starts_and_migrates() {
     );
     let _ = d.log();
 }
+
+#[test]
+fn a_clap_instrument_plays_notes_into_mico_mic() {
+    let Some(stack) = stack() else { return };
+    build_effects();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let st = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", "mico-fx-testplugins"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let plugins = stack.dir().join("test-plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::copy(
+        target.join("debug/libmico_fx_testplugins.so"),
+        plugins.join("mico-tests.clap"),
+    )
+    .unwrap();
+    let _mic = stack
+        .fake_mic("test_mic", &sine(MIC_HZ, QUIET_DB, 48_000))
+        .unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                ("MICO_PLUGIN_PATH", plugins.to_str().unwrap()),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, "clap:mico.test.synth");
+    let Response::Effect(synth) = c
+        .request(Request::AddEffect {
+            plugin: "clap:mico.test.synth".into(),
+        })
+        .unwrap()
+    else {
+        panic!("no effect")
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || effect(&mut c, &synth.id).status
+            == mico_ipc::EffectStatus::Running),
+        "{}",
+        d.log()
+    );
+    // an instrument is a source: put it on Mico Mic
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    assert!(g.node(&synth.id).unwrap().kind.is_plugin_source());
+    g.connect(
+        &mico_graph::Endpoint::new(&synth.id, "out"),
+        &mico_graph::Endpoint::new(mico_graph::CALL, "in"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    let note = |pitch: u8, velocity: u8| Request::InstrumentNote {
+        effect: synth.id.clone(),
+        pitch,
+        velocity,
+    };
+    let silent = stack.record("mico_mic", 1.0, false).unwrap();
+    assert!(
+        tone_db(&silent[0][4800..], 440.0) < -60.0,
+        "silent before a note"
+    );
+    c.request(note(69, 100)).unwrap();
+    c.request(note(76, 100)).unwrap();
+    let playing = stack.record("mico_mic", 2.0, false).unwrap();
+    let a4 = tone_db(&playing[0][24_000..], 440.0);
+    let e5 = tone_db(&playing[0][24_000..], 659.26);
+    assert!(
+        a4 > -30.0 && e5 > -30.0,
+        "both notes sound: {a4:.1} / {e5:.1} dB\n{}",
+        d.log()
+    );
+    c.request(note(69, 0)).unwrap();
+    let one = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(tone_db(&one[0][24_000..], 440.0) < -60.0, "A4 released");
+    assert!(tone_db(&one[0][24_000..], 659.26) > -30.0, "E5 still held");
+}

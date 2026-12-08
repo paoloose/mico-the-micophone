@@ -146,3 +146,34 @@ fn clap_state_is_saved_and_restored_for_the_same_plugin_only() {
     assert_eq!(run(&mut *e, &[0.2; 64]).0[0], 0.2);
     e.stop();
 }
+
+#[test]
+fn a_clap_instrument_plays_several_notes_and_releases_them() {
+    let lib = common::testplugins();
+    let mut e = load(
+        "clap:mico.test.synth",
+        lib.to_str().unwrap(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(e.info().note_input && e.info().audio_inputs == 0);
+    assert_eq!(e.info().unsupported, None);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert_eq!(
+        peak(&run(&mut *e, &[0.0; 512]).0),
+        0.0,
+        "silent without notes"
+    );
+    e.play_note(69, 100);
+    let one = peak(&run(&mut *e, &[0.0; 512]).0);
+    assert!((one - 0.1).abs() < 0.01, "one note: {one}");
+    e.play_note(76, 100);
+    let two = peak(&run(&mut *e, &[0.0; 2048]).0);
+    assert!(two > 0.15, "two notes sound together: {two}");
+    e.play_note(69, 0);
+    let after = peak(&run(&mut *e, &[0.0; 512]).0);
+    assert!((after - 0.1).abs() < 0.01, "one note left: {after}");
+    e.release_notes();
+    assert_eq!(peak(&run(&mut *e, &[0.0; 512]).0), 0.0, "all released");
+    e.stop();
+}

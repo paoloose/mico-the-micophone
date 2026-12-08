@@ -6,7 +6,8 @@
 //!   `mico.test.hang` (stops returning from `process` on its 10th block), `mico.test.big`
 //!   (2000 controls, so its scan output is far larger than a pipe buffer, like big real
 //!   bundles such as LSP's), `mico.test.latch` (passes audio until it hears a sample above
-//!   0.5, then stays silent: the latch is plugin state, saved and restored, not a parameter);
+//!   0.5, then stays silent: the latch is plugin state, saved and restored, not a parameter),
+//!   `mico.test.synth` (an instrument: a 0.1 sine per held note, polyphonic);
 //! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
 //! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port) and
 //!   `urn:mico:test:latch` (the CLAP latch, keeping its latch through the LV2 state
@@ -252,7 +253,52 @@ impl Plugin for Latch {
     }
 }
 
-export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big, Latch);
+/// Polyphonic: a 0.1 sine per held note (440 Hz × 2^((key − 69) / 12)), so a test can tell
+/// which notes play from the spectrum.
+pub struct Synth {
+    rate: f32,
+    voices: Vec<(u8, f32)>,
+}
+
+impl Plugin for Synth {
+    const INFO: Info = Info {
+        id: c"mico.test.synth",
+        name: c"Test synth",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test instrument",
+    };
+    const PARAMS: &'static [Param] = &[];
+    const INSTRUMENT: bool = true;
+    fn new(sr: f32, _max: u32) -> Self {
+        Synth {
+            rate: sr,
+            voices: Vec::with_capacity(16),
+        }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn note(&mut self, key: u8, velocity: f32) {
+        self.voices.retain(|(k, _)| *k != key);
+        if velocity > 0.0 && self.voices.len() < self.voices.capacity() {
+            self.voices.push((key, 0.0));
+        }
+    }
+    fn process(&mut self, _i: &[&[f32]], o: &mut [&mut [f32]]) {
+        for x in o[0].iter_mut() {
+            *x = 0.0;
+        }
+        for (key, phase) in &mut self.voices {
+            let step = 440.0 * 2f32.powf((f32::from(*key) - 69.0) / 12.0) / self.rate;
+            for x in o[0].iter_mut() {
+                *x += 0.1 * (*phase * std::f32::consts::TAU).sin();
+                *phase = (*phase + step).fract();
+            }
+        }
+    }
+}
+
+export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big, Latch, Synth);
 
 // ------------------------------------------------------------------------- LADSPA
 
