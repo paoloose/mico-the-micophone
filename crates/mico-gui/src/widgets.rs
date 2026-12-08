@@ -17,6 +17,8 @@ pub(crate) struct ValueBar<'a> {
     unit: &'a str,
     color: Color32,
     default: f32,
+    /// Whole numbers only (a band count): dragging moves freely and lands on whole steps.
+    integer: bool,
 }
 
 impl<'a> ValueBar<'a> {
@@ -30,6 +32,7 @@ impl<'a> ValueBar<'a> {
             unit: "",
             color: theme::ACCENT,
             default: min.max(0.0).min(max),
+            integer: false,
         }
     }
 
@@ -53,6 +56,12 @@ impl<'a> ValueBar<'a> {
         self
     }
 
+    /// Whole numbers only.
+    pub(crate) fn integer(mut self) -> Self {
+        self.integer = true;
+        self
+    }
+
     pub(crate) fn default_value(mut self, v: f32) -> Self {
         self.default = v;
         self
@@ -64,6 +73,8 @@ impl<'a> ValueBar<'a> {
             "off".into()
         } else if self.unit == "dB" {
             format!("{v:.1}")
+        } else if self.integer {
+            format!("{v:.0}")
         } else {
             format!("{v:.2}")
         }
@@ -81,6 +92,7 @@ impl<'a> ValueBar<'a> {
             .trim()
             .trim_start_matches('+');
         let x: f32 = t.parse().ok()?;
+        let x = if self.integer { x.round() } else { x };
         x.is_finite().then(|| x.clamp(self.min, self.max))
     }
 
@@ -95,6 +107,8 @@ impl<'a> ValueBar<'a> {
         };
         if self.unit == "dB" {
             format!("{v:+.1}{unit}")
+        } else if self.integer {
+            format!("{v:.0}{unit}")
         } else {
             format!("{v:.2}{unit}")
         }
@@ -116,7 +130,20 @@ impl<'a> ValueBar<'a> {
         if r.dragged() {
             let fine = ui.input(|i| i.modifiers.shift);
             let dx = r.drag_delta().x / rect.width() * span * if fine { 0.1 } else { 1.0 };
-            v = (v + dx).clamp(self.min, self.max);
+            if self.integer {
+                // follow the pointer unrounded and show the nearest whole step, so slow drags
+                // still get there
+                let raw_id = r.id.with("raw");
+                let raw = ui
+                    .data(|d| d.get_temp::<f32>(raw_id))
+                    .filter(|_| !r.drag_started())
+                    .unwrap_or(v);
+                let raw = (raw + dx).clamp(self.min, self.max);
+                ui.data_mut(|d| d.insert_temp(raw_id, raw));
+                v = raw.round();
+            } else {
+                v = (v + dx).clamp(self.min, self.max);
+            }
         }
         // Ctrl+click resets; double-click (or Enter while focused) types a value
         if r.clicked() && ui.input(|i| i.modifiers.command) {
@@ -135,7 +162,7 @@ impl<'a> ValueBar<'a> {
             typing = Some(self.number(v));
             started = true;
         }
-        let step = span / 100.0;
+        let step = if self.integer { 1.0 } else { span / 100.0 };
         if r.has_focus() {
             // consumed, so the canvas does not also move the module
             ui.input_mut(|i| {

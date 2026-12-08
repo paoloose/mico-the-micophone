@@ -818,13 +818,16 @@ impl MicoApp {
                 VocoderSettings::MIN_BANDS as f32,
                 VocoderSettings::MAX_BANDS as f32,
             )
+            .integer()
             .color(color)
             .show(ui),
             ValueBar::new("Low", &mut low, VocoderSettings::MIN_HZ as f32, 2000.0)
+                .integer()
                 .unit("Hz")
                 .color(color)
                 .show(ui),
             ValueBar::new("High", &mut high, 1000.0, VocoderSettings::MAX_HZ as f32)
+                .integer()
                 .unit("Hz")
                 .color(color)
                 .show(ui),
