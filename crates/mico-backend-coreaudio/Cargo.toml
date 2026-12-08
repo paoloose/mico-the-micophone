@@ -1,0 +1,27 @@
+[package]
+name = "mico-backend-coreaudio"
+description = "Core Audio backend (macOS) for Mico the Micophone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+rt-check = ["mico-backend/rt-check", "dep:assert_no_alloc"]
+
+[dependencies]
+mico-backend.workspace = true
+mico-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+assert_no_alloc = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFString", "CFNumber", "CFArray", "CFDictionary"] }
+
+[lints]
+workspace = true

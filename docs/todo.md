@@ -73,8 +73,12 @@ Groundwork happens on Linux (there is no Mac to run on yet): every step must pas
 - [x] The workspace builds for macOS: portable wake-up (pipe), shared memory (`shm_open`),
       peer checks (`getpeereid`), bundle swaps (`renamex_np`), real-time threads (Mach
       time-constraint policy); PipeWire is Linux-only. Checked by the gate.
-- [ ] Core Audio backend (`micod-coreaudio`): capture and playback streams on chosen devices,
-      device list and hot-plug, the launcher picks it on macOS.
+- [x] Core Audio backend (`micod-coreaudio`, written, not yet run): one private aggregate
+      device clocked by Mico Mic, with the mic and headphones drift-corrected, runs the engine
+      in one callback; devices polled for hot-plug; the launcher picks it on macOS. The plan
+      (device choice, aggregate layout) is unit-tested.
+- [x] Files on macOS: `~/Library/Application Support/mico`, `~/Library/Caches/mico`, the
+      socket in `$TMPDIR`.
 - [ ] The virtual microphone: an AudioServerPlugIn driver ("Mico Mic") fed by the daemon
       through shared memory; installer and removal.
 - [ ] Application capture through Core Audio process taps (macOS 14.4+).

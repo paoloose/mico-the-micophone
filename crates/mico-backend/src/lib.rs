@@ -1,6 +1,6 @@
 //! Backend-independent pieces of the audio I/O layer.
 //!
-//! A backend (PipeWire or PulseAudio) owns three audio streams:
+//! A backend (PipeWire or PulseAudio on Linux, Core Audio on macOS) owns three audio streams:
 //!
 //! - **capture** from the real microphone → [`rt::CaptureSide`] pushes mono samples into a ring;
 //! - **source** published as the virtual microphone → its callback drives [`rt::TickSide`],
@@ -26,6 +26,9 @@ pub use mico_graph::Application;
 pub enum BackendKind {
     PipeWire,
     Pulse,
+    /// macOS.
+    #[serde(rename = "coreaudio")]
+    CoreAudio,
 }
 
 impl BackendKind {
@@ -33,6 +36,7 @@ impl BackendKind {
         match self {
             BackendKind::PipeWire => "pipewire",
             BackendKind::Pulse => "pulse",
+            BackendKind::CoreAudio => "coreaudio",
         }
     }
 }
@@ -69,7 +73,7 @@ pub struct DeviceInfo {
 impl DeviceInfo {
     /// Whether this is a Bluetooth device (adds noticeable latency when used as a monitor).
     pub fn is_bluetooth(&self) -> bool {
-        self.api.starts_with("bluez") || self.name.starts_with("bluez_")
+        self.api.starts_with("bluez") || self.api == "bluetooth" || self.name.starts_with("bluez_")
     }
 }
 

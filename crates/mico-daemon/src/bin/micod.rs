@@ -1,6 +1,6 @@
 //! `micod` launcher: detects the sound server and replaces itself with the matching daemon
-//! variant (`micod-pipewire` or `micod-pulse`). It links no audio library, so it runs even
-//! where one of them is missing.
+//! variant (`micod-pipewire` or `micod-pulse` on Linux, `micod-coreaudio` on macOS). It links
+//! no audio library, so it runs even where one of them is missing.
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use mico_daemon::exit;
 const USAGE: &str = "\
 micod — Mico the Micophone audio daemon
 
-USAGE: micod [--backend auto|pipewire|pulse] [--print-backend] [--cleanup-stale] [--version]
+USAGE: micod [--backend auto|pipewire|pulse|coreaudio] [--print-backend] [--cleanup-stale] [--version]
 
   --backend X       use a specific sound-server backend (default: auto, or $MICO_BACKEND)
   --print-backend   print which backend would be used and why, then exit
@@ -25,8 +25,9 @@ fn parse_backend(s: &str) -> Result<Option<BackendKind>, String> {
         "auto" | "" => Ok(None),
         "pipewire" | "pw" => Ok(Some(BackendKind::PipeWire)),
         "pulse" | "pulseaudio" => Ok(Some(BackendKind::Pulse)),
+        "coreaudio" => Ok(Some(BackendKind::CoreAudio)),
         o => Err(format!(
-            "unknown backend '{o}' (use auto, pipewire or pulse)"
+            "unknown backend '{o}' (use auto, pipewire, pulse or coreaudio)"
         )),
     }
 }
@@ -109,14 +110,21 @@ fn main() {
         println!("{} ({})", decision.backend, decision.reason);
         return;
     }
-    if cleanup && decision.backend == BackendKind::PipeWire {
-        // PipeWire removes a client's objects when it exits; nothing can be left behind.
+    if cleanup
+        && matches!(
+            decision.backend,
+            BackendKind::PipeWire | BackendKind::CoreAudio
+        )
+    {
+        // PipeWire removes a client's objects when it exits, and Core Audio its private
+        // aggregate devices: nothing can be left behind.
         return;
     }
 
     let name = match decision.backend {
         BackendKind::PipeWire => "micod-pipewire",
         BackendKind::Pulse => "micod-pulse",
+        BackendKind::CoreAudio => "micod-coreaudio",
     };
     let Some(path) = find_variant(name) else {
         eprintln!(

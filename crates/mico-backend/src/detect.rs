@@ -24,6 +24,8 @@ pub struct Probe {
     pub libpipewire: Option<(u32, u32, u32)>,
     /// Whether `libpulse.so.0` can be loaded.
     pub libpulse: bool,
+    /// Whether this is macOS, where Core Audio is always the sound server.
+    pub core_audio: bool,
 }
 
 /// Outcome of [`decide`].
@@ -47,6 +49,12 @@ pub fn decide(p: &Probe) -> Result<Decision, String> {
     };
     if let Some(forced) = p.forced {
         return match forced {
+            BackendKind::CoreAudio if !p.core_audio => {
+                Err("Core Audio backend forced, but this is not macOS".into())
+            }
+            BackendKind::PipeWire | BackendKind::Pulse if p.core_audio => Err(format!(
+                "{forced} backend forced, but macOS uses Core Audio"
+            )),
             BackendKind::PipeWire if !p.pipewire_socket => {
                 Err("PipeWire backend forced, but no PipeWire server is running".into())
             }
@@ -65,6 +73,12 @@ pub fn decide(p: &Probe) -> Result<Decision, String> {
             ),
             b => ok(b, "forced by configuration"),
         };
+    }
+    if p.core_audio {
+        return ok(
+            BackendKind::CoreAudio,
+            "Core Audio is the sound server (macOS)",
+        );
     }
     match p.pulse_server.as_deref() {
         // A real PulseAudio daemon serves audio (e.g. Ubuntu 22.04 default). PipeWire may
@@ -151,6 +165,7 @@ pub fn probe_system(forced: Option<BackendKind>) -> Probe {
         pipewire_socket: sys::is_socket(&pipewire_socket(&rt)),
         libpipewire: sys::libpipewire_version(),
         libpulse: sys::can_load(c"libpulse.so.0"),
+        core_audio: cfg!(target_os = "macos"),
     }
 }
 
@@ -263,6 +278,7 @@ mod tests {
             pipewire_socket: pw,
             libpipewire: libpw,
             libpulse,
+            core_audio: false,
         }
     }
 
@@ -329,6 +345,30 @@ mod tests {
         assert_eq!(parse_version("x"), None);
         assert!(Some((0, 3, 49)) >= Some(MIN_PIPEWIRE));
         assert!((1, 0, 0) > MIN_PIPEWIRE);
+    }
+
+    #[test]
+    fn macos_always_uses_core_audio() {
+        let mac = Probe {
+            core_audio: true,
+            ..Probe::default()
+        };
+        assert_eq!(decide(&mac).unwrap().backend, BackendKind::CoreAudio);
+        let forced = |b| Probe {
+            forced: Some(b),
+            ..mac.clone()
+        };
+        assert_eq!(
+            decide(&forced(BackendKind::CoreAudio)).unwrap().backend,
+            BackendKind::CoreAudio
+        );
+        assert!(decide(&forced(BackendKind::PipeWire)).is_err());
+        // and Core Audio is refused elsewhere
+        let linux = Probe {
+            forced: Some(BackendKind::CoreAudio),
+            ..probe(Some("pipewire-pulse"), true, NEW, true)
+        };
+        assert!(decide(&linux).is_err());
     }
 
     #[test]

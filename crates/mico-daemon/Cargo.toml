@@ -9,10 +9,11 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["pipewire"]
+default = ["pipewire", "coreaudio"]
 pipewire = ["dep:mico-backend-pipewire"]
+coreaudio = ["dep:mico-backend-coreaudio"]
 # Abort on any allocation inside the real-time callbacks (used by integration tests).
-rt-check = ["mico-core/rt-check", "mico-backend-pipewire?/rt-check", "dep:assert_no_alloc"]
+rt-check = ["mico-core/rt-check", "mico-backend-pipewire?/rt-check", "mico-backend-coreaudio?/rt-check", "dep:assert_no_alloc"]
 
 [dependencies]
 mico-core.workspace = true
@@ -34,6 +35,9 @@ ulid.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mico-backend-coreaudio = { path = "../mico-backend-coreaudio", optional = true }
+
 [dev-dependencies]
 tempfile.workspace = true
 mico-fx.workspace = true
@@ -47,6 +51,11 @@ path = "src/bin/micod.rs"
 name = "micod-pipewire"
 path = "src/bin/micod-pipewire.rs"
 required-features = ["pipewire"]
+
+[[bin]]
+name = "micod-coreaudio"
+path = "src/bin/micod-coreaudio.rs"
+required-features = ["coreaudio"]
 
 [lints]
 workspace = true

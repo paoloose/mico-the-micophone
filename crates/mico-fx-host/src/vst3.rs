@@ -27,7 +27,7 @@ struct Module {
     exit: ModuleExit,
     /// The CFBundle the module was entered with, released after `bundleExit`.
     #[cfg(target_os = "macos")]
-    bundle: mac::Bundle,
+    _bundle: mac::Bundle,
 }
 
 impl Module {
@@ -65,7 +65,7 @@ impl Module {
             Ok(Self {
                 library,
                 exit,
-                bundle,
+                _bundle: bundle,
             })
         }
     }

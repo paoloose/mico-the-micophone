@@ -1,0 +1,279 @@
+//! The backend thread: answers requests, polls the devices, and rebuilds the aggregate when
+//! the plan changes. Compiles on macOS; has not run on a Mac yet.
+
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use mico_backend::rt::{TickControl, TickSide};
+use mico_backend::{
+    BackendConfig, BackendError, BackendEvent, BackendRequest, DeviceInfo, EventSink,
+};
+use mico_core::engine::EngineRt;
+
+use crate::hal::{AggregateDevice, IoState, Running};
+use crate::plan::{Aggregate, Plan, decide};
+
+/// How often devices are read again (Core Audio has listeners, but a poll is simpler and
+/// device changes are rare).
+const POLL: Duration = Duration::from_millis(500);
+/// How often returned ring halves are freed.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Handle to a running Core Audio backend thread.
+pub struct CoreAudioBackend {
+    tx: mpsc::Sender<BackendRequest>,
+    thread: Option<JoinHandle<Result<(), BackendError>>>,
+}
+
+impl CoreAudioBackend {
+    /// Starts the backend; returns once Mico Mic runs (or why it cannot).
+    pub fn start(
+        cfg: BackendConfig,
+        engine: EngineRt,
+        events: EventSink,
+    ) -> Result<Self, BackendError> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("mico-coreaudio".into())
+            .spawn(move || run(cfg, engine, events, rx, ready_tx))
+            .map_err(|e| BackendError::Connect(e.to_string()))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => match thread.join() {
+                Ok(Err(e)) => Err(e),
+                _ => Err(BackendError::Connect(
+                    "backend thread ended unexpectedly".into(),
+                )),
+            },
+        }
+    }
+
+    pub fn request(&self, r: BackendRequest) -> Result<(), BackendError> {
+        self.tx.send(r).map_err(|_| BackendError::NotRunning)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    pub fn shutdown(mut self) -> Result<(), BackendError> {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> Result<(), BackendError> {
+        let _ = self.tx.send(BackendRequest::Shutdown);
+        match self.thread.take() {
+            Some(t) => t
+                .join()
+                .unwrap_or_else(|_| Err(BackendError::Server("backend thread panicked".into()))),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for CoreAudioBackend {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+/// What was last reported, so events go out on changes only.
+#[derive(Default)]
+struct Reported {
+    devices: Option<Vec<DeviceInfo>>,
+    consumers: Option<u32>,
+    mic: Option<Option<String>>,
+    monitor: Option<Option<String>>,
+}
+
+struct State {
+    cfg: BackendConfig,
+    events: EventSink,
+    tick_ctl: TickControl,
+    /// The tick while no aggregate runs.
+    idle_tick: Option<TickSide>,
+    running: Option<(Running, Aggregate, mico_backend::MicChannelMode)>,
+    reported: Reported,
+}
+
+impl State {
+    fn emit(&self, e: BackendEvent) {
+        (self.events)(e);
+    }
+
+    fn report(&mut self, plan: &Plan, consumers: u32) {
+        if self.reported.devices.as_ref() != Some(&plan.devices) {
+            self.reported.devices = Some(plan.devices.clone());
+            self.emit(BackendEvent::Devices(plan.devices.clone()));
+        }
+        if self.reported.consumers != Some(consumers) {
+            self.reported.consumers = Some(consumers);
+            self.emit(BackendEvent::Consumers(consumers));
+        }
+        let mic = plan.mic.as_ref().map(|d| d.name.clone());
+        if self.reported.mic.as_ref() != Some(&mic) {
+            self.reported.mic = Some(mic);
+            match &plan.mic {
+                Some(d) => self.emit(BackendEvent::MicConnected(d.clone())),
+                None => self.emit(BackendEvent::MicLost {
+                    name: match &self.cfg.mic {
+                        mico_backend::DeviceSelector::Named(n) => Some(n.clone()),
+                        _ => None,
+                    },
+                }),
+            }
+        }
+        let monitor = plan.monitor.as_ref().map(|d| d.name.clone());
+        if self.reported.monitor.as_ref() != Some(&monitor) {
+            self.reported.monitor = Some(monitor);
+            self.emit(BackendEvent::MonitorConnected(plan.monitor.clone()));
+        }
+    }
+
+    /// Stops the running aggregate (if any) and takes the tick back.
+    fn halt(&mut self) {
+        if let Some((running, _, _)) = self.running.take() {
+            let state = running.stop();
+            self.idle_tick = Some(state.tick);
+            // the feeds' other halves come back through the tick and are freed by `collect`
+            self.tick_ctl.clear_mic_feed();
+            self.tick_ctl.clear_monitor_feed();
+        }
+    }
+
+    /// Makes the running aggregate match `plan`.
+    fn apply(&mut self, plan: &Plan) -> Result<(), String> {
+        let current = self.running.as_ref().map(|(_, a, m)| (a, *m));
+        if current == Some((&plan.aggregate, plan.mic_mode)) {
+            return Ok(());
+        }
+        self.halt();
+        let device = AggregateDevice::create(&plan.aggregate, self.cfg.latency_frames)
+            .map_err(|e| format!("cannot create the aggregate device: {e}"))?;
+        let capture = plan
+            .aggregate
+            .mic
+            .is_some()
+            .then(|| self.tick_ctl.new_mic_feed(plan.mic_mode));
+        let monitor = plan
+            .aggregate
+            .monitor
+            .is_some()
+            .then(|| self.tick_ctl.new_monitor_feed());
+        let tick = self
+            .idle_tick
+            .take()
+            .expect("the tick is idle while halted");
+        let io = IoState::new(tick, capture, monitor, &plan.aggregate);
+        match Running::start(device, io) {
+            Ok(running) => {
+                self.running = Some((running, plan.aggregate.clone(), plan.mic_mode));
+                Ok(())
+            }
+            Err((e, io)) => {
+                self.idle_tick = Some(io.tick);
+                self.tick_ctl.clear_mic_feed();
+                self.tick_ctl.clear_monitor_feed();
+                Err(format!("cannot start audio: {e}"))
+            }
+        }
+    }
+
+    fn on_request(&mut self, r: BackendRequest) {
+        match r {
+            BackendRequest::SetMic(s) => self.cfg.mic = s,
+            BackendRequest::SetMonitor(s) => self.cfg.monitor = s,
+            BackendRequest::SetMicChannelMode(m) => self.cfg.mic_channel_mode = m,
+            BackendRequest::SetMicOpen(o) => self.cfg.mic_open = o,
+            BackendRequest::SetApplications(apps) => {
+                if !apps.is_empty() {
+                    tracing::warn!("application capture is not available on macOS yet");
+                }
+                self.cfg.application_sources = apps;
+            }
+            BackendRequest::Refresh => self.reported = Reported::default(),
+            BackendRequest::Shutdown => {}
+        }
+    }
+
+    /// Reads the devices and applies the plan; errors are logged and retried next poll.
+    fn reconcile(&mut self) {
+        let (snap, _) = crate::hal::snapshot();
+        match decide(&self.cfg, &snap) {
+            Ok(plan) => {
+                self.report(&plan, snap.consumers);
+                if let Err(e) = self.apply(&plan) {
+                    tracing::error!(error = %e, "audio setup failed");
+                }
+            }
+            Err(e) => {
+                self.halt();
+                tracing::error!(error = %e, "Mico Mic is unavailable");
+            }
+        }
+    }
+}
+
+fn run(
+    cfg: BackendConfig,
+    engine: EngineRt,
+    events: EventSink,
+    rx: mpsc::Receiver<BackendRequest>,
+    ready: mpsc::Sender<Result<(), BackendError>>,
+) -> Result<(), BackendError> {
+    let (tick, tick_ctl) = mico_backend::rt::tick(engine);
+    let mut state = State {
+        cfg,
+        events,
+        tick_ctl,
+        idle_tick: Some(tick),
+        running: None,
+        reported: Reported::default(),
+    };
+
+    // the first plan decides whether the backend can start at all
+    let (snap, _) = crate::hal::snapshot();
+    let started = decide(&state.cfg, &snap)
+        .map_err(|e| BackendError::Connect(e.to_string()))
+        .and_then(|plan| {
+            state.report(&plan, snap.consumers);
+            state.apply(&plan).map_err(BackendError::Server)
+        });
+    if let Err(e) = started {
+        let _ = ready.send(Err(BackendError::Connect(e.to_string())));
+        return Err(e);
+    }
+    let _ = ready.send(Ok(()));
+    state.emit(BackendEvent::Ready {
+        server: "Core Audio".into(),
+    });
+
+    let mut next_poll = Instant::now() + POLL;
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(BackendRequest::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(r) => {
+                state.on_request(r);
+                next_poll = Instant::now();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        state.tick_ctl.collect();
+        if Instant::now() >= next_poll {
+            state.reconcile();
+            next_poll = Instant::now() + POLL;
+        }
+    }
+    state.halt();
+    state.tick_ctl.collect();
+    Ok(())
+}
