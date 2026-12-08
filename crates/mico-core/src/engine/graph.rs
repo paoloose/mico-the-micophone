@@ -530,7 +530,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: None,
                 });
             }
-            NodeKind::Note { .. } => {}
+            NodeKind::Note { .. } | NodeKind::Keyboard => {}
             NodeKind::Plugin {
                 sidechain: has_sidechain,
                 ..

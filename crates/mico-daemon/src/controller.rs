@@ -807,7 +807,8 @@ impl Controller {
             | Request::SetEffectParam { .. }
             | Request::AddVoiceVocoder { .. }
             | Request::OpenPluginEditor { .. }
-            | Request::InstrumentNote { .. } => Some(self.routing_request(rid, &req)),
+            | Request::InstrumentNote { .. }
+            | Request::KeyboardNote { .. } => Some(self.routing_request(rid, &req)),
             Request::GetSettings => ok(Response::Settings(self.settings())),
             Request::SetSettings { patch } => {
                 use mico_ipc::settings::{MIC_CHANNEL_MODES, MIC_OPEN};

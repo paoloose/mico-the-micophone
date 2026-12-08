@@ -844,3 +844,34 @@ fn a_value_can_be_typed_into_a_level_bar() {
     assert_eq!(patch.gain_db, Some(-12.0));
     assert!(h.query_by_label("Level value").is_none(), "typing ended");
 }
+
+#[test]
+fn a_keyboard_module_sends_notes_from_its_keys() {
+    let mock = Mock::default();
+    let mut g = mico_graph::default_graph();
+    g.nodes.push(Node::new("keys-1", NodeKind::Keyboard));
+    let mut h = loaded_with(&mock, 0, g, vec![]);
+    h.get_by_label("Keyboard module");
+    // tapped as a screen reader would: a short note
+    h.get_by_label("Keyboard C4").click_accesskit();
+    h.run_steps(2);
+    let notes: Vec<_> = mock
+        .sent()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::KeyboardNote {
+                keyboard,
+                pitch,
+                velocity,
+            } => Some((keyboard, pitch, velocity)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("keys-1".to_string(), 60, 100),
+            ("keys-1".to_string(), 60, 0)
+        ]
+    );
+}

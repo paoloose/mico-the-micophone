@@ -443,3 +443,48 @@ fn send_to_headphones_adds_one_cable() {
     assert!(graph.reaches(&source, HEADPHONES));
     assert!(validate(&graph).is_empty());
 }
+
+#[test]
+fn notes_cables_join_a_keyboard_to_instruments_only() {
+    let mut g = default_graph();
+    let keys = g.add_node(NodeKind::Keyboard);
+    let mut synth = Node::new(
+        "synth",
+        NodeKind::Plugin {
+            plugin: "clap:mico.test.synth".into(),
+            source: Some(true),
+            sidechain: false,
+            notes: true,
+            params: Default::default(),
+        },
+    );
+    synth.label = None;
+    g.nodes.push(synth);
+    assert_eq!(g.node("synth").unwrap().kind.inputs()[0].name, "notes");
+    assert_eq!(g.node("synth").unwrap().kind.group(), Group::Sources);
+    g.connect(
+        &Endpoint::new(&keys, "notes"),
+        &Endpoint::new("synth", "notes"),
+    );
+    g.connect(&Endpoint::new("synth", "out"), &Endpoint::new(CALL, "in"));
+    assert!(
+        validate(&g).iter().all(|p| p.severity != Severity::Error),
+        "{:?}",
+        validate(&g)
+    );
+    // notes into a sound input, and sound into a notes input, are refused
+    let mut bad = g.clone();
+    bad.connect(&Endpoint::new(&keys, "notes"), &Endpoint::new(CALL, "in"));
+    assert!(
+        validate(&bad)
+            .iter()
+            .any(|p| p.code == ProblemCode::ChannelMismatch)
+    );
+    let mut bad = g.clone();
+    bad.connect(&Endpoint::new(MIC, "out"), &Endpoint::new("synth", "notes"));
+    assert!(
+        validate(&bad)
+            .iter()
+            .any(|p| p.code == ProblemCode::ChannelMismatch)
+    );
+}

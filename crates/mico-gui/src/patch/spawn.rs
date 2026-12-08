@@ -55,6 +55,7 @@ enum Entry {
         vendor: String,
         instrument: bool,
         sidechain: bool,
+        notes: bool,
         params: std::collections::BTreeMap<String, f32>,
         pick: bool,
     },
@@ -136,6 +137,11 @@ impl MicoApp {
             "Soundboard",
             "plays its own clips",
         ));
+        out.push(kind(
+            NodeKind::Keyboard,
+            "Keyboard",
+            "plays notes on instruments",
+        ));
         out.push(kind(NodeKind::Mix, "Mixer", "sums any number of cables"));
         out.push(kind(NodeKind::gain(), "Gain", "a level"));
         out.push(kind(
@@ -175,6 +181,7 @@ impl MicoApp {
                 vendor: p.vendor.clone(),
                 instrument: p.audio_inputs == 0,
                 sidechain: p.sidechain_inputs > 0,
+                notes: p.note_input,
                 params,
                 pick,
             };
@@ -217,6 +224,10 @@ impl MicoApp {
             return;
         };
         let q = spawn.query.to_lowercase();
+        let wire_notes = match (&spawn.wire, self.patch.graph()) {
+            (Some(w), Some(g)) => port_is_notes(g, &w.from, !w.reversed),
+            _ => false,
+        };
         let entries: Vec<Entry> = self
             .spawn_entries()
             .into_iter()
@@ -227,13 +238,21 @@ impl MicoApp {
                     || group_label(e.group()).to_lowercase().contains(&q)
             })
             .filter(|e| match (&spawn.wire, &spawn.on_cable, e) {
-                // a cable needs something with an input (or, dragged backwards, an output)
-                (Some(w), _, Entry::Kind { kind, .. }) if !w.reversed => !kind.inputs().is_empty(),
-                (Some(w), _, Entry::Kind { kind, .. }) if w.reversed => !kind.outputs().is_empty(),
+                // a cable needs something with a matching input (or, dragged backwards, a
+                // matching output): notes go to instruments, sound to sound
+                (Some(w), _, Entry::Kind { kind, .. }) => {
+                    let ports = if w.reversed {
+                        kind.outputs()
+                    } else {
+                        kind.inputs()
+                    };
+                    ports.iter().any(|p| (p.channels == 0) == wire_notes)
+                }
+                (Some(w), _, Entry::Plugin { .. }) if wire_notes => !w.reversed && plugin_notes(e),
                 (Some(w), _, Entry::Plugin { instrument, .. }) => w.reversed || !instrument,
                 (Some(w), _, Entry::Application(_)) => w.reversed,
                 (_, Some(_), Entry::Kind { kind, .. }) => {
-                    !kind.inputs().is_empty() && !kind.outputs().is_empty()
+                    kind.takes_sound() && !kind.outputs().is_empty()
                 }
                 (_, Some(_), Entry::Plugin { instrument, .. }) => !instrument,
                 (_, Some(_), Entry::Application(_)) => false,
@@ -347,6 +366,7 @@ impl MicoApp {
                 name,
                 instrument,
                 sidechain,
+                notes,
                 params,
                 ..
             } => {
@@ -367,6 +387,7 @@ impl MicoApp {
                         plugin: reference,
                         source: Some(instrument),
                         sidechain,
+                        notes,
                         params,
                     },
                     Some(label),
@@ -379,10 +400,18 @@ impl MicoApp {
         };
         let mut node = Node::new(&id, kind);
         node.label = label;
-        let (first_in, first_out) = (
-            node.kind.inputs().first().map(|p| p.name),
-            node.kind.outputs().first().map(|p| p.name),
-        );
+        // the port of the dragged cable's kind (notes or sound)
+        let wire_notes = spawn
+            .wire
+            .as_ref()
+            .is_some_and(|w| port_is_notes(graph, &w.from, !w.reversed));
+        let pick = |ports: &'static [mico_graph::PortSpec]| {
+            ports
+                .iter()
+                .find(|p| (p.channels == 0) == wire_notes)
+                .map(|p| p.name)
+        };
+        let (first_in, first_out) = (pick(node.kind.inputs()), pick(node.kind.outputs()));
         self.desktop.routing.insert(
             id.clone(),
             NodePos {
@@ -417,6 +446,23 @@ impl MicoApp {
         self.patch.selected = [id].into();
         self.patch.cable = None;
     }
+}
+
+/// Port `end` (an output when `output`) carries notes.
+fn port_is_notes(g: &mico_graph::Graph, end: &Endpoint, output: bool) -> bool {
+    g.node(&end.node).is_some_and(|n| {
+        let ports = if output {
+            n.kind.outputs()
+        } else {
+            n.kind.inputs()
+        };
+        ports.iter().any(|p| p.name == end.port && p.channels == 0)
+    })
+}
+
+/// A plugin entry that takes notes.
+fn plugin_notes(e: &Entry) -> bool {
+    matches!(e, Entry::Plugin { notes: true, .. })
 }
 
 fn entry_row(ui: &mut Ui, e: &Entry, highlighted: bool) -> egui::Response {

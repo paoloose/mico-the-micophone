@@ -82,7 +82,8 @@ pub enum NodeKind {
     /// Stereo playback from a desktop application. Output `out`.
     Application { application: Application },
     /// An effect or instrument plugin run by the effects host. Input `in` (and `sidechain`),
-    /// output `out`; an instrument (`source`) has no inputs.
+    /// output `out`; an instrument (`source`) has no audio input. A plugin that takes notes
+    /// (`notes`) has a `notes` input.
     Plugin {
         /// Plugin reference (`clap:…`, `lv2:…`, `ladspa:…`, `vst3:…`).
         plugin: String,
@@ -91,6 +92,9 @@ pub enum NodeKind {
         source: Option<bool>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sidechain: bool,
+        /// Takes notes (from a Keyboard) on its `notes` input.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notes: bool,
         /// Control values by key. Live changes update these without a new revision.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         params: BTreeMap<String, f32>,
@@ -114,6 +118,9 @@ pub enum NodeKind {
     },
     /// Shows the level of its input. Input `in`.
     Meter,
+    /// Plays notes (an on-screen piano or the computer keyboard). Output `notes`, to
+    /// instruments.
+    Keyboard,
     /// A comment on the canvas. No ports, no sound.
     Note {
         #[serde(default)]
@@ -212,6 +219,7 @@ impl NodeKind {
             plugin: plugin.into(),
             source: None,
             sidechain: false,
+            notes: false,
             params: BTreeMap::new(),
         }
     }
@@ -226,6 +234,7 @@ impl NodeKind {
             NodeKind::Gain { .. } => "Gain",
             NodeKind::Pan { .. } => "Pan",
             NodeKind::Meter => "Meter",
+            NodeKind::Keyboard => "Keyboard",
             NodeKind::Note { .. } => "Note",
             NodeKind::Vocoder { .. } => "Vocoder",
             NodeKind::MicoMic { .. } => "Mico Mic",
@@ -244,6 +253,7 @@ impl NodeKind {
             NodeKind::Gain { .. } => "gain",
             NodeKind::Pan { .. } => "pan",
             NodeKind::Meter => "meter",
+            NodeKind::Keyboard => "keys",
             NodeKind::Note { .. } => "note",
             NodeKind::Vocoder { .. } => "vocoder",
             NodeKind::MicoMic { .. } => CALL,
@@ -253,7 +263,9 @@ impl NodeKind {
 
     pub fn group(&self) -> Group {
         match self {
-            NodeKind::Microphone { .. } | NodeKind::Application { .. } => Group::Inputs,
+            NodeKind::Microphone { .. } | NodeKind::Application { .. } | NodeKind::Keyboard => {
+                Group::Inputs
+            }
             NodeKind::Soundboard { .. } => Group::Sources,
             NodeKind::Plugin { .. } if self.is_plugin_source() => Group::Sources,
             NodeKind::Plugin { .. } | NodeKind::Vocoder { .. } => Group::Effects,
@@ -315,11 +327,18 @@ impl NodeKind {
             channels: 2,
             multi: true,
         };
+        const NOTES: PortSpec = PortSpec {
+            name: "notes",
+            channels: 0,
+            multi: true,
+        };
         match self {
             NodeKind::Microphone { .. }
             | NodeKind::Soundboard { .. }
             | NodeKind::Application { .. }
+            | NodeKind::Keyboard
             | NodeKind::Note { .. } => &[],
+            NodeKind::Plugin { notes: true, .. } if self.is_plugin_source() => &[NOTES],
             NodeKind::Plugin { .. } if self.is_plugin_source() => &[],
             NodeKind::Plugin {
                 sidechain: true, ..
@@ -330,6 +349,7 @@ impl NodeKind {
                     ..IN
                 },
             ],
+            NodeKind::Plugin { notes: true, .. } => &[IN, NOTES],
             NodeKind::Mix | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => &[SUM],
             NodeKind::Vocoder { .. } => &[
                 PortSpec {
@@ -346,6 +366,11 @@ impl NodeKind {
             | NodeKind::Pan { .. }
             | NodeKind::Meter => &[IN],
         }
+    }
+
+    /// Has an input for sound (not only notes).
+    pub fn takes_sound(&self) -> bool {
+        self.inputs().iter().any(|p| p.channels > 0)
     }
 
     /// Output ports. Every output feeds any number of cables.
@@ -368,6 +393,11 @@ impl NodeKind {
             | NodeKind::Pan { .. }
             | NodeKind::Vocoder { .. }
             | NodeKind::Application { .. } => &[OUT],
+            NodeKind::Keyboard => &[PortSpec {
+                name: "notes",
+                channels: 0,
+                multi: true,
+            }],
             NodeKind::Meter
             | NodeKind::Note { .. }
             | NodeKind::MicoMic { .. }
@@ -420,6 +450,7 @@ impl Application {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortSpec {
     pub name: &'static str,
+    /// Audio channels; 0 for a notes port.
     pub channels: u8,
     /// Takes (input) or feeds (output) more than one link.
     pub multi: bool,
@@ -1136,7 +1167,17 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
             ));
             continue;
         };
-        if !(matches!(out_port.channels, 1 | 2) && matches!(in_port.channels, 1 | 2)) {
+        let notes = (out_port.channels == 0, in_port.channels == 0);
+        if notes.0 != notes.1 {
+            out.push(err(
+                C::ChannelMismatch,
+                Some(&to.id),
+                lid,
+                "notes go to an instrument's notes input, and sound to sound inputs".into(),
+            ));
+        } else if !notes.0
+            && !(matches!(out_port.channels, 1 | 2) && matches!(in_port.channels, 1 | 2))
+        {
             out.push(err(
                 C::ChannelMismatch,
                 Some(&to.id),
@@ -1569,7 +1610,10 @@ pub fn chain_move(g: &mut Graph, id: &str, index: usize) -> Result<(), ChainErro
 /// Inserts a new node with an input and an output on cable `link`: `a → b` becomes
 /// `a → node → b`.
 pub fn insert_on_link(g: &mut Graph, link: &str, node: Node) -> Result<(), ChainError> {
-    let ports = (node.kind.inputs().first(), node.kind.outputs().first());
+    let ports = (
+        node.kind.inputs().iter().find(|p| p.channels > 0),
+        node.kind.outputs().iter().find(|p| p.channels > 0),
+    );
     let (Some(input), Some(output)) = ports else {
         return Err(ChainError::Invalid(format!(
             "'{}' needs an input and an output to go on a cable",

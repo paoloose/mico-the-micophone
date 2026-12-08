@@ -390,7 +390,7 @@ impl MicoApp {
             .links
             .iter()
             .any(|l| l.from.node == id || l.to.node == id);
-        if unconnected && !node.kind.inputs().is_empty() && !node.kind.outputs().is_empty() {
+        if unconnected && node.kind.takes_sound() && !node.kind.outputs().is_empty() {
             ui.menu_button("Put on a cable", |ui| {
                 for l in &graph.links {
                     let name = |e: &Endpoint| {
@@ -475,6 +475,7 @@ impl MicoApp {
 
     fn module_body(&mut self, ui: &mut Ui, graph: &Graph, node: &Node) {
         match &node.kind {
+            NodeKind::Keyboard => self.keyboard_body(ui, node),
             NodeKind::Microphone { .. } => {
                 let current = self
                     .status

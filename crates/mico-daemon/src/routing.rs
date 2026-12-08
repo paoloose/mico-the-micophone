@@ -582,6 +582,10 @@ impl Routing {
                     .catalog()
                     .find(&spec.plugin)
                     .map(|info| info.audio_inputs == 0),
+                notes: fx
+                    .catalog()
+                    .find(&spec.plugin)
+                    .is_some_and(|info| info.note_input),
                 plugin: spec.plugin,
                 params: spec.params,
             },
@@ -606,7 +610,7 @@ impl Routing {
                 .find(|n| !taken(n));
         }
         let mut g = self.graph.clone();
-        if node.kind.inputs().is_empty() {
+        if !node.kind.takes_sound() {
             // an instrument: heard in your headphones until it is wired elsewhere
             g.nodes.push(node);
             if g.node(HEADPHONES).is_some() {
@@ -1042,7 +1046,8 @@ pub fn request(
         | Request::SetEffectParam { .. }
         | Request::AddVoiceVocoder { .. }
         | Request::OpenPluginEditor { .. }
-        | Request::InstrumentNote { .. } => {
+        | Request::InstrumentNote { .. }
+        | Request::KeyboardNote { .. } => {
             let Some(fx) = fx else {
                 return Some((
                     ServerEnvelope::err(
@@ -1118,6 +1123,32 @@ fn effect_request(
             let id = find(fx, effect)?;
             fx.instrument_note(&id, *pitch, *velocity)
                 .map_err(|e| refuse(ErrorCode::BadRequest, e))?;
+            Ok(String::new())
+        }
+        Request::KeyboardNote {
+            keyboard,
+            pitch,
+            velocity,
+        } => {
+            let g = &routing.graph;
+            let Some(node) = g.node(keyboard).filter(|n| n.kind == NodeKind::Keyboard) else {
+                return Err(refuse(
+                    ErrorCode::BadRequest,
+                    format!("no Keyboard '{keyboard}' on the patch"),
+                ));
+            };
+            // a Keyboard that is off plays nothing (releases still go through)
+            if node.enabled || *velocity == 0 {
+                let instruments: Vec<String> = g
+                    .links_from(keyboard)
+                    .filter(|l| l.from.port == "notes")
+                    .map(|l| l.to.node.clone())
+                    .collect();
+                for id in instruments {
+                    // an instrument that is off or still loading misses the note
+                    let _ = fx.instrument_note(&id, *pitch, *velocity);
+                }
+            }
             Ok(String::new())
         }
         Request::AddVoiceVocoder { effect } => {

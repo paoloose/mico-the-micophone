@@ -1736,4 +1736,38 @@ fn a_clap_instrument_plays_notes_into_mico_mic() {
     let one = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(tone_db(&one[0][24_000..], 440.0) < -60.0, "A4 released");
     assert!(tone_db(&one[0][24_000..], 659.26) > -30.0, "E5 still held");
+    c.request(note(76, 0)).unwrap();
+
+    // a Keyboard on the patch plays it through a notes cable
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    let keys = g.add_node(mico_graph::NodeKind::Keyboard);
+    g.connect(
+        &mico_graph::Endpoint::new(&keys, "notes"),
+        &mico_graph::Endpoint::new(&synth.id, "notes"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    let key = |pitch: u8, velocity: u8| Request::KeyboardNote {
+        keyboard: keys.clone(),
+        pitch,
+        velocity,
+    };
+    c.request(key(60, 100)).unwrap();
+    let c4 = stack.record("mico_mic", 2.0, false).unwrap();
+    let level = tone_db(&c4[0][24_000..], 261.63);
+    assert!(
+        level > -30.0,
+        "the keyboard's C4 plays: {level:.1} dB\n{}",
+        d.log()
+    );
+    c.request(key(60, 0)).unwrap();
+    let off = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(tone_db(&off[0][24_000..], 261.63) < -60.0, "and stops");
 }

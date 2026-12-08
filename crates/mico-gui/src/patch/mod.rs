@@ -6,6 +6,7 @@
 //! the daemon's reply (or a refusal, which reloads its graph) settles it.
 
 mod canvas;
+mod keyboard;
 mod modules;
 mod spawn;
 
@@ -120,6 +121,8 @@ pub(crate) struct Patch {
     pub(crate) wire_dragging: bool,
     /// An Alt+drag is moving copies (the selection) instead of the module grabbed.
     pub(crate) dragging_copies: bool,
+    /// Keyboard modules' octaves and held notes.
+    pub(crate) keys: HashMap<String, keyboard::Keys>,
     /// The graph before a cable gain started moving.
     pub(crate) cable_drag_base: Option<Graph>,
     /// Where each module is this frame.
@@ -160,6 +163,7 @@ impl Default for Patch {
             gesture: false,
             wire_dragging: false,
             dragging_copies: false,
+            keys: HashMap::new(),
             cable_drag_base: None,
             positions: HashMap::new(),
             to_screen: egui::emath::TSTransform::IDENTITY,

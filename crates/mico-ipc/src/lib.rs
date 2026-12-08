@@ -344,6 +344,13 @@ pub enum Request {
     OpenPluginEditor {
         effect: String,
     },
+    /// A note from Keyboard node `keyboard`, to every instrument its notes cables reach.
+    /// Velocity zero releases. Since 2.1.
+    KeyboardNote {
+        keyboard: String,
+        pitch: u8,
+        velocity: u8,
+    },
     AddVoiceVocoder {
         effect: String,
     },

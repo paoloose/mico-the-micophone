@@ -23,6 +23,8 @@ struct Port {
     output: bool,
     center: Pos2,
     kind: mico_graph::Group,
+    /// Carries notes (to an instrument) rather than sound.
+    notes: bool,
 }
 
 const PORT_R: f32 = 5.0;
@@ -310,6 +312,7 @@ impl MicoApp {
                         output,
                         center: *at + off,
                         kind: n.kind.group(),
+                        notes: p.channels == 0,
                     });
                 }
             }
@@ -347,6 +350,21 @@ impl MicoApp {
             };
             let width = if selected { 3.0 } else { 1.8 + 1.6 * lively };
             let pts = bezier(a.center, b.center);
+            if a.notes {
+                // notes: a dashed cable in the keyboard's color
+                let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+                    pts,
+                    false,
+                    Color32::TRANSPARENT,
+                    Stroke::NONE,
+                );
+                let at: Vec<Pos2> = (0..=48).map(|i| curve.sample(i as f32 / 48.0)).collect();
+                let color = if selected { theme::ACCENT } else { base };
+                for seg in at.windows(2).step_by(2) {
+                    painter.line_segment([seg[0], seg[1]], Stroke::new(2.0, color));
+                }
+                continue;
+            }
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                 pts,
                 false,
@@ -377,16 +395,17 @@ impl MicoApp {
             });
             let active = self.patch.wire.as_ref().is_some_and(|w| w.from == p.end);
             let painter = ui.painter();
-            painter.circle_filled(
-                p.center,
-                PORT_R,
-                if wired || active { color } else { theme::CARD },
-            );
-            painter.circle_stroke(
-                p.center,
-                PORT_R,
-                Stroke::new(if r.hovered() || active { 2.0 } else { 1.2 }, color),
-            );
+            let fill = if wired || active { color } else { theme::CARD };
+            let stroke = Stroke::new(if r.hovered() || active { 2.0 } else { 1.2 }, color);
+            if p.notes {
+                // notes ports are square
+                let sq = Rect::from_center_size(p.center, Vec2::splat(PORT_R * 2.0));
+                painter.rect_filled(sq, 1.0, fill);
+                painter.rect_stroke(sq, 1.0, stroke, egui::StrokeKind::Middle);
+            } else {
+                painter.circle_filled(p.center, PORT_R, fill);
+                painter.circle_stroke(p.center, PORT_R, stroke);
+            }
             if r.hovered() {
                 let side = if p.output {
                     egui::Align2::LEFT_CENTER
@@ -450,8 +469,12 @@ impl MicoApp {
         }
         if let Some(req) = self.patch.edit(|g| {
             g.connect(&from, &to);
-            if g.order().is_err() {
-                // would close a loop: refuse it here instead of in the daemon
+            // a loop, or notes into a sound input (or the other way): refuse it here instead
+            // of in the daemon
+            let mismatch = mico_graph::validate(g)
+                .iter()
+                .any(|p| p.code == mico_graph::ProblemCode::ChannelMismatch);
+            if g.order().is_err() || mismatch {
                 g.links.retain(|l| !(l.from == from && l.to == to));
             }
         }) {
@@ -626,7 +649,13 @@ impl MicoApp {
         if home {
             self.fit_patch();
         }
-        if !typed.is_empty() && ui.ui_contains_pointer() {
+        // letters play a selected Keyboard instead of opening the add menu
+        let playing = self.patch.selected.iter().any(|id| {
+            graph
+                .node(id)
+                .is_some_and(|n| n.kind == mico_graph::NodeKind::Keyboard)
+        });
+        if !typed.is_empty() && !playing && ui.ui_contains_pointer() {
             let pointer = ui
                 .input(|i| i.pointer.hover_pos())
                 .unwrap_or(ui.max_rect().center());
@@ -741,7 +770,7 @@ impl MicoApp {
     /// cables yet.
     pub(crate) fn drop_on_cable(&mut self, graph: &Graph, id: &str) {
         let Some(node) = graph.node(id) else { return };
-        if node.kind.inputs().is_empty()
+        if !node.kind.takes_sound()
             || node.kind.outputs().is_empty()
             || graph
                 .links

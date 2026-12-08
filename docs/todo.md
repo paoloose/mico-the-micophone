@@ -35,8 +35,10 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 - [x] Stereo end to end (it already was: lanes are stereo, stereo plugins keep left and right
       apart; the docs said otherwise and are fixed). Outputs beyond the first two are not used.
-- [ ] MIDI input: a MIDI device module (PipeWire / ALSA sequencer) with cables to instruments;
-      polyphony, pitch bend, CC.
+- [x] Notes on the patch: a **Keyboard** module (on-screen piano, computer keys) with dashed
+      notes cables to instruments' notes inputs; polyphonic.
+- [ ] MIDI devices: a module per MIDI input (PipeWire / ALSA sequencer) feeding the same notes
+      cables; pitch bend, CC. Needs a MIDI device (or `snd-virmidi`) to verify.
 - [x] CLAP instruments (note ports, polyphonic notes; also in `mico-clap`).
 - [ ] LV2 instruments (atom MIDI input ports).
 - [ ] Transport: a tempo / time signature setting; send it to CLAP and LV2 plugins as well.

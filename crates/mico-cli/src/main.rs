@@ -998,9 +998,9 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 mico_fx::new_id(),
                 mico_graph::NodeKind::Plugin {
                     plugin: reference,
-                    source: (metadata.format == mico_ipc::PluginFormat::Vst3)
-                        .then_some(metadata.audio_inputs == 0),
+                    source: Some(metadata.audio_inputs == 0),
                     sidechain: metadata.sidechain_inputs > 0,
+                    notes: metadata.note_input,
                     params: Default::default(),
                 },
             );
