@@ -243,6 +243,10 @@ pub struct EffectInfo {
     pub name: String,
     pub enabled: bool,
     pub status: EffectStatus,
+    /// Notes the instrument holds now (MIDI pitches): played and not yet released, by any
+    /// client or Keyboard. A note whose sound has ended is released.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_notes: Vec<u8>,
     /// Controls with their current values.
     pub params: Vec<ParamInfo>,
     pub values: Vec<f32>,

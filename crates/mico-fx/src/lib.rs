@@ -56,7 +56,16 @@ struct Effect {
     /// Control values already sent with the in-flight Add request.
     sent_params: BTreeMap<String, f32>,
     crashes: Vec<Instant>,
+    /// Notes held on this instrument (velocity > 0 sent, no release yet), and since when its
+    /// output has been silent while holding them.
+    held: std::collections::BTreeSet<u8>,
+    quiet_since: Option<Instant>,
 }
+
+/// A held note whose instrument has been silent this long is released: it has ended.
+const NOTE_ENDED_AFTER: Duration = Duration::from_secs(2);
+/// Instrument output below this (dBFS) counts as silent.
+const NOTE_SILENT_DB: f32 = -70.0;
 
 impl Effect {
     fn failed(&self) -> bool {
@@ -254,6 +263,8 @@ impl Fx {
             loading: false,
             sent_params: BTreeMap::new(),
             crashes: Vec::new(),
+            held: Default::default(),
+            quiet_since: None,
         }
     }
 
@@ -549,6 +560,9 @@ impl Fx {
 
     pub fn enable(&mut self, id: &str, on: bool) -> Result<(), String> {
         let i = self.index_of(id)?;
+        if !on {
+            self.release_all(i);
+        }
         let e = &mut self.effects[i];
         e.spec.enabled = on;
         if on && matches!(e.status, EffectStatus::Failed { .. }) {
@@ -677,7 +691,53 @@ impl Fx {
             pitch,
             velocity,
         });
+        let i = self.index_of(id)?;
+        let e = &mut self.effects[i];
+        let changed = if velocity > 0 {
+            e.quiet_since = None;
+            e.held.insert(pitch)
+        } else {
+            e.held.remove(&pitch)
+        };
+        self.changed |= changed;
         Ok(())
+    }
+
+    /// Releases every note held on effect `i`.
+    fn release_all(&mut self, i: usize) {
+        let e = &mut self.effects[i];
+        let id = e.spec.id.clone();
+        let held = std::mem::take(&mut e.held);
+        e.quiet_since = None;
+        if held.is_empty() {
+            return;
+        }
+        for pitch in held {
+            self.send(ToHost::Note {
+                id: id.clone(),
+                pitch,
+                velocity: 0,
+            });
+        }
+        self.changed = true;
+    }
+
+    /// Releases the held notes of instruments that have gone silent: the sound ended (a
+    /// plucked or one-shot preset), so the note is shown, and is, released.
+    fn release_ended_notes(&mut self) {
+        let now = Instant::now();
+        for i in 0..self.effects.len() {
+            let e = &mut self.effects[i];
+            let Some(slot) = e.slot.filter(|_| !e.held.is_empty()) else {
+                continue;
+            };
+            let out = self.region.telemetry(slot, mico_bridge::shm::OUTPUT_PEAK);
+            if out > NOTE_SILENT_DB {
+                e.quiet_since = None;
+            } else if e.quiet_since.get_or_insert(now).elapsed() >= NOTE_ENDED_AFTER {
+                self.release_all(i);
+            }
+        }
     }
 
     /// The effect list as clients see it.
@@ -708,6 +768,11 @@ impl Fx {
                     native_editor: info.as_ref().is_some_and(|info| info.native_editor),
                     enabled: e.spec.enabled,
                     status: e.status.clone(),
+                    held_notes: if e.spec.enabled && e.status == EffectStatus::Running {
+                        e.held.iter().copied().collect()
+                    } else {
+                        Vec::new()
+                    },
                     meters: info.as_ref().map(|i| i.meters.clone()).unwrap_or_default(),
                     params,
                     values,
@@ -984,6 +1049,7 @@ impl Fx {
                 self.changed = true;
             }
         }
+        self.release_ended_notes();
         self.changed
     }
 
@@ -1043,6 +1109,9 @@ impl Fx {
                         .collect();
                     e.info = Some(info);
                     e.status = EffectStatus::Running;
+                    // a fresh instance holds no notes
+                    e.held.clear();
+                    e.quiet_since = None;
                     self.changed = true;
                     for (key, value) in pending {
                         self.send(ToHost::Set {
