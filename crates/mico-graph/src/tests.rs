@@ -519,6 +519,8 @@ fn modulators_target_plugins_and_lose_targets_that_go_away() {
         },
         rate_hz: 1.0,
         shape: LfoShape::Triangle,
+        phase: 0.0,
+        skew: 0.5,
     });
     assert!(
         validate(&g).iter().all(|p| p.severity != Severity::Error),

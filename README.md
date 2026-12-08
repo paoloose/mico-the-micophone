@@ -77,10 +77,13 @@ click its keys, or select it and play on your computer keyboard (A W S E D F T G
 L; Z / X change the octave). Several notes play at once.
 
 An **LFO** or **Envelope Follower** moves one plugin control: pick the plugin and the control
-in the module, then the range it moves over (**From**, **To**). The LFO sweeps it at its
-**Rate** and shape; the Follower follows the level of the sound cabled into it, with its
-**Attack** and **Release**. A dotted line shows the module it moves; turned off, the control
-goes back to its own value.
+in the module (the module you hover in the list is ringed on the canvas), then the range it
+moves over (**From**, **To**). The LFO sweeps it at its **Rate**, shape, **Phase** and
+**Skew**; the Follower follows the level of the sound cabled into it, with its **Attack** and
+**Release**. The curve shows one cycle and where it is now: drag the To or From line, drag
+the white point sideways to skew the wave, Shift+drag to shift its phase. A dotted line shows
+the module it moves, and the control itself is locked there ("moved by LFO") and shows the
+moving value; turned off, the control goes back to its own value.
 
 To connect, drag from a port to another or click one and then the other. Right-click a port
 to disconnect it. Click a cable to select it and set its gain. Every change applies live:

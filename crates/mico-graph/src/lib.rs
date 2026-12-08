@@ -133,6 +133,13 @@ pub enum NodeKind {
         rate_hz: f32,
         #[serde(default)]
         shape: LfoShape,
+        /// Where the wave starts, as a share of a cycle (0..1).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        phase: f32,
+        /// Where in a cycle the wave turns (0..1, 0.5 even): a triangle's slope, a square's
+        /// duty, a sine's lean.
+        #[serde(default = "half")]
+        skew: f32,
     },
     /// Moves a plugin control with the level of its input `in`.
     Follower {
@@ -222,6 +229,19 @@ pub enum LfoShape {
 impl LfoShape {
     pub const ALL: [LfoShape; 4] = [Self::Sine, Self::Triangle, Self::Square, Self::Saw];
 
+    /// The wave at `phase` (0..1) bent by `skew` (0..1; 0.5 leaves it as is): the first half
+    /// of the wave takes `skew` of the cycle. From 0 to 1.
+    pub fn skewed(self, phase: f64, skew: f64) -> f64 {
+        let p = phase.rem_euclid(1.0);
+        let k = skew.clamp(0.02, 0.98);
+        let q = if p < k {
+            0.5 * p / k
+        } else {
+            0.5 + 0.5 * (p - k) / (1.0 - k)
+        };
+        self.at(q)
+    }
+
     /// The wave at `phase` (0..1), from 0 to 1.
     pub fn at(self, phase: f64) -> f64 {
         let p = phase.rem_euclid(1.0);
@@ -255,6 +275,14 @@ pub enum Group {
 
 fn yes() -> bool {
     true
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 fn is_true(b: &bool) -> bool {
@@ -1127,6 +1155,16 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                     Some(&n.id),
                     None,
                     "an LFO's rate must be 0.01–40 Hz".into(),
+                ));
+            }
+            NodeKind::Lfo { phase, skew, .. }
+                if !(0.0..=1.0).contains(phase) || !(0.0..=1.0).contains(skew) =>
+            {
+                out.push(err(
+                    C::BadLevel,
+                    Some(&n.id),
+                    None,
+                    "an LFO's phase and skew must be 0–1".into(),
                 ));
             }
             NodeKind::Follower {
