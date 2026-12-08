@@ -131,9 +131,9 @@ from `mico fx --json`. Include the compatibility test result for the exact build
 
 `cargo xtask picks check` validates the metadata without running plugins. The Astro gallery
 exports the same reviewed catalog embedded in Mico and reads it from SQLite at request time.
-Give each pick a unique lowercase ID. A downloadable Linux x86-64 ZIP also needs a
-`[picks.download]` block with the publisher's HTTPS URL, a reviewed SHA-256, and the exact
-artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
+Give each pick a unique lowercase ID. Each downloadable ZIP needs a `[[picks.downloads]]`
+block: its `platform` (`linux-x86_64`, or `macos` for universal binaries), the publisher's
+HTTPS URL, a reviewed SHA-256, and the exact artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
 RNNoise entries in `plugins/picks.toml`. The CLI pins these instructions at release time.
 Keep builds that depend on distro-specific libraries as package links. Run compatibility
 checks on an isolated test machine or runner.
@@ -162,11 +162,15 @@ plugin scanner. To check a downloaded release, put the three packages and its `S
 together and run `sha256sum -c SHA256SUMS`.
 
 Run `sh scripts/package-macos.sh` on a Mac (Xcode command line tools) to build
-`dist/mico-macos-<version>.dmg`: `Mico.app` (Apple silicon and Intel in one binary), `Install
-Mico Mic.pkg` (puts the driver in `/Library/Audio/Plug-Ins/HAL` and restarts Core Audio) and a
-read-me. It signs ad hoc unless `MICO_SIGN_IDENTITY` / `MICO_INSTALLER_IDENTITY` name Developer
-ID identities, notarizes with `MICO_NOTARY_PROFILE`, then mounts the image, runs the CLI and
-scans the bundled plugins. Nobody has run it yet: there is no Mac in this project's loop so far.
+`dist/mico-macos-<version>.dmg`: `Install Mico.pkg` and a read-me. The one installer puts
+`Mico.app` (Apple silicon and Intel in one binary) in `/Applications` and the driver in
+`/Library/Audio/Plug-Ins/HAL`, restarts Core Audio and opens Mico; what it installs carries no
+quarantine flag, so only the installer needs "Open Anyway" on unnotarized builds. `Mico.app`
+needs nothing else: lilv is built from pinned sources into `Contents/Frameworks`
+(`scripts/macos/build-lilv.sh`, cached in `dist/.cache`) and RNNoise's pinned LADSPA build sits
+beside Mico's own effects. It signs ad hoc unless `MICO_SIGN_IDENTITY` /
+`MICO_INSTALLER_IDENTITY` name Developer ID identities, notarizes with `MICO_NOTARY_PROFILE`,
+then unpacks the installer from the image, runs the CLI and scans the bundled plugins.
 
 GitHub Actions runs the Linux packaging script on Debian 12 and the macOS one on a macOS 15
 runner. A manual dispatch on a branch

@@ -258,11 +258,11 @@ Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod`, `micod-pipewi
 the same directory: `micod` looks for its helpers next to itself. LV2 support uses `liblilv`
 at run time if it is installed (no build dependency).
 
-**macOS (preview, not yet run on a Mac)**: Rust and the Xcode command line tools are enough
+**macOS (preview)**: Rust and the Xcode command line tools are enough
 (`xcode-select --install`); `cargo build --release` builds `micod-coreaudio` instead of
 `micod-pipewire`, and the Mico Mic driver (`libmico_mic_driver.dylib`). The driver only works
-inside its bundle: `sh scripts/package-macos.sh` makes the `.dmg` with the app and a driver
-installer.
+inside its bundle: `sh scripts/package-macos.sh` makes the `.dmg` with one installer for the
+app and the driver. The app ships lilv, so LV2 plugins need no Homebrew.
 
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
 into `target/devroot` and sets up the environment for the current shell only (run it again in

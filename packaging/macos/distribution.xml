@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Install Mico.pkg": the app, then the Mico Mic driver (whose script opens Mico) -->
+<installer-gui-script minSpecVersion="2">
+    <title>Mico</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="11.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <choices-outline>
+        <line choice="default">
+            <line choice="app"/>
+            <line choice="driver"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="app" visible="false">
+        <pkg-ref id="io.github.paoloose.mico"/>
+    </choice>
+    <choice id="driver" visible="false">
+        <pkg-ref id="io.github.paoloose.mico.driver"/>
+    </choice>
+    <pkg-ref id="io.github.paoloose.mico" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
+    <pkg-ref id="io.github.paoloose.mico.driver" version="@VERSION@" onConclusion="none">driver.pkg</pkg-ref>
+</installer-gui-script>

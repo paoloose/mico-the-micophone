@@ -88,12 +88,14 @@ counted. See `docs/development.md` for checking it on a Mac.
       checked against Apple's constants at compile time.
 - [ ] Application capture through Core Audio process taps (macOS 14.4+).
 - [x] Plugins: macOS folders and bundles for VST3, CLAP, LV2 and LADSPA (`bundle.rs`, tested
-      with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv from Homebrew.
+      with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv built into
+      Mico.app (`scripts/macos/build-lilv.sh`); RNNoise bundled; picks download per platform.
 - [ ] Audio Unit hosting.
 - [ ] Plugin windows in Cocoa (`NSView`) for VST3, CLAP and Audio Units.
-- [x] A `.dmg` (`scripts/package-macos.sh`, a macOS job in the release workflow): universal
-      `Mico.app`, a driver installer package, ad hoc signing or Developer ID and notarization
-      when configured.
+- [x] A `.dmg` (`scripts/package-macos.sh`, a macOS job in the release workflow) with one
+      installer (`Install Mico.pkg`: universal `Mico.app` and the driver; it opens Mico when
+      done), ad hoc signing or Developer ID and notarization when configured.
+- [ ] Notarize releases (needs a Developer ID): today the installer needs "Open Anyway" once.
 - [ ] Start the daemon at login (a launch agent), like the systemd user unit on Linux.
 - [ ] File chooser: `osascript` on macOS (done); native menus and Dock behaviour.
 - [ ] Automated audio tests on macOS (today `scripts/macos/e2e.sh`, by hand, since recording

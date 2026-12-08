@@ -1,19 +1,22 @@
 Mico for macOS (preview)
 
-1. Drag Mico to Applications.
-2. Open "Install Mico Mic.pkg" once. It puts the Mico Mic driver in
-   /Library/Audio/Plug-Ins/HAL (it asks for your password) and restarts Core Audio,
-   which interrupts sound for a moment.
-3. Open Mico, then pick "Mico Mic" as the microphone in your call app.
+Open "Install Mico.pkg". It puts Mico in Applications and the Mico Mic virtual
+microphone in /Library/Audio/Plug-Ins/HAL (it asks for your password), restarts
+Core Audio (sound stops for a moment), and opens Mico. Allow the microphone when
+Mico asks, then pick "Mico Mic" as the microphone in your call app.
 
-Preview builds are not notarized by Apple, so macOS refuses them the first time
-("Apple could not verify Mico is free of malware"). To open one anyway:
+Preview builds are not notarized by Apple, so macOS refuses the installer the
+first time ("Apple could not verify..."). To open it anyway:
   1. Click Done in that message.
-  2. Open System Settings > Privacy & Security, scroll down, and click "Open Anyway"
-     next to the line about Mico. Confirm with your password.
-  The installer package needs the same step. Or, in Terminal, before opening:
-  xattr -dr com.apple.quarantine /Applications/Mico.app "/Volumes/Mico "*"/Install Mico Mic.pkg"
+  2. Open System Settings > Privacy & Security, scroll down, and click
+     "Open Anyway" next to the line about "Install Mico.pkg".
+  Or, in Terminal: xattr -d com.apple.quarantine "/Volumes/Mico "*"/Install Mico.pkg"
+Mico itself then opens without this step.
 
-To remove the driver:
-  sudo rm -rf "/Library/Audio/Plug-Ins/HAL/Mico Mic.driver"
+Included: the Input Sensitivity and Mico Delay effects, RNNoise noise suppression
+(werman/noise-suppression-for-voice, GPL-3.0), and lilv for LV2 plugins.
+
+To remove Mico, in Terminal:
+  sudo rm -rf /Applications/Mico.app "/Library/Audio/Plug-Ins/HAL/Mico Mic.driver"
   sudo killall coreaudiod
+Your clips and settings stay in ~/Library/Application Support/mico.
