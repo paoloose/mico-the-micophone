@@ -1852,11 +1852,28 @@ fn a_clap_instrument_plays_notes_into_mico_mic() {
         "both notes sound: {a4:.1} / {e5:.1} dB\n{}",
         d.log()
     );
+    assert_eq!(effect(&mut c, &synth.id).held_notes, vec![69, 76]);
     c.request(note(69, 0)).unwrap();
+    assert_eq!(effect(&mut c, &synth.id).held_notes, vec![76]);
     let one = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(tone_db(&one[0][24_000..], 440.0) < -60.0, "A4 released");
     assert!(tone_db(&one[0][24_000..], 659.26) > -30.0, "E5 still held");
     c.request(note(76, 0)).unwrap();
+    assert!(effect(&mut c, &synth.id).held_notes.is_empty());
+
+    // switching the instrument off releases what it holds
+    c.request(note(60, 100)).unwrap();
+    c.request(Request::SetEffectEnabled {
+        effect: synth.id.clone(),
+        on: false,
+    })
+    .unwrap();
+    assert!(effect(&mut c, &synth.id).held_notes.is_empty());
+    c.request(Request::SetEffectEnabled {
+        effect: synth.id.clone(),
+        on: true,
+    })
+    .unwrap();
 
     // a Keyboard on the patch plays it through a notes cable
     let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
@@ -1887,7 +1904,10 @@ fn a_clap_instrument_plays_notes_into_mico_mic() {
         "the keyboard's C4 plays: {level:.1} dB\n{}",
         d.log()
     );
+    // the Keyboard's notes count as held, so the instrument's Play button follows them
+    assert_eq!(effect(&mut c, &synth.id).held_notes, vec![60]);
     c.request(key(60, 0)).unwrap();
+    assert!(effect(&mut c, &synth.id).held_notes.is_empty());
     let off = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(tone_db(&off[0][24_000..], 261.63) < -60.0, "and stops");
 }

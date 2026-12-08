@@ -23,7 +23,6 @@ pub struct EffectsState {
     /// Effects whose controls are open in their own window.
     pub inspectors: BTreeSet<String>,
     last_sent: HashMap<(String, String), Instant>,
-    instrument_notes: HashMap<String, u8>,
     instrument_pitches: HashMap<String, u8>,
 }
 
@@ -298,9 +297,6 @@ impl MicoApp {
 
     fn instrument_controls(&mut self, ui: &mut Ui, effect: &EffectInfo) {
         let running = effect.enabled && effect.status == EffectStatus::Running;
-        if !running {
-            self.fx.instrument_notes.remove(&effect.id);
-        }
         let graph = self.patch.graph();
         let source = graph
             .and_then(|graph| graph.node(&effect.id))
@@ -327,7 +323,9 @@ impl MicoApp {
                     .instrument_pitches
                     .entry(effect.id.clone())
                     .or_insert(48);
-                let previous = self.fx.instrument_notes.get(&effect.id).copied();
+                // what the daemon says is held: a release from a Keyboard, a restart or a
+                // sound that ended shows here too
+                let previous = effect.held_notes.first().copied();
                 let note_changed =
                     ui.add(egui::DragValue::new(pitch).range(0..=127).custom_formatter(
                         |value, _| {
@@ -350,7 +348,6 @@ impl MicoApp {
                 if (play || note_changed)
                     && let Some(previous) = previous
                 {
-                    self.fx.instrument_notes.remove(&effect.id);
                     self.link.send(Request::InstrumentNote {
                         effect: effect.id.clone(),
                         pitch: previous,
@@ -358,7 +355,6 @@ impl MicoApp {
                     });
                 }
                 if (play && previous.is_none()) || (note_changed && previous.is_some() && !play) {
-                    self.fx.instrument_notes.insert(effect.id.clone(), *pitch);
                     self.link.send(Request::InstrumentNote {
                         effect: effect.id.clone(),
                         pitch: *pitch,

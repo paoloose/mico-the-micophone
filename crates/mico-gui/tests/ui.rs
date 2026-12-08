@@ -160,6 +160,7 @@ fn gate(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
         name: "Input Sensitivity".into(),
         enabled,
         status: EffectStatus::Running,
+        held_notes: vec![],
         params: vec![thr, p("1", "Automatic", 0.0, 1.0, ParamKind::Toggle)],
         values: vec![threshold, 0.0],
         meters: vec![],

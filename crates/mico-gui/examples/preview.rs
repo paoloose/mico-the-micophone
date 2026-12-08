@@ -300,6 +300,7 @@ fn input_sensitivity(id: &str, threshold: f32, enabled: bool) -> EffectInfo {
         name: "Input Sensitivity".into(),
         enabled,
         status: EffectStatus::Running,
+        held_notes: vec![],
         params: vec![
             thr,
             param("1", "Automatic", 0.0, 1.0, "", ParamKind::Toggle),
