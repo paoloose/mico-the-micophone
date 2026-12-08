@@ -1,5 +1,4 @@
-//! The AudioServerPlugIn interface Core Audio (`coreaudiod`) calls. Compiles on macOS; has not
-//! run on a Mac yet.
+//! The AudioServerPlugIn interface Core Audio (`coreaudiod`) calls.
 //!
 //! The function table follows `AudioServerPlugIn.h`; the decisions live in the portable
 //! modules ([`crate::model`], [`crate::ring`], [`crate::clock`], [`crate::clients`]).
@@ -47,6 +46,7 @@ use crate::clock::Clock;
 use crate::model::{self, Refused, State, Value, class, scope, sel};
 use crate::protocol::{CHANNELS, CONSUMERS_PROPERTY, OWNER_PROPERTY, SAMPLE_RATE};
 use crate::ring::Ring;
+use crate::shared::{self, Reader};
 
 // The portable model's codes are Apple's: checked here, at compile time.
 const _: () = {
@@ -302,6 +302,8 @@ struct Device {
     clients: Clients,
     clock: Option<Clock>,
     ring: Ring,
+    /// The daemon's audio; `None` when the region could not be made (then only the loopback).
+    shared: Option<Reader>,
 }
 
 static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
@@ -312,6 +314,7 @@ fn with_device<R>(f: impl FnOnce(&mut Device) -> R) -> R {
         clients: Clients::default(),
         clock: None,
         ring: Ring::new(),
+        shared: None,
     });
     f(d)
 }
@@ -408,6 +411,12 @@ unsafe extern "C" fn release(_driver: *mut c_void) -> u32 {
 
 unsafe extern "C" fn initialize(_driver: DriverRef, host: HostRef) -> OSStatus {
     HOST.store(host as usize, Ordering::Release);
+    match shared::Shared::open(true) {
+        Ok(region) => with_device(|d| d.shared = Some(Reader::new(region))),
+        Err(e) => log(&format!(
+            "no shared memory for the daemon's audio ({e}); loopback only"
+        )),
+    }
     0
 }
 
@@ -878,7 +887,13 @@ unsafe extern "C" fn do_io_operation(
     let op = AudioServerPlugInIOOperation(operation);
     if op == AudioServerPlugInIOOperation::ReadInput && stream == model::INPUT_STREAM {
         let at = cycle.input_time.mSampleTime.max(0.0) as u64;
-        with_device(|d| d.ring.read(at, buf));
+        let now = shared::now_ns();
+        with_device(|d| {
+            // the daemon's audio when it runs, else whatever apps play to Mico Mic's output
+            if !d.shared.as_mut().is_some_and(|r| r.read(at, buf, now)) {
+                d.ring.read(at, buf);
+            }
+        });
     } else if op == AudioServerPlugInIOOperation::WriteMix && stream == model::OUTPUT_STREAM {
         let at = cycle.output_time.mSampleTime.max(0.0) as u64;
         with_device(|d| d.ring.write(at, buf));

@@ -15,7 +15,7 @@ path is checked by hand:
 
 ```sh
 MICO_MAC_TARGETS=aarch64-apple-darwin sh scripts/package-macos.sh   # the .dmg, one arch
-sh scripts/macos/e2e.sh /Applications/Mico.app/Contents/MacOS hello  # records Mico Mic
+sh scripts/macos/e2e.sh /Applications/Mico.app/Contents/MacOS hello  # records Mico Mic, also as calls do
 swiftc scripts/macos/probe.swift -o probe && ./probe props          # driver state
 log show --last 5m --predicate 'eventMessage BEGINSWITH "Mico Mic:"' # driver clients
 ```
@@ -24,6 +24,12 @@ macOS gives silence to recorders without microphone access, and over SSH every r
 one of those: run `e2e.sh` from a terminal app that has it. A driver crash shows up as
 `com.apple.audio.Core-Audio-Driver-Service.helper-*.ips` in `/Library/Logs/DiagnosticReports`,
 with Mico Mic missing from System Settings > Sound.
+
+Call apps record through voice processing, which ducks other apps' output and cancels what
+the input device itself plays back. So the daemon hands the call's audio to the driver through
+shared memory (`mico-mic-driver/src/shared.rs`) and keeps Mico Mic's output silent; the
+loopback only carries audio when the daemon is not running. `e2e.sh` prints both recordings:
+the voice-processing one going quiet is this problem coming back.
 
 What the tests cover, cheapest first:
 

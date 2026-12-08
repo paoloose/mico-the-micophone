@@ -174,7 +174,16 @@ impl State {
             .idle_tick
             .take()
             .expect("the tick is idle while halted");
-        let io = IoState::new(tick, capture, monitor, &plan.aggregate);
+        // apps record what goes into the shared region: Mico Mic's own output is ducked
+        // while an app records with voice processing (Meet, Zoom, FaceTime)
+        let shared = match mico_mic_driver::shared::Writer::open() {
+            Ok(w) => Some(w),
+            Err(e) => {
+                tracing::warn!(error = %e, "no shared memory from the Mico Mic driver: calls that use voice processing will hear Mico Mic faintly (reinstall the driver)");
+                None
+            }
+        };
+        let io = IoState::new(tick, capture, monitor, shared, &plan.aggregate);
         match Running::start(device, io) {
             Ok(running) => {
                 self.running = Some((running, plan.aggregate.clone(), plan.mic_mode));

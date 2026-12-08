@@ -18,6 +18,9 @@ objc2-core-audio = { version = "0.3.2", default-features = false, features = ["s
 mach2 = "0.5"
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFString", "CFNumber", "CFUUID", "CFPlugInCOM"] }
+
+[target.'cfg(unix)'.dependencies]
+# the shared ring (`shared`) is built and tested on Linux too
 libc.workspace = true
 
 [lints]

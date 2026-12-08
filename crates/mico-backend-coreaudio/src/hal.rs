@@ -392,6 +392,8 @@ pub struct IoState {
     pub tick: TickSide,
     pub capture: Option<CaptureSide>,
     pub monitor: Option<MonitorSide>,
+    /// Where Mico Mic's apps read the call's audio from.
+    shared: Option<mico_mic_driver::shared::Writer>,
     pub mic: Option<Span>,
     pub mico: Span,
     pub monitor_span: Option<Span>,
@@ -406,6 +408,7 @@ impl IoState {
         tick: TickSide,
         capture: Option<CaptureSide>,
         monitor: Option<MonitorSide>,
+        shared: Option<mico_mic_driver::shared::Writer>,
         plan: &Aggregate,
     ) -> IoState {
         let mic_width = plan.mic.as_ref().map_or(1, Span::width).max(1) as usize;
@@ -413,6 +416,7 @@ impl IoState {
             tick,
             capture,
             monitor,
+            shared,
             mic: plan.mic.clone(),
             mico: plan.mico.clone(),
             monitor_span: plan.monitor.clone(),
@@ -457,7 +461,12 @@ impl IoState {
 
         let (l, r) = (&mut self.left[..frames], &mut self.right[..frames]);
         self.tick.process_planar(l, r);
-        write_stereo(outs, &self.mico, l, r);
+        match self.shared.as_mut() {
+            // Mico Mic's output stays silent: voice processing treats everything the Mac
+            // plays as echo, and would cancel the call's audio against this copy of it
+            Some(w) => w.write(l, r, mico_mic_driver::shared::now_ns()),
+            None => write_stereo(outs, &self.mico, l, r),
+        }
 
         if let (Some(span), Some(monitor)) = (&self.monitor_span, self.monitor.as_mut()) {
             let st = &mut self.stereo[..frames * 2];
