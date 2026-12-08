@@ -29,6 +29,17 @@ pub fn load(
     load_instance(reference, path, params, None).map(|(effect, _)| effect)
 }
 
+/// [`load`] with the instance's saved state in `state` (VST3 and CLAP); also says whether
+/// a saved state was restored.
+pub fn load_with_state(
+    reference: &str,
+    path: &str,
+    params: &BTreeMap<String, f32>,
+    state: std::path::PathBuf,
+) -> Result<(Box<dyn Effect>, bool), String> {
+    load_instance(reference, path, params, Some(state))
+}
+
 fn load_instance(
     reference: &str,
     path: &str,
@@ -58,13 +69,18 @@ fn load_instance(
         return Ok((Box::new(plugin), restored_state));
     }
     let initial: HashMap<String, f32> = params.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    if format == PluginFormat::Clap {
+        let e = clap::ClapEffect::load(Path::new(path), rest, &initial, state)?;
+        let restored = e.restored_state();
+        return Ok((Box::new(e), restored));
+    }
     let mut e: Box<dyn Effect> = match format {
-        PluginFormat::Clap => Box::new(clap::ClapEffect::load(Path::new(path), rest, &initial)?),
+        PluginFormat::Clap => unreachable!("CLAP is loaded with its state"),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
         PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
         PluginFormat::Vst3 => unreachable!("VST3 is loaded with its state"),
     };
-    if format != PluginFormat::Clap {
+    {
         let keys: Vec<String> = e.info().params.iter().map(|p| p.key.clone()).collect();
         for (i, k) in keys.iter().enumerate() {
             if let Some(v) = initial.get(k) {
@@ -320,9 +336,14 @@ pub fn run() -> Result<(), String> {
                     send(&mut writer, &FromHost::Loading { id: id.clone() });
                     // the daemon blames this plugin if we die before answering
                     region.set_current(Some(tel));
-                    let state = state_root
-                        .as_deref()
-                        .and_then(|root| crate::vst3::instance_path(root, &id, &plugin));
+                    let state = state_root.as_deref().and_then(|root| {
+                        crate::vst3::instance_path(root, &id, &plugin).or_else(|| {
+                            plugin
+                                .starts_with("clap:")
+                                .then(|| clap::state_path(root, &id))
+                                .flatten()
+                        })
+                    });
                     let loaded = load_instance(&plugin, &path, &params, state);
                     region.set_current(None);
                     match loaded {

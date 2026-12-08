@@ -5,14 +5,15 @@
 //!   latency and delays by that much), `mico.test.crash` (aborts on its 10th block),
 //!   `mico.test.hang` (stops returning from `process` on its 10th block), `mico.test.big`
 //!   (2000 controls, so its scan output is far larger than a pipe buffer, like big real
-//!   bundles such as LSP's);
+//!   bundles such as LSP's), `mico.test.latch` (passes audio until it hears a sample above
+//!   0.5, then stays silent: the latch is plugin state, saved and restored, not a parameter);
 //! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
 //! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port), whose
 //!   bundle is in `lv2/` next to this crate (the test copies the library into it).
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 
-use mico_clap::{Info, Param, Plugin, export_clap};
+use mico_clap::{Info, Param, Plugin, StateCell, export_clap};
 
 pub struct Gain {
     g: f32,
@@ -210,7 +211,46 @@ impl Plugin for Big {
     }
 }
 
-export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big);
+pub struct Latch {
+    latched: bool,
+    state: StateCell,
+}
+
+impl Plugin for Latch {
+    const INFO: Info = Info {
+        id: c"mico.test.latch",
+        name: c"Test latch",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[];
+    const HAS_STATE: bool = true;
+    fn new(_sr: f32, _max: u32) -> Self {
+        Latch {
+            latched: false,
+            state: StateCell::default(),
+        }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn attach_state(&mut self, state: StateCell) {
+        self.latched = state.get() == [1];
+        self.state = state;
+    }
+    fn process(&mut self, i: &[&[f32]], o: &mut [&mut [f32]]) {
+        if !self.latched && i[0].iter().any(|x| x.abs() > 0.5) {
+            self.latched = true;
+            // once, so the allocation does not matter here
+            self.state.set(vec![1]);
+        }
+        for (o, i) in o[0].iter_mut().zip(i[0]) {
+            *o = if self.latched { 0.0 } else { *i };
+        }
+    }
+}
+
+export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big, Latch);
 
 // ------------------------------------------------------------------------- LADSPA
 

@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
@@ -28,12 +29,14 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_clear_flags, clap_param_info,
     clap_param_rescan_flags, clap_plugin_params,
 };
+use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
 use clap_sys::factory::plugin_factory::{CLAP_PLUGIN_FACTORY_ID, clap_plugin_factory};
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
 use clap_sys::plugin::clap_plugin;
 use clap_sys::process::clap_process;
+use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 use libloading::Library;
 use mico_ipc::{ParamInfo, ParamKind, PluginFormat, PluginInfo};
@@ -145,6 +148,8 @@ struct HostState {
     callback_requested: AtomicBool,
     latency_changed: AtomicBool,
     restart_requested: AtomicBool,
+    /// The plugin said its state changed (`clap_host_state.mark_dirty`).
+    state_dirty: AtomicBool,
     name: String,
 }
 
@@ -161,6 +166,8 @@ unsafe extern "C" fn get_extension(_h: *const clap_host, id: *const c_char) -> *
         (&HOST_LATENCY as *const clap_host_latency).cast()
     } else if id == CLAP_EXT_AUDIO_PORTS {
         (&HOST_AUDIO_PORTS as *const clap_host_audio_ports).cast()
+    } else if id == CLAP_EXT_STATE {
+        (&HOST_STATE as *const clap_host_state).cast()
     } else {
         ptr::null()
     }
@@ -203,6 +210,11 @@ unsafe extern "C" fn latency_changed(h: *const clap_host) {
         s.latency_changed.store(true, Ordering::Relaxed);
     }
 }
+unsafe extern "C" fn mark_dirty(h: *const clap_host) {
+    if let Some(s) = state(h) {
+        s.state_dirty.store(true, Ordering::Release);
+    }
+}
 unsafe extern "C" fn ports_flag_supported(_h: *const clap_host, _f: u32) -> bool {
     false
 }
@@ -220,6 +232,9 @@ static HOST_PARAMS: clap_host_params = clap_host_params {
 };
 static HOST_LATENCY: clap_host_latency = clap_host_latency {
     changed: Some(latency_changed),
+};
+static HOST_STATE: clap_host_state = clap_host_state {
+    mark_dirty: Some(mark_dirty),
 };
 static HOST_AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports {
     is_rescan_flag_supported: Some(ports_flag_supported),
@@ -467,6 +482,7 @@ impl Instance {
             callback_requested: AtomicBool::new(false),
             latency_changed: AtomicBool::new(false),
             restart_requested: AtomicBool::new(false),
+            state_dirty: AtomicBool::new(false),
             name: id.to_string(),
         });
         let host = make_host(&mut *state);
@@ -501,6 +517,111 @@ impl Drop for Instance {
     }
 }
 
+// ---------------------------------------------------------------------------- plugin state
+
+/// A CLAP instance's saved state: `MICO-CS1`, the plugin reference (so another plugin under
+/// the same node id never gets it), then the plugin's bytes.
+const STATE_MAGIC: &[u8; 8] = b"MICO-CS1";
+const MAX_STATE: usize = 64 << 20;
+
+/// Where node `id`'s CLAP state is kept under `root`.
+pub(crate) fn state_path(root: &Path, id: &str) -> Option<PathBuf> {
+    (!id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| root.join(format!("{id}-clap.state")))
+}
+
+fn read_state(path: &Path, reference: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let rest = bytes.strip_prefix(STATE_MAGIC.as_slice())?;
+    let len = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+    let (name, state) = rest.get(4..)?.split_at_checked(len)?;
+    (name == reference.as_bytes()).then(|| state.to_vec())
+}
+
+fn write_state(path: &Path, reference: &str, state: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut out = Vec::with_capacity(state.len() + reference.len() + 12);
+    out.extend_from_slice(STATE_MAGIC);
+    out.extend_from_slice(&(reference.len() as u32).to_le_bytes());
+    out.extend_from_slice(reference.as_bytes());
+    out.extend_from_slice(state);
+    let tmp = path.with_extension("state.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(tmp, path)
+}
+
+struct ReadStream<'a> {
+    data: &'a [u8],
+}
+
+unsafe extern "C" fn stream_read(s: *const clap_istream, buf: *mut c_void, size: u64) -> i64 {
+    // SAFETY: ctx is the ReadStream of `load_plugin_state`, alive during the call; `buf`
+    // holds `size` bytes.
+    unsafe {
+        let r = &mut *(*s).ctx.cast::<ReadStream>();
+        let n = r.data.len().min(size as usize);
+        ptr::copy_nonoverlapping(r.data.as_ptr(), buf.cast::<u8>(), n);
+        r.data = &r.data[n..];
+        n as i64
+    }
+}
+
+unsafe extern "C" fn stream_write(s: *const clap_ostream, buf: *const c_void, size: u64) -> i64 {
+    // SAFETY: ctx is the Vec of `save_plugin_state`, alive during the call; `buf` holds
+    // `size` bytes.
+    unsafe {
+        let out = &mut *(*s).ctx.cast::<Vec<u8>>();
+        if out.len() + size as usize > MAX_STATE {
+            return -1;
+        }
+        out.extend_from_slice(std::slice::from_raw_parts(buf.cast::<u8>(), size as usize));
+        size as i64
+    }
+}
+
+fn state_ext(plugin: *const clap_plugin) -> Option<&'static clap_plugin_state> {
+    // SAFETY: valid plugin; extension tables live as long as the plugin's library.
+    unsafe {
+        (*plugin)
+            .get_extension
+            .map_or(ptr::null(), |g| g(plugin, CLAP_EXT_STATE.as_ptr()))
+            .cast::<clap_plugin_state>()
+            .as_ref()
+    }
+}
+
+/// The plugin's state, on the main thread.
+fn save_plugin_state(plugin: *const clap_plugin) -> Option<Vec<u8>> {
+    let save = state_ext(plugin)?.save?;
+    let mut out: Vec<u8> = Vec::new();
+    let stream = clap_ostream {
+        ctx: (&mut out as *mut Vec<u8>).cast(),
+        write: Some(stream_write),
+    };
+    // SAFETY: main thread, valid plugin and stream.
+    unsafe { save(plugin, &stream) }.then_some(out)
+}
+
+/// Gives the plugin its saved state, on the main thread.
+fn load_plugin_state(plugin: *const clap_plugin, bytes: &[u8]) -> bool {
+    let Some(load) = state_ext(plugin).and_then(|e| e.load) else {
+        return false;
+    };
+    let mut r = ReadStream { data: bytes };
+    let stream = clap_istream {
+        ctx: (&mut r as *mut ReadStream).cast(),
+        read: Some(stream_read),
+    };
+    // SAFETY: main thread, valid plugin and stream.
+    unsafe { load(plugin, &stream) }
+}
+
 pub struct ClapEffect {
     inst: Instance,
     info: PluginInfo,
@@ -516,6 +637,12 @@ pub struct ClapEffect {
     steady: i64,
     processing: bool,
     active: bool,
+    /// `clap:<id>`, recorded with the saved state.
+    reference: String,
+    /// Where this instance's state is saved, when it has any to save.
+    state_path: Option<PathBuf>,
+    /// The state restored at load (it replaced the stored parameter values).
+    restored: Option<Vec<u8>>,
 }
 
 // SAFETY: the instance moves between the main and the audio thread following CLAP's threading
@@ -523,14 +650,32 @@ pub struct ClapEffect {
 unsafe impl Send for ClapEffect {}
 
 impl ClapEffect {
-    pub fn load(path: &Path, id: &str, initial: &HashMap<String, f32>) -> Result<Self, String> {
+    pub fn load(
+        path: &Path,
+        id: &str,
+        initial: &HashMap<String, f32>,
+        state: Option<PathBuf>,
+    ) -> Result<Self, String> {
         mark_main_thread();
         let lib = open(path)?;
         let inst = Instance::create(&lib, id, path)?;
+        let reference = format!("clap:{id}");
+        let state_path = state.filter(|_| state_ext(inst.plugin).is_some());
+        // a saved state replaces the stored values; read before describing, so the values
+        // listed are the restored ones
+        let restored = state_path
+            .as_deref()
+            .and_then(|p| read_state(p, &reference))
+            .filter(|bytes| load_plugin_state(inst.plugin, bytes));
         let d = unsafe { describe(inst.plugin, path) };
         if let Some(r) = &d.info.unsupported {
             return Err(r.clone());
         }
+        let initial = if restored.is_some() {
+            &HashMap::new()
+        } else {
+            initial
+        };
         let mut events = Box::new(EventList {
             events: Vec::with_capacity(256),
         });
@@ -557,6 +702,9 @@ impl ClapEffect {
             steady: 0,
             processing: false,
             active: false,
+            reference,
+            state_path,
+            restored,
         };
         e.in_ptrs = e.bufs.inputs.iter_mut().map(|b| b.as_mut_ptr()).collect();
         e.out_ptrs = e.bufs.outputs.iter_mut().map(|b| b.as_mut_ptr()).collect();
@@ -594,6 +742,11 @@ impl ClapEffect {
             e.latency = unsafe { g(e.inst.plugin) };
         }
         Ok(e)
+    }
+
+    /// A saved state was restored (and the stored parameter values were not applied).
+    pub fn restored_state(&self) -> bool {
+        self.restored.is_some()
     }
 
     fn ext(&self, id: &CStr) -> *const c_void {
@@ -693,9 +846,18 @@ impl Effect for ClapEffect {
     }
 
     fn take_main_thread_handle(&mut self) -> Option<Box<dyn MainThreadHandle>> {
+        let now = Instant::now();
         Some(Box::new(ClapMain {
             plugin: self.inst.plugin,
             state: &*self.inst.state,
+            store: self.state_path.take().map(|path| StateStore {
+                path,
+                reference: self.reference.clone(),
+                last: self.restored.take(),
+                dirty: false,
+                next_save: now,
+                next_poll: now + STATE_POLL,
+            }),
         }))
     }
 }
@@ -716,6 +878,61 @@ impl Drop for ClapEffect {
 struct ClapMain {
     plugin: *const clap_plugin,
     state: *const HostState,
+    store: Option<StateStore>,
+}
+
+/// Saving an instance's state: after a parameter change, when the plugin marks it dirty, every
+/// few seconds in case it changed on its own (plugins rarely mark it), and when it goes away.
+/// Written only when it changed.
+struct StateStore {
+    path: PathBuf,
+    reference: String,
+    last: Option<Vec<u8>>,
+    dirty: bool,
+    next_save: Instant,
+    next_poll: Instant,
+}
+
+const STATE_POLL: Duration = Duration::from_secs(5);
+
+impl ClapMain {
+    fn checkpoint(&mut self, force: bool) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let now = Instant::now();
+        // SAFETY: the host state lives as long as the plugin (see the Send impl).
+        if unsafe { (*self.state).state_dirty.swap(false, Ordering::AcqRel) } {
+            store.dirty = true;
+            store.next_save = store.next_save.min(now + Duration::from_millis(200));
+        }
+        let due = force || (store.dirty && now >= store.next_save) || now >= store.next_poll;
+        if !due {
+            return;
+        }
+        store.next_poll = now + STATE_POLL;
+        store.dirty = false;
+        let Some(bytes) = save_plugin_state(self.plugin) else {
+            return;
+        };
+        if store.last.as_ref() == Some(&bytes) {
+            return;
+        }
+        match write_state(&store.path, &store.reference, &bytes) {
+            Ok(()) => store.last = Some(bytes),
+            Err(e) => eprintln!(
+                "mico-fx-host: could not save {} state: {e}",
+                store.reference
+            ),
+        }
+    }
+}
+
+impl Drop for ClapMain {
+    fn drop(&mut self) {
+        // the effect is still alive (the handle goes first)
+        self.checkpoint(true);
+    }
 }
 
 // SAFETY: only used on the main thread while the effect is alive (the chain owner drops the
@@ -723,6 +940,13 @@ struct ClapMain {
 unsafe impl Send for ClapMain {}
 
 impl MainThreadHandle for ClapMain {
+    fn parameter_changed(&mut self, _key: &str, _value: f32) {
+        if let Some(store) = &mut self.store {
+            store.dirty = true;
+            store.next_save = Instant::now() + Duration::from_millis(500);
+        }
+    }
+
     fn idle(&mut self) {
         // SAFETY: plugin alive (see Send impl).
         unsafe {
@@ -734,5 +958,6 @@ impl MainThreadHandle for ClapMain {
                 f(self.plugin);
             }
         }
+        self.checkpoint(false);
     }
 }

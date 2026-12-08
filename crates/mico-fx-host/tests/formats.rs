@@ -98,3 +98,51 @@ fn input_sensitivity_gates_through_the_clap_host() {
     assert!(out.iter().any(|&v| v != 0.0));
     e.stop();
 }
+
+#[test]
+fn clap_state_is_saved_and_restored_for_the_same_plugin_only() {
+    use mico_fx_host::bridge::load_with_state;
+
+    let lib = common::testplugins();
+    let lib = lib.to_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fx-1-clap.state");
+    let none = BTreeMap::new();
+
+    let (mut e, restored) =
+        load_with_state("clap:mico.test.latch", lib, &none, path.clone()).unwrap();
+    assert!(!restored);
+    let mut main = e.take_main_thread_handle().expect("a main-thread handle");
+    assert_eq!(
+        run(&mut *e, &[0.2; 64]).0[0],
+        0.2,
+        "passes audio until it latches"
+    );
+    run(&mut *e, &[0.9; 64]);
+    assert_eq!(run(&mut *e, &[0.2; 64]).0[0], 0.0, "latched");
+    main.idle();
+    drop(main);
+    e.stop();
+    drop(e);
+    assert!(path.is_file(), "the state was saved");
+
+    let (mut e, restored) =
+        load_with_state("clap:mico.test.latch", lib, &none, path.clone()).unwrap();
+    assert!(restored);
+    assert_eq!(
+        run(&mut *e, &[0.2; 64]).0[0],
+        0.0,
+        "still latched after a reload"
+    );
+    e.stop();
+    drop(e);
+
+    // a state saved for another plugin is not given to this one
+    let bytes = std::fs::read(&path).unwrap();
+    let text = String::from_utf8_lossy(&bytes).replace("mico.test.latch", "mico.test.latcX");
+    std::fs::write(&path, text.as_bytes()).unwrap();
+    let (mut e, restored) = load_with_state("clap:mico.test.latch", lib, &none, path).unwrap();
+    assert!(!restored);
+    assert_eq!(run(&mut *e, &[0.2; 64]).0[0], 0.2);
+    e.stop();
+}

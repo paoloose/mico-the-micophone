@@ -137,6 +137,31 @@ impl Driver {
     fn latency(&self) -> usize {
         self.p.latency() as usize
     }
+
+    /// Runs `blocks` blocks of a constant `value` (both sides); returns the left output.
+    fn run_const(&mut self, fx: &mut Fx, blocks: usize, value: f32) -> Vec<f32> {
+        let mut outs = Vec::new();
+        for _ in 0..blocks {
+            let (mut l, mut r) = ([value; 256], [value; 256]);
+            {
+                let mut chans: [&mut [f32]; 2] = [&mut l, &mut r];
+                let mut b = AudioBlock::new(&mut chans, 256);
+                let ctx = ProcessContext {
+                    frames: 256,
+                    frame_clock: self.clock,
+                    sidechain: None,
+                    routed_sidechain: None,
+                };
+                self.p.process(&mut b, &ctx);
+            }
+            outs.extend_from_slice(&l);
+            self.clock += 256;
+            fx.poll();
+            // real time (256 frames at 48 kHz)
+            std::thread::sleep(Duration::from_micros(5333));
+        }
+        outs
+    }
 }
 
 /// `outs` is `ins` delayed by `lat` frames (times `gain`) from frame `from` on.
@@ -307,4 +332,56 @@ fn a_hanging_plugin_is_killed_and_the_mic_stays_alive() {
     }
     assert!(restarted, "{:?}", fx.info()[0].status);
     fx.shutdown();
+}
+
+#[test]
+fn clap_plugin_state_survives_a_host_crash() {
+    let state = tempfile::tempdir().unwrap();
+    let mut fx = fx();
+    fx.set_plugin_state_dir(state.path().to_path_buf());
+    let id = add(&mut fx, "clap:mico.test.latch");
+    let mut d = Driver::new(&fx);
+    // quiet input only (the ramp of `wait_status` would latch it)
+    let start = Instant::now();
+    while fx
+        .info()
+        .first()
+        .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "not running");
+        d.run_const(&mut fx, 10, 0.2);
+    }
+    let out = d.run_const(&mut fx, 40, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.2, "passes audio before latching");
+    d.run_const(&mut fx, 10, 0.9);
+    let out = d.run_const(&mut fx, 40, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.0, "latched");
+    let file = state.path().join(format!("{id}-clap.state"));
+    let start = Instant::now();
+    while !file.is_file() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "state never saved"
+        );
+        d.run_const(&mut fx, 10, 0.2);
+    }
+
+    let pid = fx.host_pid().expect("a host");
+    // SAFETY: the effects host this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let start = Instant::now();
+    while fx.host_pid().is_none_or(|p| p == pid)
+        || fx
+            .info()
+            .first()
+            .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "host not restarted"
+        );
+        d.run_const(&mut fx, 10, 0.2);
+    }
+    let out = d.run_const(&mut fx, 100, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.0, "still latched after the restart");
 }

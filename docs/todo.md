@@ -23,9 +23,10 @@ we intend to do it. Strike items as they land; the code wins over this list.
 
 ## 2. Plugins: keep what users set
 
-- [ ] VST3: save the component and controller state on every change, not only while the
-      editor is open.
-- [ ] CLAP: the `state` extension (save and restore whole plugin state).
+- [x] VST3: whole state saved on changes (it already was: after control changes, while the
+      editor is open, on close), restored after a crash.
+- [x] CLAP: the `state` extension (save and restore whole plugin state), also in
+      `mico-clap` for Mico's own plugins.
 - [ ] LV2: the `state` interface (save and restore, including files the plugin references).
 
 ## 3. Plugins: audio and instruments

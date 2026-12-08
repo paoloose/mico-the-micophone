@@ -119,9 +119,9 @@ Tempo-synced effects and LFOs receive a 120 BPM clock in 4/4.
    **Microphone → Mico Mic** cable if you want to replace your dry voice.
 
 You can also add and patch a **Vocoder** by hand. Its voice and carrier inputs must both
-receive audio. Mico saves the VST3 state for each node while its editor is open and restores
-it the next time that node loads. Save presets inside the plugin if you want to reuse them in
-other nodes or hosts.
+receive audio. Mico keeps each module's whole VST3 state (see *Saved state* below) and
+restores it the next time that module loads. Save presets inside the plugin if you want to
+reuse them in other modules or hosts.
 
 ## Adding an external plugin
 
@@ -213,7 +213,12 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
   (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
   extension) show up as "cannot use: needs LV2 feature …".
-- Only control values are saved, not a plugin's internal state.
+- **Saved state**: VST3 plugins, and CLAP plugins with the `state` extension (most
+  modern ones: Surge XT, Vital's CLAP build, LSP…), keep their whole state (presets, loaded
+  files, internal settings) per module in `~/.local/state/mico/plugins/`. Mico saves it after
+  you change a control, when the plugin says it changed, every few seconds if it changed on
+  its own, and when the module goes away; it is restored when the module loads again, even
+  after a plugin crash. LV2 and LADSPA plugins keep only their control values.
 - Gates and compressors from other vendors whose "Threshold" control is in dB get the same
   level bar as Input Sensitivity.
 
@@ -244,7 +249,8 @@ micod (audio callback)                          mico-fx-host
 
 Any CLAP, LV2 or LADSPA effect works; use whatever language and framework you like. In Rust,
 `crates/mico-clap` is a small framework (Input Sensitivity in `plugins/input-sensitivity` is a
-complete example in ~200 lines of plugin code). Name a gate's threshold control "Threshold"
+complete example in ~200 lines of plugin code). A plugin with state beyond its controls sets
+`HAS_STATE` and keeps it in the `StateCell` it is given; Mico saves and restores it. Name a gate's threshold control "Threshold"
 (in dB) to get the level bar.
 
 ## Bridge protocol
