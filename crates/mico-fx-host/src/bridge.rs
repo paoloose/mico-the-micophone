@@ -466,6 +466,11 @@ pub fn run() -> Result<(), String> {
                         return Err("effects host note queue full".into());
                     }
                 }
+                ToHost::Transport {
+                    bpm,
+                    beats_per_bar,
+                    beat_unit,
+                } => crate::transport::set(bpm, beats_per_bar, beat_unit),
                 ToHost::OpenEditor { id } => {
                     region.set_current(entries.get(&id).map(|e| e.tel));
                     let result = entries

@@ -128,6 +128,7 @@ fn dev_plugin_dir(cache_dir: &Path) -> Option<PathBuf> {
 fn setup_fx(
     paths: &mico_config::Paths,
     specs: Vec<EffectSpec>,
+    transport: &mico_config::TransportConfig,
 ) -> (Option<Fx>, Option<String>, Option<std::ffi::OsString>) {
     let Some(exe) = crate::find_helper("mico-fx-host") else {
         return (
@@ -157,6 +158,12 @@ fn setup_fx(
                 fx.set_log_file(log.to_path_buf());
             }
             fx.set_plugin_state_dir(paths.state_dir.join("plugins"));
+            let t = if transport.valid() {
+                transport.clone()
+            } else {
+                mico_config::TransportConfig::default()
+            };
+            fx.set_transport(t.tempo_bpm, t.beats_per_bar, t.beat_unit);
             fx.load(specs);
             (Some(fx), None, plugin_path)
         }
@@ -260,8 +267,11 @@ impl Controller {
                 warnings.push(e.to_string());
             }
         }
-        let (fx, fx_error, fx_plugin_path) =
-            setup_fx(&opts.paths, crate::routing::specs(routing.graph()));
+        let (fx, fx_error, fx_plugin_path) = setup_fx(
+            &opts.paths,
+            crate::routing::specs(routing.graph()),
+            &config.transport,
+        );
         let managed_revision = mico_config::plugins::revision(&opts.paths.plugins_dir);
         let (engine, rt) = new_engine(Self::engine_config(&config));
         let mut c = Self {
@@ -829,6 +839,27 @@ impl Controller {
                 {
                     return bad("mic_channel_mode", v, &MIC_CHANNEL_MODES);
                 }
+                let mut transport = self.config.transport.clone();
+                transport.tempo_bpm = patch.tempo_bpm.unwrap_or(transport.tempo_bpm);
+                transport.beats_per_bar = patch.beats_per_bar.unwrap_or(transport.beats_per_bar);
+                transport.beat_unit = patch.beat_unit.unwrap_or(transport.beat_unit);
+                if !transport.valid() {
+                    return Some(ServerEnvelope::err(
+                        rid,
+                        ErrorCode::BadRequest,
+                        "tempo must be 20–300 BPM, 1–16 beats per bar, and a beat of 2, 4, 8 or 16",
+                    ));
+                }
+                if transport != self.config.transport {
+                    if let Some(fx) = &mut self.fx {
+                        fx.set_transport(
+                            transport.tempo_bpm,
+                            transport.beats_per_bar,
+                            transport.beat_unit,
+                        );
+                    }
+                    self.config.transport = transport;
+                }
                 if let Some(v) = patch.mic_open {
                     self.config.audio.mic_open = v;
                     self.backend_request(BackendRequest::SetMicOpen(self.mic_open_policy()));
@@ -935,6 +966,9 @@ impl Controller {
             log_level: crate::log_level(),
             config_file: self.opts.paths.config_file.display().to_string(),
             log_file: crate::log_path().map(|p| p.display().to_string()),
+            tempo_bpm: self.config.transport.tempo_bpm,
+            beats_per_bar: self.config.transport.beats_per_bar,
+            beat_unit: self.config.transport.beat_unit,
         }
     }
 

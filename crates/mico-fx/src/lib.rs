@@ -95,6 +95,8 @@ pub struct Fx {
     changed: bool,
     log_file: Option<PathBuf>,
     plugin_state_dir: Option<PathBuf>,
+    /// Tempo (BPM), beats per bar and beat unit, sent to every host.
+    transport: (f64, u8, u8),
     editor_errors: Vec<(String, String)>,
 }
 
@@ -132,6 +134,7 @@ impl Fx {
             changed: true,
             log_file: None,
             plugin_state_dir: None,
+            transport: (120.0, 4, 4),
             editor_errors: Vec::new(),
         })
     }
@@ -139,6 +142,23 @@ impl Fx {
     /// Sends the host's (and its plugins') stderr to this file instead of the daemon's stderr.
     pub fn set_log_file(&mut self, p: PathBuf) {
         self.log_file = Some(p);
+    }
+
+    /// The musical clock tempo-synced plugins follow.
+    pub fn set_transport(&mut self, bpm: f64, beats_per_bar: u8, beat_unit: u8) {
+        self.transport = (bpm, beats_per_bar, beat_unit);
+        if self.host.is_some() {
+            self.send_transport();
+        }
+    }
+
+    fn send_transport(&mut self) {
+        let (bpm, beats_per_bar, beat_unit) = self.transport;
+        self.send(ToHost::Transport {
+            bpm,
+            beats_per_bar,
+            beat_unit,
+        });
     }
 
     pub fn set_plugin_state_dir(&mut self, path: PathBuf) {
@@ -777,6 +797,7 @@ impl Fx {
             sample_rate: mico_core::ENGINE_RATE,
             max_block: mico_core::MAX_BLOCK as u32,
         });
+        self.send_transport();
         for i in 0..self.effects.len() {
             if let Some(m) = self.add_msg(i) {
                 self.effects[i].loading = true;

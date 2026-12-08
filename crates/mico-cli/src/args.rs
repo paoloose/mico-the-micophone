@@ -114,6 +114,12 @@ pub enum Cmd {
         /// `mono-mix`, `left` or `right`.
         #[arg(long, value_parser = ["mono-mix", "left", "right"])]
         mic_channel: Option<String>,
+        /// Tempo for tempo-synced plugins, in BPM (20–300).
+        #[arg(long)]
+        tempo: Option<f64>,
+        /// Time signature for tempo-synced plugins, e.g. `3/4` or `6/8`.
+        #[arg(long)]
+        meter: Option<String>,
     },
     /// Print events as they happen (meters with --meters).
     Watch {

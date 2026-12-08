@@ -305,11 +305,15 @@ impl DaemonLink for Fake {
                     log_level: "info".into(),
                     config_file: "~/.config/mico/config.toml".into(),
                     log_file: Some("~/.local/state/mico/micod.log".into()),
+                    tempo_bpm: 120.0,
+                    beats_per_bar: 4,
+                    beat_unit: 4,
                 };
                 if let Request::SetSettings { patch } = req {
                     settings.mic_open = patch.mic_open.unwrap_or(settings.mic_open);
                     settings.mic_channel_mode =
                         patch.mic_channel_mode.unwrap_or(settings.mic_channel_mode);
+                    settings.tempo_bpm = patch.tempo_bpm.unwrap_or(settings.tempo_bpm);
                 }
                 self.replies
                     .push(Incoming::Reply(Response::Settings(settings)))

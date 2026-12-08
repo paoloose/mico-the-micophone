@@ -20,6 +20,21 @@ pub struct Settings {
     pub config_file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_file: Option<String>,
+    /// The clock tempo-synced plugins follow: BPM, beats per bar, beat unit.
+    #[serde(default = "tempo")]
+    pub tempo_bpm: f64,
+    #[serde(default = "four")]
+    pub beats_per_bar: u8,
+    #[serde(default = "four")]
+    pub beat_unit: u8,
+}
+
+fn tempo() -> f64 {
+    120.0
+}
+
+fn four() -> u8 {
+    4
 }
 
 /// The settings to change; the rest stay.
@@ -29,4 +44,10 @@ pub struct SettingsPatch {
     pub mic_open: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mic_channel_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo_bpm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats_per_bar: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat_unit: Option<u8>,
 }

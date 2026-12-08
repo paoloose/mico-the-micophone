@@ -24,3 +24,8 @@ backend = "auto"
 
 [effects]
 mic = []
+
+[transport]
+tempo_bpm = 120.0
+beats_per_bar = 4
+beat_unit = 4

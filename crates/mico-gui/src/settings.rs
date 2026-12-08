@@ -65,6 +65,8 @@ impl MicoApp {
     fn settings_left(&mut self, ui: &mut Ui) {
         theme::card(ui, "Microphone", |ui| self.mic_settings(ui));
         ui.add_space(10.0);
+        theme::card(ui, "Tempo", |ui| self.tempo_settings(ui));
+        ui.add_space(10.0);
         theme::card(ui, "Plugins", |ui| self.plugin_settings(ui));
         ui.add_space(10.0);
         theme::card(ui, "Mico Picks", |ui| self.pick_settings(ui));
@@ -141,6 +143,61 @@ impl MicoApp {
         });
         ui.add_space(6.0);
         ui.label(theme::caption(&format!("Saved in {}", s.config_file)));
+    }
+
+    fn tempo_settings(&mut self, ui: &mut Ui) {
+        let Some(s) = self.settings.as_mut() else {
+            ui.spinner();
+            return;
+        };
+        ui.label(
+            RichText::new(
+                "The clock that tempo-synced plugins (delays, arpeggiators, LFOs) follow.",
+            )
+            .color(theme::DIM),
+        );
+        let mut bpm = s.tempo_bpm as f32;
+        let r = ui
+            .allocate_ui(egui::vec2(260.0, 18.0), |ui| {
+                crate::widgets::ValueBar::new("Tempo", &mut bpm, 20.0, 300.0)
+                    .unit("BPM")
+                    .default_value(120.0)
+                    .show(ui)
+            })
+            .inner;
+        if r.changed() {
+            s.tempo_bpm = f64::from((bpm * 10.0).round() / 10.0);
+        }
+        let mut patch = None;
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            patch = Some(SettingsPatch {
+                tempo_bpm: Some(s.tempo_bpm),
+                ..Default::default()
+            });
+        }
+        ui.horizontal(|ui| {
+            let label = ui.label("Time signature");
+            let current = format!("{}/{}", s.beats_per_bar, s.beat_unit);
+            egui::ComboBox::from_id_salt("meter")
+                .selected_text(&current)
+                .show_ui(ui, |ui| {
+                    for (n, d) in [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)] {
+                        let text = format!("{n}/{d}");
+                        if ui.selectable_label(current == text, &text).clicked() {
+                            patch = Some(SettingsPatch {
+                                beats_per_bar: Some(n),
+                                beat_unit: Some(d),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        if let Some(p) = patch {
+            self.set_settings(p);
+        }
     }
 
     fn plugin_settings(&mut self, ui: &mut Ui) {

@@ -61,6 +61,38 @@ pub struct Config {
     pub clips: ClipsConfig,
     pub hotkeys: HotkeysConfig,
     pub effects: EffectsConfig,
+    pub transport: TransportConfig,
+}
+
+/// The musical clock tempo-synced plugins follow (Mico has no play / stop: it always runs).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransportConfig {
+    pub tempo_bpm: f64,
+    pub beats_per_bar: u8,
+    /// The note value of a beat: 2, 4, 8 or 16.
+    pub beat_unit: u8,
+}
+
+impl Default for TransportConfig {
+    fn default() -> Self {
+        Self {
+            tempo_bpm: 120.0,
+            beats_per_bar: 4,
+            beat_unit: 4,
+        }
+    }
+}
+
+impl TransportConfig {
+    /// Tempos Mico accepts.
+    pub const TEMPO: std::ops::RangeInclusive<f64> = 20.0..=300.0;
+
+    pub fn valid(&self) -> bool {
+        Self::TEMPO.contains(&self.tempo_bpm)
+            && (1..=16).contains(&self.beats_per_bar)
+            && matches!(self.beat_unit, 2 | 4 | 8 | 16)
+    }
 }
 
 impl Default for Config {
@@ -72,6 +104,7 @@ impl Default for Config {
             clips: ClipsConfig::default(),
             hotkeys: HotkeysConfig::default(),
             effects: EffectsConfig::default(),
+            transport: TransportConfig::default(),
         }
     }
 }

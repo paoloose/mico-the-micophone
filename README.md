@@ -108,7 +108,8 @@ playing and the pads to resize it. Long files stream from disk, so you can play 
 positions in the same file.
 
 **Settings** holds what is not part of the patch: when your microphone opens (only while
-needed, or always) and which channel of a stereo mic Mico uses; the installed plugins per
+needed, or always) and which channel of a stereo mic Mico uses; the tempo and time signature
+tempo-synced plugins follow; the installed plugins per
 format, the folders searched and **Rescan**; Mico Picks and how to install the missing ones;
 the session (devices, connection, latency, apps, warnings) with diagnostics, the log level
 and a copyable report; and **Reset patch layout**.
@@ -158,6 +159,7 @@ mico node                            # the patch: nodes, levels and cables
 mico node set board --gain -6        # a node's level in dB (also: on / off; --pan, --name)
 mico status                          # what's going on
 mico settings --mic-open always      # keep the real mic open (default: on-demand)
+mico settings --tempo 90 --meter 3/4 # the clock tempo-synced plugins follow
 mico plugins                         # installed effect plugins
 mico fx add "Input Sensitivity"      # add an effect (mico fx: list them with their controls)
 mico fx set input-sensitivity threshold -45

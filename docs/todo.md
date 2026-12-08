@@ -41,7 +41,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
       cables; pitch bend, CC. Needs a MIDI device (or `snd-virmidi`) to verify.
 - [x] CLAP instruments (note ports, polyphonic notes; also in `mico-clap`).
 - [x] LV2 instruments (notes as MIDI events on the atom input that supports them).
-- [ ] Transport: a tempo / time signature setting; send it to CLAP and LV2 plugins as well.
+- [x] Transport: a tempo / time signature setting (Settings, `mico settings --tempo`), sent
+      to VST3 and CLAP plugins.
+- [ ] LV2 transport (`time:Position` on atom inputs that support it).
 
 ## 4. Plugins: reach
 

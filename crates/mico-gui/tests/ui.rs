@@ -793,6 +793,9 @@ fn settings_change_the_mic_rescan_plugins_and_reset_the_layout() {
         log_level: "info".into(),
         config_file: "/home/u/.config/mico/config.toml".into(),
         log_file: None,
+        tempo_bpm: 120.0,
+        beats_per_bar: 4,
+        beat_unit: 4,
     })));
     mock.push(Incoming::Reply(Response::Plugins(mico_ipc::PluginList {
         folders: [("clap".to_string(), vec!["/home/u/.clap".to_string()])].into(),
@@ -805,9 +808,18 @@ fn settings_change_the_mic_rescan_plugins_and_reset_the_layout() {
     assert!(mock.sent().contains(&Request::SetSettings {
         patch: mico_ipc::SettingsPatch {
             mic_open: Some("always".into()),
-            mic_channel_mode: None,
+            ..Default::default()
         },
     }));
+    h.get(By::new().role(egui::accesskit::Role::Slider).label("Tempo"))
+        .increment_accesskit();
+    h.run_steps(2);
+    assert!(
+        mock.sent().iter().any(|r| matches!(r,
+            Request::SetSettings { patch } if patch.tempo_bpm.is_some_and(|t| t > 120.0))),
+        "{:?}",
+        mock.sent()
+    );
     h.get_by_label("Rescan").click();
     h.run_steps(2);
     assert!(mock.sent().contains(&Request::RescanPlugins));

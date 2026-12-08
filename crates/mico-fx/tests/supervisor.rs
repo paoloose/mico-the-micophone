@@ -385,3 +385,34 @@ fn clap_plugin_state_survives_a_host_crash() {
     let out = d.run_const(&mut fx, 100, 0.2);
     assert_eq!(*out.last().unwrap(), 0.0, "still latched after the restart");
 }
+
+#[test]
+fn plugins_follow_the_tempo_set_in_mico() {
+    let mut fx = fx();
+    fx.set_transport(90.0, 4, 4);
+    add(&mut fx, "clap:mico.test.tempo");
+    let mut d = Driver::new(&fx);
+    let start = Instant::now();
+    while fx
+        .info()
+        .first()
+        .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "not running");
+        d.run_const(&mut fx, 10, 0.0);
+    }
+    let out = d.run_const(&mut fx, 60, 0.0);
+    assert!(
+        (out.last().unwrap() - 0.09).abs() < 1e-6,
+        "{}",
+        out.last().unwrap()
+    );
+    // a change reaches the running host
+    fx.set_transport(140.0, 3, 4);
+    let out = d.run_const(&mut fx, 60, 0.0);
+    assert!(
+        (out.last().unwrap() - 0.14).abs() < 1e-6,
+        "{}",
+        out.last().unwrap()
+    );
+}

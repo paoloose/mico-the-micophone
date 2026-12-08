@@ -7,7 +7,8 @@
 //!   (2000 controls, so its scan output is far larger than a pipe buffer, like big real
 //!   bundles such as LSP's), `mico.test.latch` (passes audio until it hears a sample above
 //!   0.5, then stays silent: the latch is plugin state, saved and restored, not a parameter),
-//!   `mico.test.synth` (an instrument: a 0.1 sine per held note, polyphonic);
+//!   `mico.test.synth` (an instrument: a 0.1 sine per held note, polyphonic), `mico.test.tempo`
+//!   (outputs the host's tempo / 1000);
 //! - LADSPA 4242 `mico_test_gain` (gain factor, plus an output meter with the input peak);
 //! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port) and
 //!   `urn:mico:test:latch` (the CLAP latch, keeping its latch through the LV2 state
@@ -299,7 +300,36 @@ impl Plugin for Synth {
     }
 }
 
-export_clap!(Gain, StereoGain, Delay, Crash, Hang, Big, Latch, Synth);
+/// Outputs the host's tempo / 1000 as a constant (0 without a tempo).
+pub struct Tempo {
+    bpm: f64,
+}
+
+impl Plugin for Tempo {
+    const INFO: Info = Info {
+        id: c"mico.test.tempo",
+        name: c"Test tempo",
+        vendor: c"Mico tests",
+        url: c"https://example.invalid",
+        version: c"0.0.0",
+        description: c"test plugin",
+    };
+    const PARAMS: &'static [Param] = &[];
+    fn new(_sr: f32, _max: u32) -> Self {
+        Tempo { bpm: 0.0 }
+    }
+    fn set_param(&mut self, _id: u32, _v: f64) {}
+    fn tempo(&mut self, bpm: f64) {
+        self.bpm = bpm;
+    }
+    fn process(&mut self, _i: &[&[f32]], o: &mut [&mut [f32]]) {
+        o[0].fill((self.bpm / 1000.0) as f32);
+    }
+}
+
+export_clap!(
+    Gain, StereoGain, Delay, Crash, Hang, Big, Latch, Synth, Tempo
+);
 
 // ------------------------------------------------------------------------- LADSPA
 

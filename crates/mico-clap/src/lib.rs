@@ -98,6 +98,8 @@ pub trait Plugin: Sized + Send + 'static {
     const INSTRUMENT: bool = false;
     /// A note starts (`velocity` > 0, 0..1) or ends (0) at the start of the block.
     fn note(&mut self, _key: u8, _velocity: f32) {}
+    /// The host's tempo (BPM), before each block that has one.
+    fn tempo(&mut self, _bpm: f64) {}
 }
 
 /// A plugin's saved state, shared between the plugin and the host. Set it when the state
@@ -350,6 +352,12 @@ unsafe extern "C" fn process<P: Plugin>(
     let Some(d) = i.dsp.as_mut() else {
         return CLAP_PROCESS_ERROR;
     };
+    // SAFETY: the transport is valid during the call when present.
+    if let Some(t) = unsafe { pr.transport.as_ref() }
+        && t.flags & clap_sys::events::CLAP_TRANSPORT_HAS_TEMPO != 0
+    {
+        d.tempo(t.tempo);
+    }
     if (!P::INSTRUMENT && pr.audio_inputs_count < 1) || pr.audio_outputs_count < 1 {
         return CLAP_PROCESS_ERROR;
     }

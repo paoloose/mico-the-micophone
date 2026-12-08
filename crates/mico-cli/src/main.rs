@@ -577,14 +577,36 @@ fn run(cli: Cli) -> Res<()> {
         Cmd::Settings {
             mic_open,
             mic_channel,
+            tempo,
+            meter,
         } => {
-            let request = if mic_open.is_none() && mic_channel.is_none() {
+            let meter = match meter.as_deref().map(|m| {
+                m.split_once('/').and_then(|(a, b)| {
+                    Some((a.trim().parse::<u8>().ok()?, b.trim().parse::<u8>().ok()?))
+                })
+            }) {
+                Some(None) => {
+                    return Err(Failure::Usage(
+                        "the meter is beats/unit, e.g. 4/4, 3/4 or 6/8".into(),
+                    ));
+                }
+                Some(Some(m)) => Some(m),
+                None => None,
+            };
+            let request = if mic_open.is_none()
+                && mic_channel.is_none()
+                && tempo.is_none()
+                && meter.is_none()
+            {
                 Request::GetSettings
             } else {
                 Request::SetSettings {
                     patch: mico_ipc::SettingsPatch {
                         mic_open,
                         mic_channel_mode: mic_channel,
+                        tempo_bpm: tempo,
+                        beats_per_bar: meter.map(|m| m.0),
+                        beat_unit: meter.map(|m| m.1),
                     },
                 }
             };
@@ -594,6 +616,10 @@ fn run(cli: Cli) -> Res<()> {
                 } else {
                     println!("mic open:      {}", s.mic_open);
                     println!("mic channel:   {}", s.mic_channel_mode);
+                    println!(
+                        "tempo:         {} BPM, {}/{}",
+                        s.tempo_bpm, s.beats_per_bar, s.beat_unit
+                    );
                     println!("log level:     {}", s.log_level);
                     println!("config file:   {}", s.config_file);
                     if let Some(log) = &s.log_file {

@@ -748,6 +748,7 @@ fn settings_open_the_mic_always_and_are_saved() {
             patch: SettingsPatch {
                 mic_open: Some("always".into()),
                 mic_channel_mode: Some("left".into()),
+                ..Default::default()
             },
         })
         .unwrap()
@@ -763,7 +764,29 @@ fn settings_open_the_mic_always_and_are_saved() {
         "mic not opened with mic_open = always\n{}",
         d.log()
     );
+    let refused = c.request(Request::SetSettings {
+        patch: SettingsPatch {
+            tempo_bpm: Some(500.0),
+            ..Default::default()
+        },
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    let Response::Settings(s) = c
+        .request(Request::SetSettings {
+            patch: SettingsPatch {
+                tempo_bpm: Some(90.0),
+                beats_per_bar: Some(3),
+                beat_unit: Some(4),
+                ..Default::default()
+            },
+        })
+        .unwrap()
+    else {
+        panic!("no settings")
+    };
+    assert_eq!((s.tempo_bpm, s.beats_per_bar, s.beat_unit), (90.0, 3, 4));
     let saved = std::fs::read_to_string(&s.config_file).unwrap();
+    assert!(saved.contains("tempo_bpm = 90.0"), "{saved}");
     assert!(
         saved.contains("mic_open = \"always\"") && saved.contains("mic_channel_mode = \"left\""),
         "{saved}"
