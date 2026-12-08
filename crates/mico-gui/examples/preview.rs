@@ -2,7 +2,7 @@
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
-//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
+//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
@@ -123,6 +123,15 @@ impl Fake {
                 "keys-1",
                 mico_graph::NodeKind::Keyboard,
             ));
+        }
+        if self.has("adder") {
+            // the Soundboard and the microphone grouped by an Adder on the way to Mico Mic
+            let sum = mico_graph::Node::new("sum", mico_graph::NodeKind::Add);
+            mico_graph::insert_on_link(&mut graph, "board-call", sum).unwrap();
+            graph.connect(
+                &mico_graph::Endpoint::new(mico_graph::MIC, "out"),
+                &mico_graph::Endpoint::new("sum", "in"),
+            );
         }
         if self.has("meter") {
             graph
@@ -468,6 +477,13 @@ impl DaemonLink for Fake {
             })
             .into(),
             mixes: [
+                (
+                    "sum".into(),
+                    MeterPair {
+                        peak: mic + 5.0,
+                        rms: mic,
+                    },
+                ),
                 (
                     mico_graph::CALL.into(),
                     MeterPair {

@@ -53,8 +53,17 @@ pub(crate) fn width_of(
         )
 }
 
+/// Elements: small special-purpose nodes drawn as a shape instead of a module (the Adder).
+pub(crate) fn is_element(kind: &NodeKind) -> bool {
+    matches!(kind, NodeKind::Add)
+}
+
+/// Diameter of an element.
+pub(crate) const ELEMENT: f32 = 30.0;
+
 pub(crate) fn module_width(kind: &NodeKind) -> f32 {
     match kind {
+        k if is_element(k) => ELEMENT,
         NodeKind::Plugin { .. } => 250.0,
         NodeKind::Vocoder { .. } | NodeKind::Soundboard { .. } => 220.0,
         NodeKind::Note { .. } => 200.0,
@@ -79,6 +88,9 @@ pub(crate) fn port_offset(kind: &NodeKind, port: &str, output: bool, width: f32)
     };
     let i = ports.iter().position(|p| p.name == port)?;
     let x = if output { width } else { 0.0 };
+    if is_element(kind) {
+        return Some(vec2(x, ELEMENT / 2.0));
+    }
     Some(vec2(x, PORT_TOP + i as f32 * PORT_STEP))
 }
 
@@ -117,6 +129,8 @@ pub(crate) struct Patch {
     pub(crate) collapsed: BTreeSet<String>,
     /// A module whose name is being edited.
     pub(crate) renaming: Option<(String, String)>,
+    /// The rename field has had its focus.
+    pub(crate) rename_focused: bool,
     /// A live gesture (a value being dragged) already has its undo step.
     gesture: bool,
     /// The wire was started by dragging (released over a port or empty space).
@@ -162,6 +176,7 @@ impl Default for Patch {
             rects: HashMap::new(),
             collapsed: BTreeSet::new(),
             renaming: None,
+            rename_focused: false,
             gesture: false,
             wire_dragging: false,
             dragging_copies: false,
@@ -180,6 +195,12 @@ impl Patch {
             collapsed: std::mem::take(&mut self.collapsed),
             ..Self::default()
         };
+    }
+
+    /// Starts renaming module `id`, whose name is `name`.
+    pub(crate) fn start_rename(&mut self, id: &str, name: String) {
+        self.renaming = Some((id.to_string(), name));
+        self.rename_focused = false;
     }
 
     pub(crate) fn graph(&self) -> Option<&Graph> {

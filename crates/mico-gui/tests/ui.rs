@@ -390,6 +390,101 @@ fn the_add_menu_adds_any_module_and_undo_takes_it_away() {
 }
 
 #[test]
+fn the_add_menu_scrolls_freely_with_the_wheel() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    // a long list: thirty installed plugins
+    let plugin = |i: usize| mico_ipc::PluginInfo {
+        reference: format!("clap:test.fx{i}"),
+        format: mico_ipc::PluginFormat::Clap,
+        name: format!("Effect {i:02}"),
+        vendor: "Test".into(),
+        path: format!("/x/fx{i}.clap"),
+        note_input: false,
+        native_editor: false,
+        audio_inputs: 2,
+        sidechain_inputs: 0,
+        audio_outputs: 2,
+        params: vec![],
+        meters: vec![],
+        unsupported: None,
+    };
+    mock.push(Incoming::Reply(Response::Plugins(mico_ipc::PluginList {
+        plugins: (0..30).map(plugin).collect(),
+        ..Default::default()
+    })));
+    h.get_by_label("Add").click();
+    h.run_steps(3);
+    let entry = || {
+        By::new()
+            .role(egui::accesskit::Role::Button)
+            .predicate(|n| n.label().is_some_and(|l| l.starts_with("Keyboard")))
+    };
+    let top = h.get(entry()).rect();
+    h.hover_at(top.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -400.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(10);
+    let scrolled = h.get(entry()).rect();
+    assert!(
+        scrolled.top() < top.top() - 200.0,
+        "the list stays where the wheel put it: {top:?} then {scrolled:?}"
+    );
+}
+
+#[test]
+fn a_renamed_module_keeps_its_name_on_enter_or_a_click_elsewhere() {
+    let mock = Mock::default();
+    let mut h = loaded(&mock, 0);
+    let rename = |h: &mut Harness<'static, MicoApp>, module: &str| {
+        h.get_by_label(&format!("{module} actions"))
+            .click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("Rename").click();
+        h.run_steps(3);
+        let field = h.get(By::new().role(egui::accesskit::Role::TextInput));
+        assert!(field.is_focused(), "the name field takes the keyboard");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+    };
+    let labels = |mock: &Mock| -> Vec<(String, Option<String>)> {
+        set_nodes(mock)
+            .into_iter()
+            .filter_map(|(id, p)| p.label.map(|l| (id, l)))
+            .collect()
+    };
+
+    rename(&mut h, "Gate");
+    h.get(By::new().role(egui::accesskit::Role::TextInput))
+        .type_text("Voice gate");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(labels(&mock), [("B".into(), Some("Voice gate".into()))]);
+    assert!(
+        h.query(By::new().role(egui::accesskit::Role::TextInput))
+            .is_none()
+    );
+
+    rename(&mut h, "Soundboard");
+    h.get(By::new().role(egui::accesskit::Role::TextInput))
+        .type_text("Jingles");
+    h.run_steps(2);
+    // a click on empty canvas ends the edit and keeps the name
+    h.get_by_label("Mico Mic module").click();
+    h.run_steps(3);
+    assert_eq!(
+        labels(&mock).last(),
+        Some(&("board".into(), Some("Jingles".into())))
+    );
+}
+
+#[test]
 fn several_instances_of_one_plugin_are_added_with_their_own_names() {
     let mock = Mock::default();
     let mut h = loaded(&mock, 0);

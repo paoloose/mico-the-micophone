@@ -190,20 +190,25 @@ fn the_window_imports_and_plays_a_clip_and_patches_real_effects() {
     });
     run_until(&mut h, 5, "faded out", |_| playing(&mut c).is_empty());
 
-    // --- add Mico's Input Sensitivity with a preset from the add menu, then put it on the
-    // microphone's cable from its module menu
+    // --- add Mico's Input Sensitivity from the add menu (once: its presets are settings of
+    // the module, not modules of their own), then put it on the microphone's cable from its
+    // module menu
     let gate = "clap:site.paoloose.apps.mico.input-sensitivity";
     assert!(effects(&mut c).is_empty());
-    search_add_menu(&mut h, "automatic threshold");
-    run_until(&mut h, 10, "the preset in the add menu", |h| {
-        h.query(menu_entry("Input Sensitivity · Automatic threshold"))
-            .is_some()
+    search_add_menu(&mut h, "input sensitivity");
+    run_until(&mut h, 10, "the plugin in the add menu", |h| {
+        h.query(menu_entry("Input Sensitivity")).is_some()
     });
+    assert!(
+        h.query(menu_entry("Input Sensitivity · Automatic threshold"))
+            .is_none(),
+        "a preset is not a second module"
+    );
     h.key_press(egui::Key::Enter);
     run_until(&mut h, 10, "Input Sensitivity running", |_| {
-        effects(&mut c).iter().any(|e| {
-            e.plugin == gate && e.status == EffectStatus::Running && e.values.get(1) == Some(&1.0)
-        })
+        effects(&mut c)
+            .iter()
+            .any(|e| e.plugin == gate && e.status == EffectStatus::Running)
     });
     let id = effects(&mut c)[0].id.clone();
     assert!(

@@ -810,6 +810,9 @@ impl MicoApp {
 
     /// Ports are spaced `PORT_STEP` apart; how tall the port column of a node is.
     pub(crate) fn ports_height(kind: &NodeKind) -> f32 {
+        if super::is_element(kind) {
+            return super::ELEMENT;
+        }
         let n = kind.inputs().len().max(kind.outputs().len()) as f32;
         super::PORT_TOP + (n - 1.0).max(0.0) * PORT_STEP + 10.0
     }

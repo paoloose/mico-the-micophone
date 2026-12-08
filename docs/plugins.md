@@ -22,9 +22,15 @@ formats keep working.
 
 Mico ships **Input Sensitivity** (a Discord-style voice gate) and **Mico Delay**. Add either
 from **Add** on the Patch. Mico Delay buffers
-the audio and plays it once after the set time (250 ms by default). Click **Time** to enter
-10–5000 ms, including decimals. Changing the time clears the previous buffer and starts
-buffering at the new setting.
+the audio and plays it once after the set time (250 ms by default). The slider covers
+10–5000 ms; click **Time** to type any delay up to ten minutes, including decimals. Changing
+the time clears the previous buffer and starts buffering at the new setting. When its input
+falls silent, a delay still plays out what it holds: effects keep running for their *tail*
+(CLAP `clap.tail`) before Mico lets an idle lane rest.
+
+Presets from Mico Picks (such as Input Sensitivity's *Automatic threshold*) are settings,
+not separate modules: the add menu lists each plugin once, and the module has the controls
+(**Automatic** is a switch on Input Sensitivity). `mico fx add … --preset` still applies one.
 
 ## Using effects
 

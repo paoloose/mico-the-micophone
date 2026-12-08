@@ -14,9 +14,11 @@ hear is what the cables say, and every setting lives on the node it affects.
 
 ## Patch model (routing version 2)
 
-- **Fan-out everywhere.** Any output feeds any number of inputs. An ordinary input takes one
-  cable. Mixer inputs and output nodes (Mico Mic, Output) sum any number of cables, each
-  with its own cable gain. There are no default mix nodes.
+- **Fan-out everywhere.** Any output feeds any number of inputs, and every input sums any
+  number of cables, each with its own cable gain. Mixer, Adder and the outputs (Mico Mic,
+  Output) sum by themselves; for any other input with several cables the engine puts a
+  hidden mixer in front (`mico_graph::summed`), so a plugin run splits there. There are no
+  default mix nodes. (Amended: inputs first took one cable each.)
 - **Every node has `enabled`.** On a source or output it mutes; on an effect it bypasses
   (audio passes through). Live setting changes (enabled, gains, plugin params) do not bump
   the graph `revision`; structural edits (nodes, cables, cable gains) do.
@@ -30,6 +32,7 @@ hear is what the cables say, and every setting lives on the node it affects.
   | Plugin | in (+ sidechain) / out | plugin, params |
   | Vocoder | voice, carrier / out | bands, low_hz, high_hz |
   | Mixer | in (many) / out | — |
+  | Adder | in (many) / out | — (an element: drawn as a round +, no controls) |
   | Gain | in / out | gain_db |
   | Pan | in / out | pan, width |
   | Meter | in | — |

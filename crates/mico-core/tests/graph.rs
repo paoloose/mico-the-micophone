@@ -203,12 +203,8 @@ fn lanes_are_maximal_serial_runs() {
 fn compile_refuses_invalid_graphs_and_reused_slots() {
     let mut g = unity();
     mico_graph::insert_on_link(&mut g, "mic-call", plugin("a")).unwrap();
-    g.links
-        .push(Link::new("dup", ("board", "out"), ("a", "in")));
-    assert!(
-        compile(&g, &[], &Slots::for_graph(&g)).is_err(),
-        "input taken twice"
-    );
+    g.links.push(Link::new("loop", ("a", "out"), ("a", "in")));
+    assert!(compile(&g, &[], &Slots::for_graph(&g)).is_err(), "a cycle");
 
     let mut g = unity();
     mico_graph::insert_on_link(&mut g, "mic-call", plugin("a")).unwrap();
@@ -445,6 +441,55 @@ fn gain_pan_and_disabled_nodes_shape_the_signal() {
     });
     h.run(&vec![0.5; 1024], 256);
     assert!((h.out.mic[0][4800 + 1000] - 0.4).abs() < 1e-4);
+}
+
+#[test]
+fn an_input_with_two_cables_sums_them() {
+    // Microphone and Soundboard both into one Gain, which alone feeds Mico Mic
+    let mut g = unity();
+    mico_graph::insert_on_link(&mut g, "mic-call", Node::new("level", NodeKind::gain())).unwrap();
+    g.links.retain(|l| l.id != "board-call");
+    let board = g.connect(
+        &Endpoint::new("board", "out"),
+        &Endpoint::new("level", "in"),
+    );
+    g.link_mut(&board).unwrap().gain_db = -6.0206;
+    assert_eq!(mico_graph::validate(&g), vec![]);
+    let slots = Slots::for_graph(&g);
+    let mut h = harness();
+    for (id, gain) in [("level", 0.5), ("board", 1.0)] {
+        h.send(Command::SetSlot {
+            slot: slots.gain(id).unwrap(),
+            gains: [gain; 2],
+            ramp_frames: 0,
+        });
+    }
+    h.ctl.set_graph(compile_with(&g, &[])).unwrap();
+    h.send(play(0, vec![0.4; 9600]));
+    h.run(&vec![0.5; 4800], 256);
+    // (0.5 + 0.4 × 0.5) × 0.5
+    let got = h.out.mic[0][4000];
+    assert!((got - 0.35).abs() < 1e-4, "{got}");
+    // each cable is still metered on its own
+    h.ctl.mix_input_meters().for_each(drop);
+    h.run(&vec![0.5; 1024], 256);
+    let inputs: std::collections::BTreeMap<_, _> = h.ctl.mix_input_meters().collect();
+    let db = inputs[board.as_str()].rms_db[0];
+    assert!((db - mico_core::dsp::lin_to_db(0.2)).abs() < 0.05, "{db}");
+}
+
+#[test]
+fn a_second_cable_into_a_plugin_ends_its_run() {
+    let mut g = unity();
+    mico_graph::chain_insert(&mut g, 0, plugin("a")).unwrap();
+    mico_graph::chain_insert(&mut g, 1, plugin("b")).unwrap();
+    assert_eq!(lanes(&g), vec![vec!["a".to_string(), "b".to_string()]]);
+    g.connect(&Endpoint::new("board", "out"), &Endpoint::new("b", "in"));
+    assert_eq!(
+        lanes(&g),
+        vec![vec!["a".to_string()], vec!["b".to_string()]]
+    );
+    compile_with(&g, &[Some(0), Some(1)]);
 }
 
 #[test]

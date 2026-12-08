@@ -50,6 +50,7 @@ pub struct LanePlan {
 /// plugin into the next while the cable between them is the only one leaving the first and
 /// carries no gain or bound level.
 pub fn lanes(g: &Graph) -> Vec<Vec<String>> {
+    let g = &*mico_graph::summed(g);
     let Ok(order) = g.order() else {
         return Vec::new();
     };
@@ -397,6 +398,8 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
     {
         return Err(p.to_string());
     }
+    // inputs with several cables that do not sum by themselves get a Mixer in front
+    let g = &*mico_graph::summed(g);
     let order = g.order().map_err(|p| p.to_string())?;
     let runs = lanes(g);
 
@@ -635,7 +638,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                 });
                 vocoders.push(Vocoder::new(*settings));
             }
-            NodeKind::Mix | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => {
+            NodeKind::Mix | NodeKind::Add | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => {
                 let from = inputs.len();
                 let mut mix_max = 0;
                 for l in g.links_to(&node.id) {
@@ -647,10 +650,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                 for inp in &mut inputs[from..] {
                     align(inp, mix_max, node.title())?;
                 }
-                let port = if node.kind == NodeKind::Mix {
-                    "out"
-                } else {
+                let port = if node.kind.outputs().is_empty() {
                     "in"
+                } else {
+                    "out"
                 };
                 let out = new_out!(mix_max, port);
                 match node.kind {

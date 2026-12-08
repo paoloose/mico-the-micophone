@@ -108,7 +108,7 @@ fn one_sided_clips_get_their_own_boards() {
 }
 
 #[test]
-fn one_sided_board_feeding_an_effect_gets_a_mixer() {
+fn one_sided_board_feeding_an_effect_sums_into_it() {
     // v1: board:headphones → plugin → headphones mix
     let mut g = v1_default_graph();
     insert_on_link(&mut g, "board-headphones", plugin("fx")).unwrap();
@@ -118,10 +118,8 @@ fn one_sided_board_feeding_an_effect_gets_a_mixer() {
     };
     migrate_v1(&mut g, &LegacyLevels::default(), routes);
     assert_eq!(validate(&g), vec![]);
-    let into_fx: Vec<_> = g.links_to("fx").collect();
-    assert_eq!(into_fx.len(), 1);
-    let mixer = &into_fx[0].from.node;
-    assert_eq!(g.node(mixer).unwrap().kind, NodeKind::Mix);
+    // both boards sum straight into the effect's input
+    assert_eq!(g.links_to("fx").count(), 2);
     assert!(g.reaches(&Endpoint::new(BOARD_PRIVATE, "out"), "fx"));
     assert!(g.reaches(&Endpoint::new(BOARD, "out"), "fx"));
 }
@@ -247,7 +245,7 @@ fn branched_chain_is_ambiguous_with_a_way_out() {
 }
 
 #[test]
-fn rejects_cycles_missing_endpoints_and_double_inputs() {
+fn rejects_cycles_and_missing_endpoints() {
     let mut g = from_legacy(
         &legacy(&["a", "b"]),
         &LegacyLevels::default(),
@@ -255,7 +253,6 @@ fn rejects_cycles_missing_endpoints_and_double_inputs() {
     );
     g.links.push(Link::new("loop", ("b", "out"), ("a", "in")));
     let c = codes(&g);
-    assert!(c.contains(&ProblemCode::InputTaken), "{c:?}");
     assert!(c.contains(&ProblemCode::Cycle), "{c:?}");
     let cyc = validate(&g)
         .into_iter()
@@ -305,13 +302,22 @@ fn outputs_sum_and_fan_out_and_most_nodes_are_optional() {
     g.connect(&Endpoint::new(&fx, "out"), &Endpoint::new(&gain, "in"));
     g.connect(&Endpoint::new(&gain, "out"), &Endpoint::new(&meter, "in"));
     assert_eq!(validate(&g), vec![]);
-    // an ordinary input keeps one cable: connecting again replaces it
+    // every input sums: a second cable joins the first
     g.connect(&Endpoint::new(BOARD, "out"), &Endpoint::new(&fx, "in"));
-    assert_eq!(g.links_to(&fx).count(), 1);
+    assert_eq!(g.links_to(&fx).count(), 2);
     assert_eq!(validate(&g), vec![]);
-    // removing an effect bridges its input to what it fed
+    // the engine runs it with a Mixer in front of the effect
+    let run = summed(&g);
+    let into: Vec<_> = run.links_to(&fx).collect();
+    assert_eq!(into.len(), 1);
+    assert_eq!(run.node(&into[0].from.node).unwrap().kind, NodeKind::Mix);
+    assert_eq!(run.links_to(&into[0].from.node).count(), 2);
+    assert!(run.order().is_ok());
+    // removing an effect bridges each of its inputs to what it fed
     g.remove_node(&fx);
     assert!(g.reaches(&Endpoint::new(BOARD, "out"), &meter));
+    assert!(g.reaches(&Endpoint::new(MIC, "out"), &meter));
+    assert_eq!(validate(&g), vec![]);
     // the Microphone and the Output can go; Mico Mic cannot
     g.remove_node(MIC);
     g.remove_node(HEADPHONES);

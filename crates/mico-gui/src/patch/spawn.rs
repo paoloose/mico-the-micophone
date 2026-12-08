@@ -25,6 +25,8 @@ pub(crate) struct Spawn {
     pub(crate) on_cable: Option<String>,
     pub(crate) focus: bool,
     pub(crate) highlighted: usize,
+    /// The highlight moved by keyboard: bring it into view once.
+    reveal: bool,
 }
 
 impl Spawn {
@@ -37,6 +39,7 @@ impl Spawn {
             on_cable: None,
             focus: true,
             highlighted: 0,
+            reveal: false,
         }
     }
 }
@@ -163,7 +166,8 @@ impl MicoApp {
             "Envelope Follower",
             "moves a plugin control with a level",
         ));
-        out.push(kind(NodeKind::Mix, "Mixer", "sums any number of cables"));
+        out.push(kind(NodeKind::Add, "Adder", "groups cables into one"));
+        out.push(kind(NodeKind::Mix, "Mixer", "a level for each cable"));
         out.push(kind(NodeKind::gain(), "Gain", "a level"));
         out.push(kind(
             NodeKind::Pan { pan: 0.0 },
@@ -208,15 +212,10 @@ impl MicoApp {
             };
             for pick in &list.picks {
                 match list.installed(&pick.reference) {
+                    // once: a preset is a setting of the module (Automatic is a switch on
+                    // Input Sensitivity), not another module
                     Some(p) if p.unsupported.is_none() => {
                         out.push(entry(p, Default::default(), true));
-                        for preset in &pick.presets {
-                            let mut e = entry(p, preset.values.clone(), true);
-                            if let Entry::Plugin { name, .. } = &mut e {
-                                *name = format!("{} · {}", p.name, preset.name);
-                            }
-                            out.push(e);
-                        }
                     }
                     Some(_) => {}
                     None => {
@@ -315,14 +314,17 @@ impl MicoApp {
                         }
                         if search.changed() {
                             spawn.highlighted = 0;
+                            spawn.reveal = true;
                         }
                         ui.input(|i| {
                             if i.key_pressed(egui::Key::ArrowDown) {
                                 spawn.highlighted =
                                     (spawn.highlighted + 1).min(entries.len().saturating_sub(1));
+                                spawn.reveal = true;
                             }
                             if i.key_pressed(egui::Key::ArrowUp) {
                                 spawn.highlighted = spawn.highlighted.saturating_sub(1);
+                                spawn.reveal = true;
                             }
                             if i.key_pressed(egui::Key::Enter) && !entries.is_empty() {
                                 chosen = Some(spawn.highlighted);
@@ -338,6 +340,7 @@ impl MicoApp {
                             .max_height(360.0)
                             .show(ui, |ui| {
                                 let mut last = None;
+                                let reveal = std::mem::take(&mut spawn.reveal);
                                 for (i, e) in entries.iter().enumerate() {
                                     let group = e.group();
                                     if last != Some(group) {
@@ -349,7 +352,13 @@ impl MicoApp {
                                         );
                                         last = Some(group);
                                     }
-                                    if entry_row(ui, e, i == spawn.highlighted).clicked() {
+                                    let highlighted = i == spawn.highlighted;
+                                    let row = entry_row(ui, e, highlighted);
+                                    if highlighted && reveal {
+                                        // only when the keyboard moved it: the wheel scrolls freely
+                                        row.scroll_to_me(None);
+                                    }
+                                    if row.clicked() {
                                         chosen = Some(i);
                                     }
                                 }
@@ -496,7 +505,7 @@ fn plugin_notes(e: &Entry) -> bool {
 
 fn entry_row(ui: &mut Ui, e: &Entry, highlighted: bool) -> egui::Response {
     let name = e.name();
-    let r = ui.add(
+    ui.add(
         egui::Button::new(RichText::new(&name).color(theme::TEXT))
             .right_text(RichText::new(e.detail()).size(10.5).color(theme::DIM))
             .fill(if highlighted {
@@ -506,9 +515,5 @@ fn entry_row(ui: &mut Ui, e: &Entry, highlighted: bool) -> egui::Response {
             })
             .frame_when_inactive(highlighted)
             .min_size(egui::vec2(ui.available_width(), 22.0)),
-    );
-    if highlighted {
-        r.scroll_to_me(None);
-    }
-    r
+    )
 }

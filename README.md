@@ -56,15 +56,16 @@ Everything else is a cable or a module setting, not a separate option:
 - *Quieter clips in the call*: select the **Soundboard → Mico Mic** cable and drag its gain.
 - *Share an app*: add its **Application** module and connect it to **Mico Mic**.
 
-An output can feed any number of inputs. Mico Mic, Headphones and **Mixer** inputs sum any
-number of cables; other inputs take one. Each module has its controls inside (device, level,
+An output can feed any number of inputs, and every input sums any number of cables, each with
+its own gain. The **Adder**, a small round **+**, groups cables into one: connect several
+cables into it and take one out. Each module has its controls inside (device, level,
 meter, plugin parameters), a light in its title bar that turns it on or off (off mutes a
 source or output and bypasses an effect), a caret to collapse it, and a **•••** menu to
 rename, duplicate, put it on a cable, disconnect, delete, or open its own view or editor.
 
 **Add** a module from the **Add** button, by right-clicking empty space, or by just typing. The
 list covers inputs, soundboards, every installed plugin (as many instances as you like),
-utilities (**Mixer**, **Gain**, **Pan**, **Meter**, **Note**, **Vocoder**, **LFO**,
+utilities (**Adder**, **Mixer** with a level per cable, **Gain**, **Pan**, **Meter**, **Note**, **Vocoder**, **LFO**,
 **Envelope Follower**) and outputs. New
 modules arrive unconnected where you clicked. Drop a cable on empty space to add a module
 already connected to it, or drop a module onto a cable to insert it there.

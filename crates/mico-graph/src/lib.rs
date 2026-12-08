@@ -13,8 +13,9 @@
 //! ```
 //!
 //! Rules (checked by [`validate`]):
-//! - Every output feeds any number of inputs. An ordinary input takes one cable; Mixer inputs
-//!   and the outputs (Mico Mic, Output) sum any number, each cable with its own gain.
+//! - Every output feeds any number of inputs, and every input sums any number of cables, each
+//!   with its own gain. Mixer, Adder and the outputs (Mico Mic, Output) sum them themselves;
+//!   for the other nodes the engine sums them first ([`summed`]).
 //! - Every node has `enabled`: off mutes a source, output or utility and bypasses an effect.
 //!   Node settings (gains, pan, plugin params) live on the node.
 //! - Exactly one Mico Mic ([`CALL`]). At most one Microphone ([`MIC`]) and one Output
@@ -106,6 +107,9 @@ pub enum NodeKind {
     },
     /// Sums any number of cables into `in`; output `out`.
     Mix,
+    /// An element that only adds: any number of cables into `in`, their sum at `out`. No
+    /// level and no settings; it groups cables (drawn as a small round element).
+    Add,
     /// A level. Input `in`, output `out`.
     Gain {
         #[serde(default, with = "db_or_null")]
@@ -309,6 +313,7 @@ impl NodeKind {
             NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
             NodeKind::Mix => "Mixer",
+            NodeKind::Add => "Adder",
             NodeKind::Gain { .. } => "Gain",
             NodeKind::Pan { .. } => "Pan",
             NodeKind::Meter => "Meter",
@@ -330,6 +335,7 @@ impl NodeKind {
             NodeKind::Application { .. } => "app",
             NodeKind::Plugin { .. } => "plugin",
             NodeKind::Mix => "mix",
+            NodeKind::Add => "add",
             NodeKind::Gain { .. } => "gain",
             NodeKind::Pan { .. } => "pan",
             NodeKind::Meter => "meter",
@@ -352,6 +358,7 @@ impl NodeKind {
             NodeKind::Plugin { .. } if self.is_plugin_source() => Group::Sources,
             NodeKind::Plugin { .. } | NodeKind::Vocoder { .. } => Group::Effects,
             NodeKind::Mix
+            | NodeKind::Add
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
             | NodeKind::Meter
@@ -401,16 +408,14 @@ impl NodeKind {
 
     /// Input ports.
     pub fn inputs(&self) -> &'static [PortSpec] {
+        // every input sums its cables: Mixer and the outputs natively, the rest through a
+        // mixer the engine puts in front of them ([`summed`])
         const IN: PortSpec = PortSpec {
-            name: "in",
-            channels: 2,
-            multi: false,
-        };
-        const SUM: PortSpec = PortSpec {
             name: "in",
             channels: 2,
             multi: true,
         };
+        const SUM: PortSpec = IN;
         const NOTES: PortSpec = PortSpec {
             name: "notes",
             channels: 0,
@@ -435,7 +440,9 @@ impl NodeKind {
                 },
             ],
             NodeKind::Plugin { notes: true, .. } => &[IN, NOTES],
-            NodeKind::Mix | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => &[SUM],
+            NodeKind::Mix | NodeKind::Add | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => {
+                &[SUM]
+            }
             NodeKind::Vocoder { .. } => &[
                 PortSpec {
                     name: "voice",
@@ -452,6 +459,14 @@ impl NodeKind {
             | NodeKind::Follower { .. }
             | NodeKind::Meter => &[IN],
         }
+    }
+
+    /// Sums the cables into its inputs itself (with a gain and meter per cable).
+    pub fn sums(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::Mix | NodeKind::Add | NodeKind::MicoMic { .. } | NodeKind::Output { .. }
+        )
     }
 
     /// Has an input for sound (not only notes).
@@ -475,6 +490,7 @@ impl NodeKind {
             NodeKind::Soundboard { .. }
             | NodeKind::Plugin { .. }
             | NodeKind::Mix
+            | NodeKind::Add
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
             | NodeKind::Vocoder { .. }
@@ -775,7 +791,8 @@ impl Graph {
     }
 
     /// Connects `from` to `to` and returns the cable's id. An input that takes one cable
-    /// loses its previous one; an existing identical cable is reused.
+    /// loses its previous one (inputs of sound and notes all sum); an existing identical
+    /// cable is reused.
     pub fn connect(&mut self, from: &Endpoint, to: &Endpoint) -> String {
         if let Some(l) = self.links.iter().find(|l| &l.from == from && &l.to == to) {
             return l.id.clone();
@@ -815,21 +832,30 @@ impl Graph {
             self.nodes[i].kind,
             NodeKind::Plugin { .. } | NodeKind::Gain { .. } | NodeKind::Pan { .. }
         );
-        let input = bridge
-            .then(|| {
-                self.links_to(id)
-                    .find(|l| l.to.port == "in")
-                    .map(|l| l.from.clone())
-            })
-            .flatten();
+        let inputs: Vec<Endpoint> = if bridge {
+            self.links_to(id)
+                .filter(|l| l.to.port == "in")
+                .map(|l| l.from.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.links.retain(|l| l.to.node != id);
-        match input {
-            Some(from) => {
-                for l in self.links.iter_mut().filter(|l| l.from.node == id) {
-                    l.from = from.clone();
+        // every cable in now feeds what the node fed
+        let outs: Vec<Link> = self.links_from(id).cloned().collect();
+        self.links.retain(|l| l.from.node != id);
+        for out in outs {
+            for (k, from) in inputs.iter().enumerate() {
+                if self.links.iter().any(|l| &l.from == from && l.to == out.to) {
+                    continue;
                 }
+                let mut l = out.clone();
+                l.from = from.clone();
+                if k > 0 {
+                    l.id = self.new_link_id();
+                }
+                self.links.push(l);
             }
-            None => self.links.retain(|l| l.from.node != id),
         }
         Some(self.nodes.remove(i))
     }
@@ -1172,7 +1198,11 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
     }
     let limits: [(usize, usize, &str); 7] = [
         (g.plugins().count(), MAX_PLUGINS, "plugins"),
-        (count(|k| matches!(k, NodeKind::Mix)), MAX_MIXES, "mixers"),
+        (
+            count(|k| matches!(k, NodeKind::Mix | NodeKind::Add)),
+            MAX_MIXES,
+            "mixers and adders",
+        ),
         (
             count(|k| matches!(k, NodeKind::Vocoder { .. })),
             MAX_VOCODERS,
@@ -1589,10 +1619,7 @@ pub fn migrate_v1(g: &mut Graph, levels: &LegacyLevels, routes: LegacyRoutes) {
         }
         let outs: Vec<Link> = g.links_from(mix).cloned().collect();
         let [out] = outs.as_slice() else { continue };
-        let sums = g
-            .node(&out.to.node)
-            .and_then(|n| n.kind.inputs().iter().find(|p| p.name == out.to.port))
-            .is_some_and(|p| p.multi);
+        let sums = g.node(&out.to.node).is_some_and(|n| n.kind.sums());
         if !sums {
             continue;
         }
@@ -1603,6 +1630,44 @@ pub fn migrate_v1(g: &mut Graph, levels: &LegacyLevels, routes: LegacyRoutes) {
         g.links.retain(|l| l.id != out.id);
         g.nodes.retain(|n| n.id != mix);
     }
+}
+
+/// `g` as the engine runs it: every input of a node that does not sum by itself (a plugin,
+/// Gain, Vocoder…) with more than one cable gets a Mixer in front, `<node>~<port>`, which
+/// the cables feed instead. Cable ids are kept, so their meters still apply.
+pub fn summed(g: &Graph) -> std::borrow::Cow<'_, Graph> {
+    let crowded: Vec<Endpoint> = g
+        .nodes
+        .iter()
+        .filter(|n| !n.kind.sums())
+        .flat_map(|n| {
+            n.kind
+                .inputs()
+                .iter()
+                .filter(|p| p.channels > 0)
+                .map(|p| Endpoint::new(&n.id, p.name))
+        })
+        .filter(|to| g.links.iter().filter(|l| &l.to == to).count() > 1)
+        .collect();
+    if crowded.is_empty() {
+        return std::borrow::Cow::Borrowed(g);
+    }
+    let mut g = g.clone();
+    for to in crowded {
+        let id = format!("{}~{}", to.node, to.port);
+        for l in g.links.iter_mut().filter(|l| l.to == to) {
+            l.to = Endpoint::new(&id, "in");
+        }
+        g.nodes.push(Node::new(&id, NodeKind::Mix));
+        g.links.push(Link {
+            id: format!("{id}~out"),
+            from: Endpoint::new(&id, "out"),
+            to,
+            gain_db: 0.0,
+            v1_level: None,
+        });
+    }
+    std::borrow::Cow::Owned(g)
 }
 
 /// Why the legacy chain commands cannot edit this graph.

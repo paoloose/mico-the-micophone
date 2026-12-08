@@ -60,7 +60,7 @@ impl MicoApp {
                     None => m.ports.get(end).copied(),
                 }
             }
-            NodeKind::Mix | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => {
+            NodeKind::Mix | NodeKind::Add | NodeKind::MicoMic { .. } | NodeKind::Output { .. } => {
                 m.mixes.get(&node.id).copied().or(m.ports.get(end).copied())
             }
             _ => m.ports.get(end).copied(),
@@ -119,8 +119,68 @@ impl MicoApp {
         }
     }
 
+    /// Draws element `node` (an Adder): a circle with its symbol, no title or body.
+    fn element(&mut self, ui: &mut Ui, node: &Node, at: Pos2) -> egui::Response {
+        let rect = Rect::from_min_size(at, vec2(super::ELEMENT, super::ELEMENT));
+        let r = ui.interact(
+            rect,
+            ui.scope_id().with(("element", &node.id)),
+            Sense::click_and_drag(),
+        );
+        let name = self.title(node);
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} module"))
+        });
+        let cat = Category::from(node.kind.group());
+        let selected = self.patch.selected.contains(&node.id);
+        let level = self
+            .meters
+            .mixes
+            .get(&node.id)
+            .map_or(f32::NEG_INFINITY, |m| m.peak);
+        // brighter while sound passes
+        let lit = ((level + 60.0) / 60.0).clamp(0.0, 1.0) * f32::from(node.enabled);
+        let p = ui.painter();
+        let c = rect.center();
+        let radius = super::ELEMENT / 2.0;
+        p.circle_filled(
+            c,
+            radius,
+            theme::mix(theme::CARD, cat.color(), 0.15 + 0.35 * lit),
+        );
+        let ring = if selected {
+            Stroke::new(1.5, theme::ACCENT)
+        } else if r.hovered() {
+            Stroke::new(1.0, theme::TEXT)
+        } else {
+            Stroke::new(1.0, cat.color())
+        };
+        p.circle_stroke(c, radius - 0.5, ring);
+        let ink = if node.enabled {
+            theme::TEXT
+        } else {
+            theme::DIM
+        };
+        let arm = radius * 0.45;
+        p.line_segment(
+            [c - vec2(arm, 0.0), c + vec2(arm, 0.0)],
+            Stroke::new(2.0, ink),
+        );
+        p.line_segment(
+            [c - vec2(0.0, arm), c + vec2(0.0, arm)],
+            Stroke::new(2.0, ink),
+        );
+        r.on_hover_text(format!("{name}: adds every cable into it"))
+    }
+
     /// Draws module `node` with its top-left corner at `at`.
     pub(crate) fn module(&mut self, ui: &mut Ui, graph: &Graph, node: &Node, at: Pos2) {
+        if super::is_element(&node.kind) {
+            let r = self.element(ui, node, at);
+            self.patch.rects.insert(node.id.clone(), r.rect);
+            self.grab(ui, graph, node, &r);
+            return;
+        }
         let w = width_of(&self.desktop.widths, node);
         let cat = Category::from(node.kind.group());
         let selected = self.patch.selected.contains(&node.id);
@@ -178,6 +238,17 @@ impl MicoApp {
             self.resize_grip(ui, node, rect, w);
         }
         let title = inner.inner;
+        self.grab(ui, graph, node, &title);
+        if title.double_clicked() {
+            self.patch.start_rename(&id, self.title(node));
+        }
+    }
+
+    /// Selecting, moving (Alt: copies), dropping on a cable and the menu, by the module's
+    /// handle `title` (its title bar, or the whole of an element).
+    fn grab(&mut self, ui: &mut Ui, graph: &Graph, node: &Node, title: &egui::Response) {
+        let id = node.id.clone();
+        let selected = self.patch.selected.contains(&id);
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if title.drag_started() && !selected && !shift {
             self.patch.selected = [id.clone()].into();
@@ -215,9 +286,6 @@ impl MicoApp {
                 self.patch.selected = [id.clone()].into();
             }
             self.patch.cable = None;
-        }
-        if title.double_clicked() {
-            self.patch.renaming = Some((id.clone(), self.title(node)));
         }
         title.context_menu(|ui| self.module_menu(ui, graph, node));
     }
@@ -277,9 +345,15 @@ impl MicoApp {
                         .desired_width(w - 80.0)
                         .font(egui::FontId::proportional(12.0)),
                 );
-                r.request_focus();
-                if r.lost_focus() {
+                // focus once: asking every frame would undo Enter and clicks elsewhere
+                let fresh = !self.patch.rename_focused;
+                if fresh {
+                    r.request_focus();
+                    self.patch.rename_focused = true;
+                }
+                if !fresh && !r.has_focus() {
                     self.patch.renaming = None;
+                    self.patch.rename_focused = false;
                     if !row.input(|i| i.key_pressed(egui::Key::Escape)) {
                         let label =
                             (text.trim() != node.kind.label()).then(|| text.trim().to_string());
@@ -355,7 +429,7 @@ impl MicoApp {
     fn module_menu(&mut self, ui: &mut Ui, graph: &Graph, node: &Node) {
         let id = node.id.clone();
         if ui.button("Rename").clicked() {
-            self.patch.renaming = Some((id.clone(), self.title(node)));
+            self.patch.start_rename(&id, self.title(node));
             ui.close();
         }
         if node.kind.singleton_id().is_none() && ui.button("Duplicate").clicked() {
@@ -475,6 +549,7 @@ impl MicoApp {
 
     fn module_body(&mut self, ui: &mut Ui, graph: &Graph, node: &Node) {
         match &node.kind {
+            NodeKind::Add => {}
             NodeKind::Keyboard => self.keyboard_body(ui, node),
             NodeKind::Lfo { .. } | NodeKind::Follower { .. } => {
                 self.modulator_body(ui, graph, node)
