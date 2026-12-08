@@ -2,21 +2,44 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// (package, library stem, installed name)
 const PLUGINS: &[(&str, &str, &str)] = &[
     (
         "mico-input-sensitivity",
-        "libmico_input_sensitivity.so",
+        "libmico_input_sensitivity",
         "mico-input-sensitivity.clap",
     ),
-    ("mico-delay", "libmico_delay.so", "mico-delay.clap"),
+    ("mico-delay", "libmico_delay", "mico-delay.clap"),
 ];
-const APP: &[&str] = &[
-    "mico",
-    "mico-gui",
-    "micod",
-    "micod-pipewire",
-    "mico-fx-host",
-];
+
+/// Whether the build is for macOS: the target named by `CARGO_BUILD_TARGET`, else this host.
+fn macos() -> bool {
+    std::env::var("CARGO_BUILD_TARGET").map_or(cfg!(target_os = "macos"), |t| t.contains("apple"))
+}
+
+fn app_binaries() -> &'static [&'static str] {
+    if macos() {
+        &[
+            "mico",
+            "mico-gui",
+            "micod",
+            "micod-coreaudio",
+            "mico-fx-host",
+        ]
+    } else {
+        &[
+            "mico",
+            "mico-gui",
+            "micod",
+            "micod-pipewire",
+            "mico-fx-host",
+        ]
+    }
+}
+
+fn library(stem: &str) -> String {
+    format!("{stem}.{}", if macos() { "dylib" } else { "so" })
+}
 
 pub fn run(kind: &OsStr, output: &Path, release: bool) -> anyhow::Result<()> {
     let app = kind == "app";
@@ -44,9 +67,17 @@ pub fn run(kind: &OsStr, output: &Path, release: bool) -> anyhow::Result<()> {
         for package in ["mico-cli", "mico-gui", "mico-daemon", "mico-fx-host"] {
             cargo.args(["-p", package]);
         }
+        if macos() {
+            cargo.args(["-p", "mico-mic-driver"]);
+        }
     }
     anyhow::ensure!(cargo.status()?.success(), "Mico compilation failed");
-    let target = target.join(if release { "release" } else { "debug" });
+    // a cross build puts its output below the target triple
+    let target = match std::env::var("CARGO_BUILD_TARGET") {
+        Ok(triple) => target.join(triple),
+        Err(_) => target,
+    }
+    .join(if release { "release" } else { "debug" });
     let mut files = Vec::new();
     let plugins = if app {
         Path::new("plugins")
@@ -56,19 +87,32 @@ pub fn run(kind: &OsStr, output: &Path, release: bool) -> anyhow::Result<()> {
     std::fs::create_dir_all(output.join(plugins))?;
     for (_, lib, name) in PLUGINS {
         let path = plugins.join(name);
-        std::fs::copy(target.join(lib), output.join(&path))?;
+        std::fs::copy(target.join(library(lib)), output.join(&path))?;
         files.push(path);
     }
     if app {
-        for bin in APP {
+        for bin in app_binaries() {
             std::fs::copy(target.join(bin), output.join(bin))?;
             files.push(PathBuf::from(bin));
         }
+        if macos() {
+            // the Mico Mic driver's binary; package-macos.sh puts it into its bundle
+            let name = PathBuf::from("MicoMic");
+            std::fs::copy(
+                target.join(library("libmico_mic_driver")),
+                output.join(&name),
+            )?;
+            files.push(name);
+        }
     }
-    let sums = Command::new("sha256sum")
-        .current_dir(output)
-        .args(files)
-        .output()?;
+    let mut hash = if cfg!(target_os = "macos") {
+        let mut c = Command::new("shasum");
+        c.args(["-a", "256"]);
+        c
+    } else {
+        Command::new("sha256sum")
+    };
+    let sums = hash.current_dir(output).args(files).output()?;
     anyhow::ensure!(sums.status.success(), "could not hash build artifacts");
     std::fs::write(output.join("SHA256SUMS"), sums.stdout)?;
     println!("Mico build artifacts are in {}", output.display());

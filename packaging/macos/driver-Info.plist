@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Mico Mic</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.paoloose.mico.driver</string>
+	<key>CFBundleExecutable</key>
+	<string>MicoMic</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>6F2D1C4B-8E1A-4E8B-9C55-0A7D3B1E2F61</key>
+		<string>MicoMicFactory</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<!-- kAudioServerPlugInTypeUUID -->
+		<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+		<array>
+			<string>6F2D1C4B-8E1A-4E8B-9C55-0A7D3B1E2F61</string>
+		</array>
+	</dict>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+</dict>
+</plist>

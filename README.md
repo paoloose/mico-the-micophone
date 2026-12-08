@@ -230,7 +230,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | Verified in Chrome via automated test (raw, Meet-style processing, WebRTC) | ✅ |
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
-| macOS (builds; Core Audio backend and virtual mic driver not written yet) | ⏳ planned |
+| macOS: Core Audio backend, Mico Mic driver, `.dmg` (written and compile-checked, not yet run on a Mac) | 🧪 preview |
 | Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
@@ -258,6 +258,12 @@ Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod`, `micod-pipewi
 the same directory: `micod` looks for its helpers next to itself. LV2 support uses `liblilv`
 at run time if it is installed (no build dependency).
 
+**macOS (preview, not yet run on a Mac)**: Rust and the Xcode command line tools are enough
+(`xcode-select --install`); `cargo build --release` builds `micod-coreaudio` instead of
+`micod-pipewire`, and the Mico Mic driver (`libmico_mic_driver.dylib`). The driver only works
+inside its bundle: `sh scripts/package-macos.sh` makes the `.dmg` with the app and a driver
+installer.
+
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
 into `target/devroot` and sets up the environment for the current shell only (run it again in
 every new terminal), so `cargo build` works without installing anything system-wide.
@@ -284,6 +290,7 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-core` | real-time mixing engine (no I/O): voices, gains, limiter, effect slots |
 | `mico-clip` | decoding, resampling to 48 kHz, loudness measurement |
 | `mico-backend`, `mico-backend-pipewire` | sound-server integration |
+| `mico-backend-coreaudio`, `mico-mic-driver` | macOS: Core Audio backend and the Mico Mic driver (preview) |
 | `mico-soundboard` | the clip library: import, background loading, play / stop through the engine |
 | `mico-daemon` | `micod`: state, settings, socket server |
 | `mico-ipc` | the socket protocol (JSON lines) |
@@ -299,6 +306,9 @@ Files:
 - clip library: `~/.local/share/mico/library.toml`, with the clips in
   `~/.local/share/mico/clips/`
 - decoded-audio and plugin-scan cache: `~/.cache/mico/` (safe to delete)
+
+On macOS the same files live in `~/Library/Application Support/mico/` and
+`~/Library/Caches/mico/`, and the socket in `$TMPDIR/mico/`.
 
 ## License
 

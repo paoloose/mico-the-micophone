@@ -142,7 +142,15 @@ validates their payloads, launches the packaged CLI, and loads the bundled CLAP 
 plugin scanner. To check a downloaded release, put the three packages and its `SHA256SUMS`
 together and run `sha256sum -c SHA256SUMS`.
 
-GitHub Actions runs the same packaging script on Debian 12. A manual dispatch on a branch
+Run `sh scripts/package-macos.sh` on a Mac (Xcode command line tools) to build
+`dist/mico-macos-<version>.dmg`: `Mico.app` (Apple silicon and Intel in one binary), `Install
+Mico Mic.pkg` (puts the driver in `/Library/Audio/Plug-Ins/HAL` and restarts Core Audio) and a
+read-me. It signs ad hoc unless `MICO_SIGN_IDENTITY` / `MICO_INSTALLER_IDENTITY` name Developer
+ID identities, notarizes with `MICO_NOTARY_PROFILE`, then mounts the image, runs the CLI and
+scans the bundled plugins. Nobody has run it yet: there is no Mac in this project's loop so far.
+
+GitHub Actions runs the Linux packaging script on Debian 12 and the macOS one on a macOS 15
+runner. A manual dispatch on a branch
 produces downloadable CI artifacts. Pushing a version tag matching the workspace version
 (for example `v0.1.0`) publishes the tested files together in a GitHub Release after
 the gallery checks pass. Stable filenames keep the website's latest-release links intact.

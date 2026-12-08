@@ -1,0 +1,4 @@
+#!/bin/sh
+# Core Audio loads drivers when it starts: restart it so Mico Mic appears.
+launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || killall coreaudiod
+exit 0

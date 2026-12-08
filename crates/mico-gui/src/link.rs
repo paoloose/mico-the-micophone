@@ -283,9 +283,32 @@ pub fn start_daemon() {
         .spawn();
 }
 
-/// Opens a native file chooser through zenity/kdialog/qarma when available.
-/// Returns None when no chooser exists (the window then explains drag and drop).
+/// The AppleScript that asks for audio files on macOS and prints one POSIX path per line.
+const MAC_CHOOSER: &str = r#"set picked to choose file with prompt "Add clips" of type {"public.audio"} with multiple selections allowed
+set out to ""
+repeat with f in picked
+set out to out & POSIX path of f & linefeed
+end repeat
+return out"#;
+
+/// Opens a native file chooser: the system one on macOS, zenity/kdialog/qarma elsewhere when
+/// available. Returns None when no chooser exists (the window then explains drag and drop).
 pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
+    if cfg!(target_os = "macos") {
+        // cancelling makes osascript fail with nothing on stdout: no files
+        let o = std::process::Command::new("osascript")
+            .args(["-e", MAC_CHOOSER])
+            .output()
+            .ok()?;
+        return Some(
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+        );
+    }
     let filters = "*.wav *.mp3 *.ogg *.oga *.flac *.WAV *.MP3 *.OGG *.FLAC";
     let tries: [(&str, Vec<String>); 3] = [
         (
