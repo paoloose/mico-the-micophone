@@ -115,6 +115,10 @@ pub const MAX_GAIN_SLOTS: usize = 128;
 
 /// The linear stereo gain of a node's slot: its level, pan and on/off state. `None` for
 /// kinds without a slot (plugins bypass in the effects host; meters and notes are silent).
+///
+/// Off silences sources, Mixers, Adders and outputs, and bypasses what sound only passes
+/// through: a Gain or Pan that is off is unity, and a Vocoder's slot is its wet share (off
+/// lets the voice through, [`Step::Vocoder`]).
 pub fn node_gain(node: &Node) -> Option<[f32; 2]> {
     let lin = |db: f32| if db.is_finite() { db_to_lin(db) } else { 0.0 };
     let g = match node.kind {
@@ -126,7 +130,11 @@ pub fn node_gain(node: &Node) -> Option<[f32; 2]> {
         }
         ref kind => [lin(kind.gain_db().unwrap_or(0.0)); 2],
     };
-    Some(if node.enabled { g } else { [0.0; 2] })
+    Some(match node.kind {
+        _ if node.enabled => g,
+        NodeKind::Gain { .. } | NodeKind::Pan { .. } => [1.0; 2],
+        _ => [0.0; 2],
+    })
 }
 
 /// Stable gain and board slots for the nodes of a patch (control thread). A node keeps its
@@ -907,14 +915,21 @@ impl CompiledGraph {
                         right[..n].copy_from_slice(&self.tmp[1][..n]);
                     }
                     let [voice, carrier] = buffers;
+                    // the slot is the wet share: off crossfades to the plain voice
+                    let mut wet = gain
+                        .and_then(|k| src.gains.get(k))
+                        .map(|[l, r]| [l.clone(), r.clone()]);
                     for frame in 0..n {
-                        let voice = (self.bufs[voice][0][frame] + self.bufs[voice][1][frame]) * 0.5;
+                        let dry = [self.bufs[voice][0][frame], self.bufs[voice][1][frame]];
+                        let mono = (dry[0] + dry[1]) * 0.5;
                         let carrier = [self.bufs[carrier][0][frame], self.bufs[carrier][1][frame]];
-                        let [left, right] = self.vocoders[state].sample(voice, carrier);
-                        self.bufs[out][0][frame] = left;
-                        self.bufs[out][1][frame] = right;
+                        let [left, right] = self.vocoders[state].sample(mono, carrier);
+                        let [wl, wr] = wet
+                            .as_mut()
+                            .map_or([1.0; 2], |[l, r]| [l.next_value(), r.next_value()]);
+                        self.bufs[out][0][frame] = left * wl + dry[0] * (1.0 - wl);
+                        self.bufs[out][1][frame] = right * wr + dry[1] * (1.0 - wr);
                     }
-                    apply_gain(src.gains, gain, &mut self.bufs[out], n);
                     self.lat[out] = target;
                 }
                 Step::Sum {

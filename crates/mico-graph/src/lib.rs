@@ -16,7 +16,8 @@
 //! - Every output feeds any number of inputs, and every input sums any number of cables, each
 //!   with its own gain. Mixer, Adder and the outputs (Mico Mic, Output) sum them themselves;
 //!   for the other nodes the engine sums them first ([`summed`]).
-//! - Every node has `enabled`: off mutes a source, output or utility and bypasses an effect.
+//! - Every node has `enabled`: off bypasses what sound passes through (effects, Vocoder,
+//!   Gain, Pan: [`NodeKind::bypasses`]) and silences the rest (sources, Mixer, Adder, outputs).
 //!   Node settings (gains, pan, plugin params) live on the node.
 //! - Exactly one Mico Mic ([`CALL`]). At most one Microphone ([`MIC`]) and one Output
 //!   ([`HEADPHONES`]) until the backend opens one stream per device node. Up to
@@ -369,6 +370,19 @@ impl NodeKind {
         }
     }
 
+    /// Off lets sound through this node unchanged instead of silencing it: effects (a
+    /// Vocoder passes its voice), Gain and Pan. Sources, Mixers, Adders and outputs go
+    /// silent.
+    pub fn bypasses(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::Plugin { .. }
+                | NodeKind::Vocoder { .. }
+                | NodeKind::Gain { .. }
+                | NodeKind::Pan { .. }
+        ) && !self.is_plugin_source()
+    }
+
     pub fn is_plugin_source(&self) -> bool {
         match self {
             Self::Plugin { source, plugin, .. } => {
@@ -569,7 +583,8 @@ pub struct Node {
     /// Name shown instead of the kind's (e.g. "Headphones").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Off mutes a source, output or utility and bypasses an effect. A live setting.
+    /// Off bypasses an effect, Vocoder, Gain or Pan and silences the rest
+    /// ([`NodeKind::bypasses`]). A live setting.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
@@ -970,17 +985,23 @@ impl Graph {
         false
     }
 
-    /// Whether `from` is heard at node `to`: every node on the way is enabled (bypassed
-    /// effects pass audio) and every cable and node level is above silence.
+    /// Whether `from` is heard at node `to`: every node on the way is enabled or bypassed
+    /// when off ([`NodeKind::bypasses`]), and every cable and node level is above silence.
     pub fn audible(&self, from: &Endpoint, to: &str) -> bool {
-        let open = |id: &str| {
+        let open = |id: &str, port: &str| {
             self.node(id).is_some_and(|n| {
-                let bypass = matches!(n.kind, NodeKind::Plugin { .. });
-                (n.enabled || bypass) && n.kind.gain_db().is_none_or(f32::is_finite)
+                if n.enabled {
+                    n.kind.gain_db().is_none_or(f32::is_finite)
+                } else {
+                    // an off Vocoder passes its voice, not its carrier
+                    n.kind.bypasses() && port != "carrier"
+                }
             })
         };
-        open(&from.node)
-            && self.reaches_through(from, to, |l| l.gain_db.is_finite() && open(&l.to.node))
+        open(&from.node, &from.port)
+            && self.reaches_through(from, to, |l| {
+                l.gain_db.is_finite() && open(&l.to.node, &l.to.port)
+            })
     }
 }
 
