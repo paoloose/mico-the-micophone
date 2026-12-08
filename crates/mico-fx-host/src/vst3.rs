@@ -1,4 +1,7 @@
-//! Linux VST3 module discovery. Plugins are opened in the scanner subprocess.
+//! VST3 module discovery. Plugins are opened in the scanner subprocess.
+//!
+//! A module starts with `ModuleEntry` on Linux and `bundleEntry` (given a `CFBundleRef`) on
+//! macOS; the macOS path compiles but has not run yet.
 
 use std::ffi::c_void;
 use std::fmt::Write;
@@ -16,32 +19,19 @@ type ModuleExit = unsafe extern "C" fn() -> bool;
 type GetPluginFactory = unsafe extern "C" fn() -> *mut IPluginFactory;
 
 pub(crate) fn binary_path(path: &Path) -> Result<PathBuf, String> {
-    if path.is_file() {
-        return Ok(path.to_owned());
-    }
-    let stem = path.file_stem().ok_or("VST3 bundle has no name")?;
-    let directory = path
-        .join("Contents")
-        .join(format!("{}-linux", std::env::consts::ARCH));
-    let mut name = stem.to_os_string();
-    name.push(".so");
-    let binary = directory.join(name);
-    if binary.is_file() {
-        Ok(binary)
-    } else {
-        Err(format!(
-            "missing native VST3 binary at {}",
-            binary.display()
-        ))
-    }
+    crate::bundle::binary_path(crate::bundle::Os::current(), PluginFormat::Vst3, path)
 }
 
 struct Module {
     library: Library,
     exit: ModuleExit,
+    /// The CFBundle the module was entered with, released after `bundleExit`.
+    #[cfg(target_os = "macos")]
+    bundle: mac::Bundle,
 }
 
 impl Module {
+    #[cfg(not(target_os = "macos"))]
     fn open(path: &Path) -> Result<Self, String> {
         let binary = binary_path(path)?;
         // SAFETY: Loading native plugins is confined to a child process. These are
@@ -56,6 +46,27 @@ impl Module {
                 return Err("VST3 ModuleEntry failed".into());
             }
             Ok(Self { library, exit })
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open(path: &Path) -> Result<Self, String> {
+        let binary = binary_path(path)?;
+        let bundle = mac::Bundle::new(path)?;
+        // SAFETY: as on Linux, in the isolated child; `bundleEntry` takes the module's
+        // CFBundleRef, which stays alive until after `bundleExit`.
+        unsafe {
+            let library = Library::new(&binary).map_err(|err| err.to_string())?;
+            let entry: ModuleEntry = *library.get(b"bundleEntry").map_err(|err| err.to_string())?;
+            let exit: ModuleExit = *library.get(b"bundleExit").map_err(|err| err.to_string())?;
+            if !entry(bundle.as_ptr()) {
+                return Err("VST3 bundleEntry failed".into());
+            }
+            Ok(Self {
+                library,
+                exit,
+                bundle,
+            })
         }
     }
 
@@ -76,6 +87,64 @@ impl Drop for Module {
     fn drop(&mut self) {
         // SAFETY: ModuleEntry succeeded and the library is still loaded.
         unsafe { (self.exit)() };
+    }
+}
+
+/// The few Core Foundation calls `bundleEntry` needs.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::c_void;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: *const c_void,
+            buffer: *const u8,
+            len: isize,
+            is_directory: u8,
+        ) -> *const c_void;
+        fn CFBundleCreate(allocator: *const c_void, url: *const c_void) -> *mut c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    pub struct Bundle(*mut c_void);
+
+    impl Bundle {
+        pub fn new(path: &Path) -> Result<Bundle, String> {
+            let bytes = path.as_os_str().as_bytes();
+            // SAFETY: a valid byte buffer of the given length; results are checked and the
+            // URL released once the bundle holds what it needs.
+            unsafe {
+                let url = CFURLCreateFromFileSystemRepresentation(
+                    std::ptr::null(),
+                    bytes.as_ptr(),
+                    bytes.len() as isize,
+                    1,
+                );
+                if url.is_null() {
+                    return Err("bad VST3 bundle path".into());
+                }
+                let bundle = CFBundleCreate(std::ptr::null(), url);
+                CFRelease(url);
+                if bundle.is_null() {
+                    return Err(format!("{} is not a bundle", path.display()));
+                }
+                Ok(Bundle(bundle))
+            }
+        }
+
+        pub fn as_ptr(&self) -> *mut c_void {
+            self.0
+        }
+    }
+
+    impl Drop for Bundle {
+        fn drop(&mut self) {
+            // SAFETY: we own one reference from CFBundleCreate.
+            unsafe { CFRelease(self.0) };
+        }
     }
 }
 

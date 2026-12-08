@@ -9,6 +9,12 @@ standard formats:
 | **CLAP** | `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap` |
 | **LV2** | `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, `/usr/lib/x86_64-linux-gnu/lv2` |
 | **LADSPA** | `$LADSPA_PATH`, `~/.ladspa`, `/usr/lib/ladspa`, `/usr/local/lib/ladspa` |
+| **VST3** | `$VST3_PATH`, `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
+
+On macOS (in progress, not yet run on a Mac) each format has its own folder under
+`~/Library/Audio/Plug-Ins` and `/Library/Audio/Plug-Ins` (`CLAP`, `LV2`, `LADSPA`, `VST3`);
+CLAP and VST3 plugins are bundles whose binary sits in `Contents/MacOS`, and lilv is looked
+for where Homebrew installs it.
 
 Plus any directory in `MICO_PLUGIN_PATH` (it may hold `.lv2` bundles next to other files). LV2 needs `liblilv` (installed on most desktops
 because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other

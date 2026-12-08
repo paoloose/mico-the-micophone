@@ -1,4 +1,4 @@
-//! LV2 hosting through lilv, loaded at run time (`liblilv-0.so.0`) so Mico does not depend on
+//! LV2 hosting through lilv, loaded at run time (`liblilv-0.so.0`, `liblilv-0.0.dylib`) so Mico does not depend on
 //! it: without lilv, LV2 is simply reported as unavailable.
 //!
 //! Features provided: `urid:map`, `urid:unmap`, `options:options` (block lengths, sample
@@ -39,9 +39,11 @@ macro_rules! lilv_api {
         }
         impl Lilv {
             fn load() -> Result<Lilv, String> {
-                // SAFETY: loading a well-known system library.
-                let lib = unsafe { Library::new("liblilv-0.so.0") }
-                    .map_err(|_| "liblilv is not installed".to_string())?;
+                let lib = crate::bundle::lilv_names(crate::bundle::Os::current())
+                    .iter()
+                    // SAFETY: loading a well-known system library.
+                    .find_map(|name| unsafe { Library::new(name) }.ok())
+                    .ok_or_else(|| "liblilv is not installed".to_string())?;
                 // SAFETY: symbol types follow lilv.h.
                 unsafe {
                     Ok(Lilv {

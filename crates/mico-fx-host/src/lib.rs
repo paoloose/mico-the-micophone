@@ -3,6 +3,7 @@
 //! for the protocol.
 
 pub mod bridge;
+pub mod bundle;
 pub mod chain;
 pub mod clap;
 pub mod effect;

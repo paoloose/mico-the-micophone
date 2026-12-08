@@ -124,8 +124,11 @@ fn open(path: &Path) -> Result<Arc<ClapLib>, String> {
     if let Some(l) = map.get(path).and_then(|w| w.upgrade()) {
         return Ok(l);
     }
+    // a macOS bundle holds its binary inside; `init` still gets the bundle's path
+    let binary =
+        crate::bundle::binary_path(crate::bundle::Os::current(), PluginFormat::Clap, path)?;
     // SAFETY: loading plugin code is the host's job; this runs in the isolated process.
-    let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+    let lib = unsafe { Library::new(&binary) }.map_err(|e| e.to_string())?;
     // SAFETY: `clap_entry` is a data symbol of type clap_plugin_entry.
     let entry: *const clap_plugin_entry = unsafe {
         *lib.get::<*const clap_plugin_entry>(b"clap_entry\0")

@@ -78,7 +78,9 @@ Groundwork happens on Linux (there is no Mac to run on yet): every step must pas
 - [ ] The virtual microphone: an AudioServerPlugIn driver ("Mico Mic") fed by the daemon
       through shared memory; installer and removal.
 - [ ] Application capture through Core Audio process taps (macOS 14.4+).
-- [ ] Plugins: macOS folders and bundles for VST3, CLAP and LV2; Audio Unit hosting.
+- [x] Plugins: macOS folders and bundles for VST3, CLAP, LV2 and LADSPA (`bundle.rs`, tested
+      with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv from Homebrew.
+- [ ] Audio Unit hosting.
 - [ ] Plugin windows in Cocoa (`NSView`) for VST3, CLAP and Audio Units.
 - [ ] An `.app` bundle with the daemon as a login item; signing and notarization.
 - [ ] A Mac to run the tests on (or a macOS CI runner).
