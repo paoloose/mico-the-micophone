@@ -517,7 +517,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: gain_slot(node),
                 });
             }
-            NodeKind::Meter => {
+            NodeKind::Meter | NodeKind::Follower { .. } => {
                 let input = g
                     .links_to(&node.id)
                     .find(|l| l.to.port == "in")
@@ -530,7 +530,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: None,
                 });
             }
-            NodeKind::Note { .. } | NodeKind::Keyboard => {}
+            NodeKind::Note { .. } | NodeKind::Keyboard | NodeKind::Lfo { .. } => {}
             NodeKind::Plugin {
                 sidechain: has_sidechain,
                 ..

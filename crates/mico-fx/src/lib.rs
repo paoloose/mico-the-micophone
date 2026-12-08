@@ -573,6 +573,49 @@ impl Fx {
         Ok(())
     }
 
+    /// A modulated value for a control (from an LFO or Follower): sent to the running plugin,
+    /// not kept as the control's own value.
+    pub fn modulate(&mut self, id: &str, key: &str, value: f32) -> Result<(), String> {
+        let i = self.index_of(id)?;
+        let e = &self.effects[i];
+        let p = e
+            .info
+            .as_ref()
+            .ok_or("the effect has not loaded yet")?
+            .params
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or_else(|| format!("no control '{key}'"))?;
+        if !value.is_finite() {
+            return Err("value must be a number".into());
+        }
+        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
+        self.send(ToHost::Set {
+            id: id.to_string(),
+            key: key.to_string(),
+            value: v,
+        });
+        Ok(())
+    }
+
+    /// Sends a control's own value again (it is no longer modulated).
+    pub fn restore_param(&mut self, id: &str, key: &str) -> Result<(), String> {
+        let i = self.index_of(id)?;
+        let e = &self.effects[i];
+        let k = e
+            .info
+            .as_ref()
+            .and_then(|info| info.params.iter().position(|p| p.key == key))
+            .ok_or_else(|| format!("no control '{key}'"))?;
+        let value = e.values.get(k).copied().ok_or("no value")?;
+        self.send(ToHost::Set {
+            id: id.to_string(),
+            key: key.to_string(),
+            value,
+        });
+        Ok(())
+    }
+
     pub fn set_param(&mut self, id: &str, key: &str, value: f32) -> Result<(), String> {
         let i = self.index_of(id)?;
         let e = &mut self.effects[i];

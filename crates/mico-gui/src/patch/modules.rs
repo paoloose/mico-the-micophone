@@ -67,7 +67,7 @@ impl MicoApp {
         }
     }
 
-    fn send(&mut self, req: Option<Request>) {
+    pub(crate) fn send(&mut self, req: Option<Request>) {
         if let Some(r) = req {
             self.link.send(r);
         }
@@ -476,6 +476,9 @@ impl MicoApp {
     fn module_body(&mut self, ui: &mut Ui, graph: &Graph, node: &Node) {
         match &node.kind {
             NodeKind::Keyboard => self.keyboard_body(ui, node),
+            NodeKind::Lfo { .. } | NodeKind::Follower { .. } => {
+                self.modulator_body(ui, graph, node)
+            }
             NodeKind::Microphone { .. } => {
                 let current = self
                     .status

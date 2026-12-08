@@ -62,6 +62,100 @@ pub struct Routing {
     node_slots: Slots,
     /// The gains the engine was last given, per gain slot.
     sent: HashMap<u16, [f32; 2]>,
+    /// Modulators: LFO phases and Follower envelopes (by node), the value last sent to each
+    /// modulated control (plugin, key), and when they last ran.
+    mod_phase: HashMap<String, f64>,
+    mod_sent: HashMap<(String, String), f32>,
+    mod_at: Option<Instant>,
+}
+
+impl Routing {
+    /// Runs the LFOs and Envelope Followers (about 30 times a second): each moves its target
+    /// control between its min and max. A control no longer modulated (the modulator was
+    /// turned off, deleted or pointed elsewhere) goes back to its own value.
+    pub fn modulate(&mut self, engine: &EngineController, fx: &mut Fx) {
+        let now = Instant::now();
+        let dt = self
+            .mod_at
+            .replace(now)
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f64().min(0.25));
+        let levels: HashMap<&str, f32> = engine
+            .port_meters()
+            .filter(|(e, _)| e.port == "in")
+            .map(|(e, r)| (e.node.as_str(), r.rms_db[0].max(r.rms_db[1])))
+            .collect();
+        let mut active = std::collections::HashSet::new();
+        for n in &self.graph.nodes {
+            let Some(t) = n.kind.mod_target() else {
+                continue;
+            };
+            let (Some(node), Some(param)) = (&t.target_node, &t.target_param) else {
+                continue;
+            };
+            if !n.enabled || self.graph.node(node).is_none() {
+                continue;
+            }
+            let state = self.mod_phase.entry(n.id.clone()).or_insert(0.0);
+            let x = match &n.kind {
+                NodeKind::Lfo { rate_hz, shape, .. } => {
+                    *state = (*state + dt * f64::from(rate_hz.max(0.0))).rem_euclid(1.0);
+                    shape.at(*state)
+                }
+                NodeKind::Follower {
+                    attack_ms,
+                    release_ms,
+                    ..
+                } => {
+                    let db = levels
+                        .get(n.id.as_str())
+                        .copied()
+                        .unwrap_or(f32::NEG_INFINITY);
+                    let target = if db.is_finite() {
+                        f64::from(((db + 60.0) / 60.0).clamp(0.0, 1.0))
+                    } else {
+                        0.0
+                    };
+                    let ms = if target > *state {
+                        attack_ms
+                    } else {
+                        release_ms
+                    };
+                    let k = 1.0 - (-dt * 1000.0 / f64::from(ms.max(1.0))).exp();
+                    *state += (target - *state) * k;
+                    *state
+                }
+                _ => continue,
+            };
+            let v = t.min + (t.max - t.min) * x as f32;
+            let key = (node.clone(), param.clone());
+            active.insert(key.clone());
+            let step = (t.max - t.min).abs() / 1000.0;
+            if self
+                .mod_sent
+                .get(&key)
+                .is_none_or(|old| (old - v).abs() > step)
+                && fx.modulate(node, param, v).is_ok()
+            {
+                self.mod_sent.insert(key, v);
+            }
+        }
+        let graph = &self.graph;
+        self.mod_phase.retain(|id, _| {
+            graph
+                .node(id)
+                .is_some_and(|n| n.kind.mod_target().is_some())
+        });
+        let gone: Vec<(String, String)> = self
+            .mod_sent
+            .keys()
+            .filter(|k| !active.contains(*k))
+            .cloned()
+            .collect();
+        for (node, param) in gone {
+            self.mod_sent.remove(&(node.clone(), param.clone()));
+            let _ = fx.restore_param(&node, &param);
+        }
+    }
 }
 
 fn structure(g: &Graph) -> Graph {
@@ -135,6 +229,9 @@ impl Routing {
             sync_pending: false,
             node_slots: Slots::default(),
             sent: HashMap::new(),
+            mod_phase: HashMap::new(),
+            mod_sent: HashMap::new(),
+            mod_at: None,
         };
         // the patch exists (it was loaded or saved): the legacy settings can go
         let mut took_over = writable && !created;

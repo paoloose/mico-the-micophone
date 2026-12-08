@@ -7,6 +7,7 @@
 
 mod canvas;
 mod keyboard;
+mod modulators;
 mod modules;
 mod spawn;
 
@@ -59,6 +60,7 @@ pub(crate) fn module_width(kind: &NodeKind) -> f32 {
         NodeKind::Note { .. } => 200.0,
         NodeKind::Gain { .. } | NodeKind::Pan { .. } => 170.0,
         NodeKind::Meter => 260.0,
+        NodeKind::Lfo { .. } | NodeKind::Follower { .. } => 250.0,
         _ => 200.0,
     }
 }

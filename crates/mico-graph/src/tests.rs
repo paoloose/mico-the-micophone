@@ -488,3 +488,43 @@ fn notes_cables_join_a_keyboard_to_instruments_only() {
             .any(|p| p.code == ProblemCode::ChannelMismatch)
     );
 }
+
+#[test]
+fn modulators_target_plugins_and_lose_targets_that_go_away() {
+    let mut g = default_graph();
+    g.nodes.push(plugin("fx-1"));
+    let lfo = g.add_node(NodeKind::Lfo {
+        target: ModTarget {
+            target_node: Some("fx-1".into()),
+            target_param: Some("gain".into()),
+            min: -20.0,
+            max: 0.0,
+        },
+        rate_hz: 1.0,
+        shape: LfoShape::Triangle,
+    });
+    assert!(
+        validate(&g).iter().all(|p| p.severity != Severity::Error),
+        "{:?}",
+        validate(&g)
+    );
+    // serialized and back
+    let text = toml::to_string(&g).unwrap();
+    assert_eq!(toml::from_str::<Graph>(&text).unwrap(), g);
+    let mut bad = g.clone();
+    bad.node_mut(&lfo)
+        .unwrap()
+        .kind
+        .mod_target_mut()
+        .unwrap()
+        .target_node = Some(MIC.into());
+    assert!(validate(&bad).iter().any(|p| p.severity == Severity::Error));
+    g.remove_node("fx-1");
+    assert_eq!(
+        g.node(&lfo).unwrap().kind.mod_target().unwrap().target_node,
+        None
+    );
+    assert!(validate(&g).iter().all(|p| p.severity != Severity::Error));
+    assert_eq!(LfoShape::Triangle.at(0.5), 1.0);
+    assert_eq!(LfoShape::Sine.at(0.0), 0.0);
+}

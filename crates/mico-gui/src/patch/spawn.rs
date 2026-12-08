@@ -142,6 +142,24 @@ impl MicoApp {
             "Keyboard",
             "plays notes on instruments",
         ));
+        out.push(kind(
+            NodeKind::Lfo {
+                target: Default::default(),
+                rate_hz: 1.0,
+                shape: Default::default(),
+            },
+            "LFO",
+            "moves a plugin control back and forth",
+        ));
+        out.push(kind(
+            NodeKind::Follower {
+                target: Default::default(),
+                attack_ms: 10.0,
+                release_ms: 200.0,
+            },
+            "Envelope Follower",
+            "moves a plugin control with a level",
+        ));
         out.push(kind(NodeKind::Mix, "Mixer", "sums any number of cables"));
         out.push(kind(NodeKind::gain(), "Gain", "a level"));
         out.push(kind(

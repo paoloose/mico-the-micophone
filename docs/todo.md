@@ -53,7 +53,9 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] LV2 `worker` extension (convolvers, sample loaders): a worker thread per instance.
 - [x] Latency alignment between parallel paths that meet in a Mixer or output (it already
       was: every summing input gets a delay line; `split_and_merge_is_time_aligned`).
-- [ ] Modulation sources (LFO, envelope follower, MIDI learn) driving plugin parameters.
+- [x] Modulation: **LFO** and **Envelope Follower** modules move a plugin control at control
+      rate (about 30 times a second, from the daemon); not saved as the control's value.
+- [ ] MIDI learn (with MIDI devices).
 - [ ] A tested "main plugins" set with end-to-end tests: Vital, Surge XT, LSP, x42,
       Dragonfly, DeepFilterNet, RNNoise; check yabridge-bridged Windows plugins.
 

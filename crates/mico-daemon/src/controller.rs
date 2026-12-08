@@ -1048,6 +1048,7 @@ impl Controller {
     fn fx_tick(&mut self) {
         if let Some(fx) = self.fx.as_mut() {
             fx.poll();
+            self.routing.modulate(&self.engine, fx);
             let editor_errors = fx.take_editor_errors();
             let changed = fx.take_changed();
             if changed || self.routing.sync_pending() {

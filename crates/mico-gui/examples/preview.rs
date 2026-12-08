@@ -2,7 +2,7 @@
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
-//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `spawn` (the add menu open), `board` (the Soundboard
+//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
@@ -101,6 +101,21 @@ impl Fake {
                 "browser-call",
                 ("browser", "out"),
                 (mico_graph::CALL, "in"),
+            ));
+        }
+        if self.has("lfo") {
+            graph.nodes.push(mico_graph::Node::new(
+                "lfo-1",
+                mico_graph::NodeKind::Lfo {
+                    target: mico_graph::ModTarget {
+                        target_node: Some("B".into()),
+                        target_param: Some("0".into()),
+                        min: -60.0,
+                        max: -30.0,
+                    },
+                    rate_hz: 0.5,
+                    shape: mico_graph::LfoShape::Triangle,
+                },
             ));
         }
         if self.has("keys") {

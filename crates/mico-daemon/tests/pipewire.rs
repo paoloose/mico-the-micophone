@@ -1668,9 +1668,8 @@ fn a_routing_version_1_profile_starts_and_migrates() {
     let _ = d.log();
 }
 
-#[test]
-fn a_clap_instrument_plays_notes_into_mico_mic() {
-    let Some(stack) = stack() else { return };
+/// Mico's test plugins (`mico-fx-testplugins`) as a CLAP bundle in a folder of the stack.
+fn test_plugins(stack: &AudioStack) -> PathBuf {
     build_effects();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let st = std::process::Command::new(env!("CARGO"))
@@ -1689,6 +1688,104 @@ fn a_clap_instrument_plays_notes_into_mico_mic() {
         plugins.join("mico-tests.clap"),
     )
     .unwrap();
+    plugins
+}
+
+#[test]
+fn an_lfo_moves_a_plugin_control_and_lets_go_when_off() {
+    let Some(stack) = stack() else { return };
+    let plugins = test_plugins(&stack);
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                ("MICO_PLUGIN_PATH", plugins.to_str().unwrap()),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, "clap:mico.test.gain");
+    let Response::Effect(gain) = c
+        .request(Request::AddEffect {
+            plugin: "clap:mico.test.gain".into(),
+        })
+        .unwrap()
+    else {
+        panic!("no effect")
+    };
+    assert!(wait_until(Duration::from_secs(10), || effect(
+        &mut c, &gain.id
+    )
+    .status
+        == mico_ipc::EffectStatus::Running));
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    let lfo = g.add_node(mico_graph::NodeKind::Lfo {
+        target: mico_graph::ModTarget {
+            target_node: Some(gain.id.clone()),
+            target_param: Some("0".into()),
+            min: -40.0,
+            max: 0.0,
+        },
+        rate_hz: 2.0,
+        shape: mico_graph::LfoShape::Square,
+    });
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g.clone(),
+        accept_warnings: true,
+    })
+    .unwrap();
+    // the mic tone, in 50 ms windows, swings between loud and 40 dB quieter
+    let rec = stack.record("mico_mic", 2.0, false).unwrap();
+    let levels: Vec<f32> = rec[0][24_000..]
+        .chunks(2400)
+        .map(|w| tone_db(w, MIC_HZ))
+        .collect();
+    let (lo, hi) = levels
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(
+        hi - lo > 20.0,
+        "the LFO moves the gain: {levels:?}\n{}",
+        d.log()
+    );
+
+    // turned off, the control goes back to its own value (0 dB): steady again
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    g.node_mut(&lfo).unwrap().enabled = false;
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let rec = stack.record("mico_mic", 1.5, false).unwrap();
+    let levels: Vec<f32> = rec[0][24_000..]
+        .chunks(2400)
+        .map(|w| tone_db(w, MIC_HZ))
+        .collect();
+    let (lo, hi) = levels
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(hi - lo < 3.0, "steady once the LFO is off: {levels:?}");
+    assert!(lo > MIC_DB - 6.0, "at the gain's own level: {levels:?}");
+}
+
+#[test]
+fn a_clap_instrument_plays_notes_into_mico_mic() {
+    let Some(stack) = stack() else { return };
+    let plugins = test_plugins(&stack);
     let _mic = stack
         .fake_mic("test_mic", &sine(MIC_HZ, QUIET_DB, 48_000))
         .unwrap();

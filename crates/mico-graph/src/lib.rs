@@ -121,6 +121,21 @@ pub enum NodeKind {
     /// Plays notes (an on-screen piano or the computer keyboard). Output `notes`, to
     /// instruments.
     Keyboard,
+    /// Moves a plugin control back and forth over time. No ports.
+    Lfo {
+        #[serde(flatten)]
+        target: ModTarget,
+        rate_hz: f32,
+        #[serde(default)]
+        shape: LfoShape,
+    },
+    /// Moves a plugin control with the level of its input `in`.
+    Follower {
+        #[serde(flatten)]
+        target: ModTarget,
+        attack_ms: f32,
+        release_ms: f32,
+    },
     /// A comment on the canvas. No ports, no sound.
     Note {
         #[serde(default)]
@@ -175,6 +190,54 @@ impl Default for VocoderSettings {
     }
 }
 
+/// The plugin control a modulator (LFO, Follower) moves, and the range it moves it over (in the
+/// control's own units; `min` may be above `max` to move it the other way).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModTarget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_param: Option<String>,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// The wave an LFO follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoShape {
+    #[default]
+    Sine,
+    Triangle,
+    Square,
+    Saw,
+}
+
+impl LfoShape {
+    pub const ALL: [LfoShape; 4] = [Self::Sine, Self::Triangle, Self::Square, Self::Saw];
+
+    /// The wave at `phase` (0..1), from 0 to 1.
+    pub fn at(self, phase: f64) -> f64 {
+        let p = phase.rem_euclid(1.0);
+        match self {
+            Self::Sine => 0.5 - 0.5 * (p * std::f64::consts::TAU).cos(),
+            Self::Triangle => 1.0 - (2.0 * p - 1.0).abs(),
+            Self::Square => f64::from(u8::from(p >= 0.5)),
+            Self::Saw => p,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sine => "Sine",
+            Self::Triangle => "Triangle",
+            Self::Square => "Square",
+            Self::Saw => "Saw",
+        }
+    }
+}
+
 /// Where a node kind is offered (spawn menu) and how it is colored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
@@ -194,6 +257,21 @@ fn is_true(b: &bool) -> bool {
 }
 
 impl NodeKind {
+    /// The control a modulator moves, for LFO and Follower nodes.
+    pub fn mod_target(&self) -> Option<&ModTarget> {
+        match self {
+            NodeKind::Lfo { target, .. } | NodeKind::Follower { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub fn mod_target_mut(&mut self) -> Option<&mut ModTarget> {
+        match self {
+            NodeKind::Lfo { target, .. } | NodeKind::Follower { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
     pub const fn microphone() -> Self {
         Self::Microphone { gain_db: 0.0 }
     }
@@ -235,6 +313,8 @@ impl NodeKind {
             NodeKind::Pan { .. } => "Pan",
             NodeKind::Meter => "Meter",
             NodeKind::Keyboard => "Keyboard",
+            NodeKind::Lfo { .. } => "LFO",
+            NodeKind::Follower { .. } => "Envelope Follower",
             NodeKind::Note { .. } => "Note",
             NodeKind::Vocoder { .. } => "Vocoder",
             NodeKind::MicoMic { .. } => "Mico Mic",
@@ -254,6 +334,8 @@ impl NodeKind {
             NodeKind::Pan { .. } => "pan",
             NodeKind::Meter => "meter",
             NodeKind::Keyboard => "keys",
+            NodeKind::Lfo { .. } => "lfo",
+            NodeKind::Follower { .. } => "follower",
             NodeKind::Note { .. } => "note",
             NodeKind::Vocoder { .. } => "vocoder",
             NodeKind::MicoMic { .. } => CALL,
@@ -273,6 +355,8 @@ impl NodeKind {
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
             | NodeKind::Meter
+            | NodeKind::Lfo { .. }
+            | NodeKind::Follower { .. }
             | NodeKind::Note { .. } => Group::Utilities,
             NodeKind::MicoMic { .. } | NodeKind::Output { .. } => Group::Outputs,
         }
@@ -337,6 +421,7 @@ impl NodeKind {
             | NodeKind::Soundboard { .. }
             | NodeKind::Application { .. }
             | NodeKind::Keyboard
+            | NodeKind::Lfo { .. }
             | NodeKind::Note { .. } => &[],
             NodeKind::Plugin { notes: true, .. } if self.is_plugin_source() => &[NOTES],
             NodeKind::Plugin { .. } if self.is_plugin_source() => &[],
@@ -364,6 +449,7 @@ impl NodeKind {
             NodeKind::Plugin { .. }
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
+            | NodeKind::Follower { .. }
             | NodeKind::Meter => &[IN],
         }
     }
@@ -400,6 +486,8 @@ impl NodeKind {
             }],
             NodeKind::Meter
             | NodeKind::Note { .. }
+            | NodeKind::Lfo { .. }
+            | NodeKind::Follower { .. }
             | NodeKind::MicoMic { .. }
             | NodeKind::Output { .. } => &[],
         }
@@ -714,6 +802,15 @@ impl Graph {
     /// is fed from its input instead, so removing it keeps the signal flowing.
     pub fn remove_node(&mut self, id: &str) -> Option<Node> {
         let i = self.nodes.iter().position(|n| n.id == id)?;
+        // modulators aimed at it lose their target
+        for n in &mut self.nodes {
+            if let Some(t) = n.kind.mod_target_mut()
+                && t.target_node.as_deref() == Some(id)
+            {
+                t.target_node = None;
+                t.target_param = None;
+            }
+        }
         let bridge = matches!(
             self.nodes[i].kind,
             NodeKind::Plugin { .. } | NodeKind::Gain { .. } | NodeKind::Pan { .. }
@@ -977,6 +1074,28 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                     ),
                 ));
             }
+            NodeKind::Lfo { rate_hz, .. } if !(0.01..=40.0).contains(rate_hz) => {
+                out.push(err(
+                    C::BadLevel,
+                    Some(&n.id),
+                    None,
+                    "an LFO's rate must be 0.01–40 Hz".into(),
+                ));
+            }
+            NodeKind::Follower {
+                attack_ms,
+                release_ms,
+                ..
+            } if !(1.0..=10_000.0).contains(attack_ms)
+                || !(1.0..=10_000.0).contains(release_ms) =>
+            {
+                out.push(err(
+                    C::BadLevel,
+                    Some(&n.id),
+                    None,
+                    "attack and release must be 1–10000 ms".into(),
+                ));
+            }
             NodeKind::Pan { pan } if !(-1.0..=1.0).contains(pan) => {
                 out.push(err(
                     C::BadLevel,
@@ -986,6 +1105,20 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
                 ));
             }
             _ => {}
+        }
+        if let Some(t) = n.kind.mod_target() {
+            let target_ok = t.target_node.as_deref().is_none_or(|id| {
+                g.node(id)
+                    .is_some_and(|x| matches!(x.kind, NodeKind::Plugin { .. }))
+            });
+            if !target_ok || !t.min.is_finite() || !t.max.is_finite() {
+                out.push(err(
+                    C::UnknownNode,
+                    Some(&n.id),
+                    None,
+                    format!("'{}' must move a plugin control of this patch", n.title()),
+                ));
+            }
         }
         if n.kind.gain_db().is_some_and(bad_gain) {
             out.push(err(

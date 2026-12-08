@@ -89,6 +89,7 @@ impl MicoApp {
             self.paint_grid(ui);
             ports = self.cables_and_ports_layout(&graph, &positions);
             self.paint_cables(ui, &graph, &ports);
+            self.paint_mod_links(ui, &graph);
             for node in &graph.nodes {
                 if let Some(p) = positions.get(&node.id) {
                     self.module(ui, &graph, node, *p);
