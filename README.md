@@ -230,6 +230,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | Verified in Chrome via automated test (raw, Meet-style processing, WebRTC) | ✅ |
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
+| macOS (builds; Core Audio backend and virtual mic driver not written yet) | ⏳ planned |
 | Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 

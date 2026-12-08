@@ -1,5 +1,5 @@
 //! Recorded routing acceptance against the actual daemon, host, and a private PipeWire.
-#![cfg(feature = "pipewire")]
+#![cfg(all(feature = "pipewire", target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

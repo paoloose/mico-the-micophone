@@ -159,6 +159,7 @@ mod sys {
     #![allow(unsafe_code)]
 
     use std::ffi::CStr;
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
@@ -174,6 +175,17 @@ mod sys {
             return None;
         }
         let stream = UnixStream::connect(path).ok()?;
+        peer_comm(&stream)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn peer_comm(_stream: &UnixStream) -> Option<String> {
+        // PipeWire and PulseAudio servers are a Linux matter; the peer is not looked up.
+        Some("unknown".into())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn peer_comm(stream: &UnixStream) -> Option<String> {
         let mut cred = libc::ucred {
             pid: 0,
             uid: 0,

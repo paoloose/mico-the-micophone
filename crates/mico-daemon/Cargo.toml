@@ -24,13 +24,15 @@ mico-backend.workspace = true
 mico-fx.workspace = true
 mico-bridge.workspace = true
 mico-soundboard.workspace = true
-mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
 assert_no_alloc = { workspace = true, optional = true }
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 libc.workspace = true
 ulid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -65,7 +65,25 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [ ] Global hotkeys inside the app.
 - [ ] PulseAudio-only systems.
 
-## 6. Housekeeping
+## 6. macOS
+
+Groundwork happens on Linux (there is no Mac to run on yet): every step must pass
+`scripts/check-macos.sh`, and code that only runs on macOS is marked untested until it ran.
+
+- [x] The workspace builds for macOS: portable wake-up (pipe), shared memory (`shm_open`),
+      peer checks (`getpeereid`), bundle swaps (`renamex_np`), real-time threads (Mach
+      time-constraint policy); PipeWire is Linux-only. Checked by the gate.
+- [ ] Core Audio backend (`micod-coreaudio`): capture and playback streams on chosen devices,
+      device list and hot-plug, the launcher picks it on macOS.
+- [ ] The virtual microphone: an AudioServerPlugIn driver ("Mico Mic") fed by the daemon
+      through shared memory; installer and removal.
+- [ ] Application capture through Core Audio process taps (macOS 14.4+).
+- [ ] Plugins: macOS folders and bundles for VST3, CLAP and LV2; Audio Unit hosting.
+- [ ] Plugin windows in Cocoa (`NSView`) for VST3, CLAP and Audio Units.
+- [ ] An `.app` bundle with the daemon as a login item; signing and notarization.
+- [ ] A Mac to run the tests on (or a macOS CI runner).
+
+## 7. Housekeeping
 
 - [ ] Screen-reader bounds on the canvas (egui reports AccessKit bounds without the Scene
       transform; fix upstream or work around).

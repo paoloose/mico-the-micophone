@@ -7,7 +7,7 @@
 //! Skipped (with a message) when the PipeWire tools are not installed. Set `MICO_KEEP_STACK=1`
 //! to keep the temporary directory (logs, recordings) for debugging.
 
-#![cfg(feature = "pipewire")]
+#![cfg(all(feature = "pipewire", target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

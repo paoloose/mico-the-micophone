@@ -10,6 +10,7 @@ pub mod ladspa;
 pub mod lv2;
 mod lv2_worker;
 pub mod offline;
+mod realtime;
 pub mod scan;
 mod state_file;
 pub mod transport;

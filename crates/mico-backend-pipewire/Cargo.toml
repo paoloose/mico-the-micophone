@@ -11,9 +11,11 @@ authors.workspace = true
 [features]
 rt-check = ["mico-backend/rt-check", "dep:assert_no_alloc"]
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # v0_3_49: `pw_buffer.requested`; older servers are served by the PulseAudio backend.
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+
+[dependencies]
 mico-core.workspace = true
 mico-backend.workspace = true
 bytemuck = "1"

@@ -6,7 +6,11 @@ Build requirements are in the [README](../README.md#building).
 
 ```sh
 sh scripts/check.sh        # fmt, clippy -D warnings, all tests, integration tests with rt-check
+sh scripts/check-macos.sh  # clippy for aarch64-apple-darwin (part of check.sh when installed)
 ```
+
+macOS code is written on Linux for now: `rustup target add aarch64-apple-darwin` and the gate
+also compile-checks and lints the workspace for macOS. Nothing macOS-only runs in the tests yet.
 
 What the tests cover, cheapest first:
 

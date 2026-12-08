@@ -801,7 +801,9 @@ impl Fx {
                         return Err(std::io::Error::last_os_error());
                     }
                 }
-                // the host dies with the daemon
+                // the host dies with the daemon (elsewhere it exits when the control socket
+                // closes)
+                #[cfg(target_os = "linux")]
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
             });

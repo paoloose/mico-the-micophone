@@ -8,7 +8,7 @@
 //! Needs Node.js, `npm install` in `e2e/browser`, and a browser (`MICO_BROWSER`, default
 //! `chrome`). Skipped otherwise.
 
-#![cfg(feature = "pipewire")]
+#![cfg(all(feature = "pipewire", target_os = "linux"))]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
