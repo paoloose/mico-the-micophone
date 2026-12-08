@@ -408,6 +408,10 @@ fn world() -> Result<&'static Mutex<World>, String> {
                     "http://lv2plug.in/ns/ext/midi#MidiEvent".to_string(),
                 ),
                 (
+                    "time_position",
+                    "http://lv2plug.in/ns/ext/time#Position".to_string(),
+                ),
+                (
                     "label",
                     "http://www.w3.org/2000/01/rdf-schema#label".to_string(),
                 ),
@@ -528,6 +532,8 @@ struct Described {
     control_port: Option<usize>,
     /// Index (in port order) of the atom input that takes MIDI (an instrument's notes).
     midi_port: Option<usize>,
+    /// Index (in port order) of the atom input that takes the musical clock.
+    time_port: Option<usize>,
 }
 
 /// Short key for a parameter URI: the part after the last '#', ':' or '/'.
@@ -588,6 +594,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
         let mut control_port: Option<usize> = None;
         let mut control_preferred = false;
         let mut midi_port: Option<usize> = None;
+        let mut time_port: Option<usize> = None;
         let (mut params, mut meters) = (Vec::new(), Vec::new());
         let (mut ins, mut outs) = (0u32, 0u32);
         let mut problem = None;
@@ -696,6 +703,11 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                         && (api.lilv_port_supports_event)(plugin, port, u("midi_event"))
                     {
                         midi_port = Some(i);
+                    }
+                    if time_port.is_none()
+                        && (api.lilv_port_supports_event)(plugin, port, u("time_position"))
+                    {
+                        time_port = Some(i);
                     }
                     // prefer the port meant for control messages; else the first atom input
                     if (control || supports_patch) && !control_preferred {
@@ -860,6 +872,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
             patch,
             control_port,
             midi_port,
+            time_port,
         }
     }
 }
@@ -921,6 +934,102 @@ impl PatchUrids {
 
 /// Writes an atom sequence of `patch:Set` events (one per `(property URID, kind, value)`)
 /// into `buf`. Allocation-free; stops early if the buffer is full.
+/// URIDs of LV2 Time.
+struct TimeUrids {
+    object: u32,
+    position: u32,
+    frame: u32,
+    speed: u32,
+    bar: u32,
+    bar_beat: u32,
+    beat_unit: u32,
+    beats_per_bar: u32,
+    beats_per_minute: u32,
+    float: u32,
+    int: u32,
+    long: u32,
+}
+
+impl TimeUrids {
+    fn new() -> Self {
+        let t = |s: &str| map_uri(&format!("http://lv2plug.in/ns/ext/time#{s}"));
+        let a = |s: &str| map_uri(&format!("{ATOM}{s}"));
+        TimeUrids {
+            object: a("Object"),
+            position: t("Position"),
+            frame: t("frame"),
+            speed: t("speed"),
+            bar: t("bar"),
+            bar_beat: t("barBeat"),
+            beat_unit: t("beatUnit"),
+            beats_per_bar: t("beatsPerBar"),
+            beats_per_minute: t("beatsPerMinute"),
+            float: a("Float"),
+            int: a("Int"),
+            long: a("Long"),
+        }
+    }
+}
+
+/// Appends a `time:Position` (at frame 0 of the block) to an input sequence.
+fn append_position(buf: &mut [u64], u: &TimeUrids, p: &crate::transport::Position, frame: i64) {
+    // SAFETY: viewing our own u64 buffer as bytes.
+    let b: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len() * 8) };
+    let size = u32::from_ne_bytes(b[0..4].try_into().expect("4 bytes")) as usize;
+    let start = (8 + size).next_multiple_of(8);
+    // each property: key, context, atom header (16) and an 8-byte body
+    let beat_in_bar = (p.beats - p.bar_start) * f64::from(p.beat_unit) / 4.0;
+    let props: [(u32, u32, [u8; 8]); 7] = [
+        (u.frame, u.long, frame.to_ne_bytes()),
+        (u.speed, u.float, pad8(&1.0f32.to_ne_bytes())),
+        (u.bar, u.long, p.bar.to_ne_bytes()),
+        (
+            u.bar_beat,
+            u.float,
+            pad8(&(beat_in_bar as f32).to_ne_bytes()),
+        ),
+        (
+            u.beat_unit,
+            u.int,
+            pad8(&i32::from(p.beat_unit).to_ne_bytes()),
+        ),
+        (
+            u.beats_per_bar,
+            u.float,
+            pad8(&f32::from(p.beats_per_bar).to_ne_bytes()),
+        ),
+        (
+            u.beats_per_minute,
+            u.float,
+            pad8(&(p.bpm as f32).to_ne_bytes()),
+        ),
+    ];
+    let body = 8 + props.len() * 24;
+    let total = 8 + 8 + body;
+    if start + total > b.len() {
+        return;
+    }
+    let w32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+    let mut off = start;
+    b[off..off + 8].copy_from_slice(&0i64.to_ne_bytes());
+    w32(b, off + 8, body as u32);
+    w32(b, off + 12, u.object);
+    w32(b, off + 16, 0);
+    w32(b, off + 20, u.position);
+    off += 24;
+    for (key, ty, value) in props {
+        let len = if ty == u.long { 8 } else { 4 };
+        w32(b, off, key);
+        w32(b, off + 4, 0);
+        w32(b, off + 8, len);
+        w32(b, off + 12, ty);
+        b[off + 16..off + 24].copy_from_slice(&value);
+        off += 24;
+    }
+    w32(b, 0, (off - 8) as u32);
+}
+
 /// Appends MIDI note on/off events (at frame 0) to an input sequence already holding events.
 fn append_midi(buf: &mut [u64], midi: u32, notes: &[(u8, u8)]) {
     // SAFETY: viewing our own u64 buffer as bytes.
@@ -1116,6 +1225,10 @@ pub struct Lv2Effect {
     notes: Vec<(u8, u8)>,
     held: [bool; 128],
     midi_urid: u32,
+    /// Index into `atoms` of the port that takes the clock, and frames run so far.
+    time_atom: Option<usize>,
+    frame: i64,
+    time_urids: TimeUrids,
     _cv: Vec<Box<[f32]>>,
     seq_urid: u32,
     chunk_urid: u32,
@@ -1177,6 +1290,9 @@ impl Lv2Effect {
                 notes: Vec::with_capacity(64),
                 held: [false; 128],
                 midi_urid: map_uri("http://lv2plug.in/ns/ext/midi#MidiEvent"),
+                time_atom: None,
+                frame: 0,
+                time_urids: TimeUrids::new(),
                 _cv: Vec::new(),
                 seq_urid: map_uri(&format!("{ATOM}Sequence")),
                 chunk_urid: map_uri(&format!("{ATOM}Chunk")),
@@ -1228,6 +1344,9 @@ impl Lv2Effect {
                         }
                         if d.midi_port == Some(i) {
                             e.midi_atom = Some(e.atoms.len());
+                        }
+                        if d.time_port == Some(i) {
+                            e.time_atom = Some(e.atoms.len());
                         }
                         e.atoms.push((i, *r == Role::AtomIn, b));
                         p
@@ -1345,6 +1464,15 @@ impl Effect for Lv2Effect {
             append_midi(&mut self.atoms[k].2, self.midi_urid, &self.notes);
             self.notes.clear();
         }
+        if let Some(k) = self.time_atom {
+            append_position(
+                &mut self.atoms[k].2,
+                &self.time_urids,
+                &crate::transport::at(self.frame),
+                self.frame,
+            );
+        }
+        self.frame += n as i64;
         // SAFETY: instance valid, ports connected to buffers of MAX_BLOCK samples.
         unsafe {
             let desc = &*(*self.instance).descriptor;

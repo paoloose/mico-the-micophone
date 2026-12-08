@@ -102,7 +102,7 @@ Install the native Linux Vital VST3 bundle in `~/.vst3/Vital.vst3`. Mico also sc
 or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one
 mono or stereo output and one optional mono or stereo main input. Effects that expose an auxiliary input
 get a **Sidechain** port on the Patch. The native editor uses X11 or XWayland.
-Tempo-synced effects and LFOs receive a 120 BPM clock in 4/4.
+Tempo-synced effects and LFOs follow the tempo and time signature set in **Settings** (120 BPM, 4/4 by default).
 
 1. On the Patch, type **Vital** and press Enter (or pick it from **Add**). If you installed
    the bundle while Mico was open, run `mico plugins --rescan` first.
@@ -215,7 +215,8 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 - Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
   draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
-  CV ports get empty buffers; notes go to the atom input that supports MIDI events. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
+  CV ports get empty buffers; notes go to the atom input that supports MIDI events, and the
+  tempo (Settings) to the one that supports `time:Position`. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
   (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
   extension) show up as "cannot use: needs LV2 feature …".

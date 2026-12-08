@@ -13,7 +13,8 @@
 //! - LV2 `urn:mico:test:gain` (same ports as the LADSPA one, plus an atom input port) and
 //!   `urn:mico:test:latch` (the CLAP latch, keeping its latch through the LV2 state
 //!   interface) and `urn:mico:test:synth` (an instrument: MIDI notes on an atom port, a 0.1 sine
-//!   per held note), whose bundle is in `lv2/` next to this crate (the test copies the library
+//!   per held note) and `urn:mico:test:tempo` (reads `time:Position`, outputs its tempo / 1000),
+//!   whose bundle is in `lv2/` next to this crate (the test copies the library
 //!   into it).
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
@@ -817,6 +818,102 @@ static LV2_SYNTH: SyncLv2 = SyncLv2(Lv2Descriptor {
     extension_data: None,
 });
 
+// ---- urn:mico:test:tempo: reads time:Position, outputs its tempo / 1000
+
+struct V2Tempo {
+    time_in: *const u8,
+    input: *const f32,
+    out: *mut f32,
+    object: u32,
+    bpm_key: u32,
+    bpm: f32,
+}
+
+unsafe extern "C" fn tempo_inst(
+    _d: *const Lv2Descriptor,
+    _sr: f64,
+    _b: *const c_char,
+    features: *const *const c_void,
+) -> *mut c_void {
+    // SAFETY: the host's features, valid during instantiation.
+    let Some(map) = (unsafe { find_map(features) }) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the host's map.
+    let (object, bpm_key) = unsafe {
+        (
+            (map.map)(map.handle, c"http://lv2plug.in/ns/ext/atom#Object".as_ptr()),
+            (map.map)(
+                map.handle,
+                c"http://lv2plug.in/ns/ext/time#beatsPerMinute".as_ptr(),
+            ),
+        )
+    };
+    Box::into_raw(Box::new(V2Tempo {
+        time_in: std::ptr::null(),
+        input: std::ptr::null(),
+        out: std::ptr::null_mut(),
+        object,
+        bpm_key,
+        bpm: 0.0,
+    }))
+    .cast()
+}
+unsafe extern "C" fn tempo_connect(h: *mut c_void, port: u32, data: *mut c_void) {
+    // SAFETY: h is our V2Tempo.
+    let v = unsafe { &mut *h.cast::<V2Tempo>() };
+    match port {
+        0 => v.time_in = data.cast(),
+        1 => v.input = data.cast(),
+        2 => v.out = data.cast(),
+        _ => {}
+    }
+}
+unsafe extern "C" fn tempo_run(h: *mut c_void, n: u32) {
+    // SAFETY: h is our V2Tempo; the atom port holds a sequence, the output `n` samples.
+    unsafe {
+        let v = &mut *h.cast::<V2Tempo>();
+        if !v.time_in.is_null() {
+            let size = (v.time_in as *const u32).read() as usize;
+            let mut off = 16;
+            while off + 16 <= 8 + size {
+                let ev = v.time_in.add(off);
+                let len = (ev.add(8) as *const u32).read() as usize;
+                let ty = (ev.add(12) as *const u32).read();
+                if ty == v.object {
+                    // object body: id, otype, then properties of key, context, atom
+                    let mut p = 24;
+                    while p + 16 <= 16 + len {
+                        let key = (ev.add(p) as *const u32).read();
+                        let vlen = (ev.add(p + 8) as *const u32).read() as usize;
+                        if key == v.bpm_key {
+                            v.bpm = (ev.add(p + 16) as *const f32).read();
+                        }
+                        p += (16 + vlen).next_multiple_of(8);
+                    }
+                }
+                off += (16 + len).next_multiple_of(8);
+            }
+        }
+        std::slice::from_raw_parts_mut(v.out, n as usize).fill(v.bpm / 1000.0);
+    }
+}
+unsafe extern "C" fn tempo_cleanup(h: *mut c_void) {
+    // SAFETY: created by tempo_inst.
+    drop(unsafe { Box::from_raw(h.cast::<V2Tempo>()) });
+}
+
+static LV2_TEMPO: SyncLv2 = SyncLv2(Lv2Descriptor {
+    uri: c"urn:mico:test:tempo".as_ptr(),
+    instantiate: tempo_inst,
+    connect_port: tempo_connect,
+    activate: None,
+    run: tempo_run,
+    deactivate: None,
+    cleanup: tempo_cleanup,
+    extension_data: None,
+});
+
 /// # Safety
 /// LV2 entry point.
 #[unsafe(no_mangle)]
@@ -825,6 +922,7 @@ pub unsafe extern "C" fn lv2_descriptor(index: u32) -> *const Lv2Descriptor {
         0 => &LV2_DESC.0,
         1 => &LV2_LATCH.0,
         2 => &LV2_SYNTH.0,
+        3 => &LV2_TEMPO.0,
         _ => std::ptr::null(),
     }
 }

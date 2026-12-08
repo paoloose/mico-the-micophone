@@ -13,7 +13,13 @@ fn lv2_gain_with_atom_port() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("mico-test.lv2");
     std::fs::create_dir(&bundle).unwrap();
-    for f in ["manifest.ttl", "gain.ttl", "latch.ttl", "synth.ttl"] {
+    for f in [
+        "manifest.ttl",
+        "gain.ttl",
+        "latch.ttl",
+        "synth.ttl",
+        "tempo.ttl",
+    ] {
         std::fs::copy(common::lv2_bundle_src().join(f), bundle.join(f)).unwrap();
     }
     std::fs::copy(
@@ -97,4 +103,11 @@ fn lv2_gain_with_atom_port() {
     assert!((one - 0.1).abs() < 0.01, "one note left: {one}");
     e.release_notes();
     assert_eq!(peak(&mut *e), 0.0, "all released");
+    drop(e);
+
+    // the musical clock reaches LV2 plugins as time:Position (120 BPM by default)
+    let mut e = load("lv2:urn:mico:test:tempo", "", &none).unwrap();
+    let mut out = [0.0f32; 64];
+    e.process(&[0.0; 64], &mut out, &mut []);
+    assert!((out[0] - 0.12).abs() < 1e-6, "{}", out[0]);
 }

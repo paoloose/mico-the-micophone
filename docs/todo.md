@@ -42,8 +42,7 @@ we intend to do it. Strike items as they land; the code wins over this list.
 - [x] CLAP instruments (note ports, polyphonic notes; also in `mico-clap`).
 - [x] LV2 instruments (notes as MIDI events on the atom input that supports them).
 - [x] Transport: a tempo / time signature setting (Settings, `mico settings --tempo`), sent
-      to VST3 and CLAP plugins.
-- [ ] LV2 transport (`time:Position` on atom inputs that support it).
+      to VST3 and CLAP plugins, and to LV2 plugins as `time:Position` on every block.
 
 ## 4. Plugins: reach
 
