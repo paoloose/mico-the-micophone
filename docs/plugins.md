@@ -219,8 +219,8 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
   CV ports get empty buffers; notes go to the atom input that supports MIDI events, and the
   tempo (Settings) to the one that supports `time:Position`. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
-  (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
-  extension) show up as "cannot use: needs LV2 feature …".
+  (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that use **LV2 Worker** (convolvers, sample loaders) get a worker thread of their
+  own. Plugins that *require* other features show up as "cannot use: needs LV2 feature …".
 - **Saved state**: VST3 plugins, CLAP plugins with the `state` extension and LV2 plugins
   with the State interface (most modern ones: Surge XT, LSP, JUCE and DPF builds…) keep
   their whole state (presets, loaded

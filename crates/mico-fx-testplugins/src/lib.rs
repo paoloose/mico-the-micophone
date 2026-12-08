@@ -14,7 +14,8 @@
 //!   `urn:mico:test:latch` (the CLAP latch, keeping its latch through the LV2 state
 //!   interface) and `urn:mico:test:synth` (an instrument: MIDI notes on an atom port, a 0.1 sine
 //!   per held note) and `urn:mico:test:tempo` (reads `time:Position`, outputs its tempo / 1000),
-//!   whose bundle is in `lv2/` next to this crate (the test copies the library
+//!   `urn:mico:test:worker` (requires LV2 Worker: loud input asks its worker to mute it), whose
+//!   bundle is in `lv2/` next to this crate (the test copies the library
 //!   into it).
 
 use std::ffi::{c_char, c_int, c_ulong, c_void};
@@ -914,6 +915,144 @@ static LV2_TEMPO: SyncLv2 = SyncLv2(Lv2Descriptor {
     extension_data: None,
 });
 
+// ---- urn:mico:test:worker: needs LV2 Worker; loud input asks the worker to mute it
+
+#[repr(C)]
+struct WorkerSchedule {
+    handle: *mut c_void,
+    schedule_work: unsafe extern "C" fn(*mut c_void, u32, *const c_void) -> u32,
+}
+type WorkerRespond = unsafe extern "C" fn(*mut c_void, u32, *const c_void) -> u32;
+#[repr(C)]
+struct WorkerInterface {
+    work: unsafe extern "C" fn(*mut c_void, WorkerRespond, *mut c_void, u32, *const c_void) -> u32,
+    work_response: unsafe extern "C" fn(*mut c_void, u32, *const c_void) -> u32,
+    end_run: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
+}
+
+struct V2Worker {
+    input: *const f32,
+    out: *mut f32,
+    schedule: *const WorkerSchedule,
+    asked: bool,
+    muted: bool,
+}
+
+unsafe extern "C" fn worker_inst(
+    _d: *const Lv2Descriptor,
+    _sr: f64,
+    _b: *const c_char,
+    features: *const *const c_void,
+) -> *mut c_void {
+    // SAFETY: a null-terminated list of LV2 features from the host.
+    let schedule = unsafe {
+        let mut i = 0;
+        let mut found = std::ptr::null();
+        while !features.is_null() && !(*features.add(i)).is_null() {
+            let f = &*(*features.add(i)).cast::<Lv2Feature>();
+            if std::ffi::CStr::from_ptr(f.uri) == c"http://lv2plug.in/ns/ext/worker#schedule" {
+                found = f.data.cast::<WorkerSchedule>().cast_const();
+            }
+            i += 1;
+        }
+        found
+    };
+    if schedule.is_null() {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(V2Worker {
+        input: std::ptr::null(),
+        out: std::ptr::null_mut(),
+        schedule,
+        asked: false,
+        muted: false,
+    }))
+    .cast()
+}
+unsafe extern "C" fn worker_connect(h: *mut c_void, port: u32, data: *mut c_void) {
+    // SAFETY: h is our V2Worker.
+    let v = unsafe { &mut *h.cast::<V2Worker>() };
+    match port {
+        0 => v.input = data.cast(),
+        1 => v.out = data.cast(),
+        _ => {}
+    }
+}
+unsafe extern "C" fn worker_run(h: *mut c_void, n: u32) {
+    // SAFETY: h is our V2Worker with both ports connected to `n` samples.
+    unsafe {
+        let v = &mut *h.cast::<V2Worker>();
+        let input = std::slice::from_raw_parts(v.input, n as usize);
+        if !v.asked && input.iter().any(|x| x.abs() > 0.5) {
+            let s = &*v.schedule;
+            let msg = 7u8;
+            v.asked = (s.schedule_work)(s.handle, 1, (&msg as *const u8).cast()) == 0;
+        }
+        let out = std::slice::from_raw_parts_mut(v.out, n as usize);
+        for (o, i) in out.iter_mut().zip(input) {
+            *o = if v.muted { 0.0 } else { *i };
+        }
+    }
+}
+unsafe extern "C" fn worker_work(
+    _h: *mut c_void,
+    respond: WorkerRespond,
+    handle: *mut c_void,
+    size: u32,
+    data: *const c_void,
+) -> u32 {
+    // SAFETY: the request the plugin scheduled; echo it back as the reply.
+    unsafe {
+        if size == 1 && *data.cast::<u8>() == 7 {
+            respond(handle, size, data)
+        } else {
+            1
+        }
+    }
+}
+unsafe extern "C" fn worker_response(h: *mut c_void, size: u32, body: *const c_void) -> u32 {
+    // SAFETY: h is our V2Worker; the reply is valid during the call.
+    unsafe {
+        if size == 1 && *body.cast::<u8>() == 7 {
+            (*h.cast::<V2Worker>()).muted = true;
+        }
+    }
+    0
+}
+unsafe extern "C" fn worker_cleanup(h: *mut c_void) {
+    // SAFETY: created by worker_inst.
+    drop(unsafe { Box::from_raw(h.cast::<V2Worker>()) });
+}
+static WORKER_IFACE: SyncWorker = SyncWorker(WorkerInterface {
+    work: worker_work,
+    work_response: worker_response,
+    end_run: None,
+});
+#[repr(transparent)]
+struct SyncWorker(WorkerInterface);
+// SAFETY: static, immutable.
+unsafe impl Sync for SyncWorker {}
+
+unsafe extern "C" fn worker_extension(uri: *const c_char) -> *const c_void {
+    // SAFETY: a C string from the host.
+    if unsafe { std::ffi::CStr::from_ptr(uri) } == c"http://lv2plug.in/ns/ext/worker#interface" {
+        (&WORKER_IFACE.0 as *const WorkerInterface).cast()
+    } else {
+        std::ptr::null()
+    }
+}
+
+static LV2_WORKER: SyncLv2 = SyncLv2(Lv2Descriptor {
+    uri: c"urn:mico:test:worker".as_ptr(),
+    instantiate: worker_inst,
+    connect_port: worker_connect,
+    activate: None,
+    run: worker_run,
+    deactivate: None,
+    cleanup: worker_cleanup,
+    extension_data: Some(worker_extension),
+});
+
 /// # Safety
 /// LV2 entry point.
 #[unsafe(no_mangle)]
@@ -923,6 +1062,7 @@ pub unsafe extern "C" fn lv2_descriptor(index: u32) -> *const Lv2Descriptor {
         1 => &LV2_LATCH.0,
         2 => &LV2_SYNTH.0,
         3 => &LV2_TEMPO.0,
+        4 => &LV2_WORKER.0,
         _ => std::ptr::null(),
     }
 }

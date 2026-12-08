@@ -50,7 +50,7 @@ we intend to do it. Strike items as they land; the code wins over this list.
       An X error in a plugin window no longer ends the effects host.
 - [ ] LV2 plugin windows (UI via suil or X11 embedding).
 - [ ] One X11 host window for VST3 and CLAP editors (`vst3::editor` still has its own).
-- [ ] LV2 `worker` extension (convolvers, sample loaders).
+- [x] LV2 `worker` extension (convolvers, sample loaders): a worker thread per instance.
 - [x] Latency alignment between parallel paths that meet in a Mixer or output (it already
       was: every summing input gets a delay line; `split_and_merge_is_time_aligned`).
 - [ ] Modulation sources (LFO, envelope follower, MIDI learn) driving plugin parameters.

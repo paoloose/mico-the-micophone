@@ -155,6 +155,7 @@ const SUPPORTED_FEATURES: &[&str] = &[
     "http://lv2plug.in/ns/lv2core#isLive",
     "http://lv2plug.in/ns/lv2core#hardRTCapable",
     "http://lv2plug.in/ns/lv2core#inPlaceBroken",
+    "http://lv2plug.in/ns/ext/worker#schedule",
 ];
 
 // ---------------------------------------------------------------------------- URID map
@@ -1201,6 +1202,8 @@ unsafe fn restore_state(w: &World, instance: *mut LilvInstance, bytes: &[u8]) ->
 
 pub struct Lv2Effect {
     instance: *mut LilvInstance,
+    /// LV2 Worker for plugins that use it (idle otherwise).
+    worker: Box<crate::lv2_worker::Worker>,
     /// lilv's plugin (lives as long as the world: the whole process).
     plugin: P,
     reference: String,
@@ -1256,10 +1259,30 @@ impl Lv2Effect {
                 return Err(r.clone());
             }
             let f = features();
-            let instance =
-                (api.lilv_plugin_instantiate)(plugin, SAMPLE_RATE as f64, f.ptrs.as_ptr());
+            // the shared features, plus this instance's worker
+            let mut worker = Box::new(crate::lv2_worker::Worker::new());
+            let schedule = Lv2Feature {
+                uri: crate::lv2_worker::SCHEDULE.as_ptr(),
+                data: (&mut *worker.schedule as *mut crate::lv2_worker::Schedule).cast(),
+            };
+            let mut ptrs: Vec<*const Lv2Feature> =
+                f.ptrs.iter().copied().filter(|p| !p.is_null()).collect();
+            ptrs.push(&schedule);
+            ptrs.push(ptr::null());
+            let instance = (api.lilv_plugin_instantiate)(plugin, SAMPLE_RATE as f64, ptrs.as_ptr());
             if instance.is_null() {
                 return Err("plugin failed to instantiate".into());
+            }
+            {
+                let desc = &*(*instance).descriptor;
+                let iface = if desc.extension_data.is_null() {
+                    ptr::null()
+                } else {
+                    let ext: unsafe extern "C" fn(*const c_char) -> *const c_void =
+                        std::mem::transmute(desc.extension_data);
+                    ext(crate::lv2_worker::INTERFACE.as_ptr())
+                };
+                worker.start((*instance).handle, iface);
             }
             let reference = format!("lv2:{uri}");
             let state_path = state.filter(|_| has_state(instance));
@@ -1269,6 +1292,7 @@ impl Lv2Effect {
                 .filter(|bytes| restore_state(&w, instance, bytes));
             let mut e = Lv2Effect {
                 instance,
+                worker,
                 plugin,
                 reference,
                 state_path,
@@ -1473,6 +1497,7 @@ impl Effect for Lv2Effect {
             );
         }
         self.frame += n as i64;
+        self.worker.deliver();
         // SAFETY: instance valid, ports connected to buffers of MAX_BLOCK samples.
         unsafe {
             let desc = &*(*self.instance).descriptor;
@@ -1480,6 +1505,7 @@ impl Effect for Lv2Effect {
                 run((*self.instance).handle, n as u32);
             }
         }
+        self.worker.end_run();
         let [ol, or] = output;
         self.bufs.store([&mut ol[..n], &mut or[..n]]);
         for (m, &p) in meters.iter_mut().zip(&self.meter_ports) {
@@ -1490,6 +1516,8 @@ impl Effect for Lv2Effect {
 
 impl Drop for Lv2Effect {
     fn drop(&mut self) {
+        // the worker thread uses the instance: stop it first
+        self.worker.stop();
         // SAFETY: deactivate and free our instance once, on the main thread.
         unsafe {
             let desc = &*(*self.instance).descriptor;

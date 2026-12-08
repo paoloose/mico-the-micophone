@@ -20,3 +20,8 @@
     a lv2:Plugin ;
     lv2:binary <libmico_fx_testplugins.so> ;
     rdfs:seeAlso <tempo.ttl> .
+
+<urn:mico:test:worker>
+    a lv2:Plugin ;
+    lv2:binary <libmico_fx_testplugins.so> ;
+    rdfs:seeAlso <worker.ttl> .

@@ -8,6 +8,7 @@ pub mod clap;
 pub mod effect;
 pub mod ladspa;
 pub mod lv2;
+mod lv2_worker;
 pub mod offline;
 pub mod scan;
 mod state_file;

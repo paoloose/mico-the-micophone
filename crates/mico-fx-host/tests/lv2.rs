@@ -19,6 +19,7 @@ fn lv2_gain_with_atom_port() {
         "latch.ttl",
         "synth.ttl",
         "tempo.ttl",
+        "worker.ttl",
     ] {
         std::fs::copy(common::lv2_bundle_src().join(f), bundle.join(f)).unwrap();
     }
@@ -110,4 +111,26 @@ fn lv2_gain_with_atom_port() {
     let mut out = [0.0f32; 64];
     e.process(&[0.0; 64], &mut out, &mut []);
     assert!((out[0] - 0.12).abs() < 1e-6, "{}", out[0]);
+    drop(e);
+
+    // a plugin that needs LV2 Worker loads, and its worker's replies reach it
+    let w = all
+        .iter()
+        .find(|p| p.reference == "lv2:urn:mico:test:worker")
+        .expect("the worker plugin");
+    assert_eq!(w.unsupported, None);
+    let mut e = load("lv2:urn:mico:test:worker", "", &none).unwrap();
+    let mut out = [0.0f32; 64];
+    e.process(&[0.2; 64], &mut out, &mut []);
+    assert_eq!(out[0], 0.2);
+    e.process(&[0.9; 64], &mut out, &mut []);
+    let start = std::time::Instant::now();
+    loop {
+        e.process(&[0.2; 64], &mut out, &mut []);
+        if out[0] == 0.0 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5, "the worker never replied");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
 }
