@@ -19,8 +19,9 @@ hear is what the cables say, and every setting lives on the node it affects.
   Output) sum by themselves; for any other input with several cables the engine puts a
   hidden mixer in front (`mico_graph::summed`), so a plugin run splits there. There are no
   default mix nodes. (Amended: inputs first took one cable each.)
-- **Every node has `enabled`.** On a source or output it mutes; on an effect it bypasses
-  (audio passes through). Live setting changes (enabled, gains, plugin params) do not bump
+- **Every node has `enabled`.** On a source, Mixer, Adder or output it mutes; on an effect,
+  Vocoder (its voice passes), Gain or Pan it bypasses (audio passes through). (Amended:
+  Vocoder, Gain and Pan first muted.) Live setting changes (enabled, gains, plugin params) do not bump
   the graph `revision`; structural edits (nodes, cables, cable gains) do.
 - **Node settings live on the node**:
 

@@ -444,6 +444,41 @@ fn gain_pan_and_disabled_nodes_shape_the_signal() {
 }
 
 #[test]
+fn off_bypasses_what_sound_passes_through() {
+    let off = |kind: NodeKind| {
+        let mut n = Node::new("n", kind);
+        n.enabled = false;
+        mico_core::engine::graph::node_gain(&n)
+    };
+    assert_eq!(off(NodeKind::gain()), Some([1.0; 2]));
+    assert_eq!(off(NodeKind::Pan { pan: 1.0 }), Some([1.0; 2]));
+    assert_eq!(off(NodeKind::soundboard()), Some([0.0; 2]));
+    assert_eq!(off(NodeKind::Mix), Some([0.0; 2]));
+
+    // a Vocoder that is off lets the voice through
+    let mut g = unity();
+    let vocoder = Node::new(
+        "vocoder",
+        NodeKind::Vocoder {
+            settings: Default::default(),
+        },
+    );
+    mico_graph::insert_on_link(&mut g, "mic-call", vocoder).unwrap();
+    g.links.retain(|l| l.id != "board-call");
+    let slots = Slots::for_graph(&g);
+    let mut h = harness();
+    h.send(Command::SetSlot {
+        slot: slots.gain("vocoder").unwrap(),
+        gains: [0.0; 2],
+        ramp_frames: 0,
+    });
+    h.ctl.set_graph(compile_with(&g, &[])).unwrap();
+    h.run(&vec![0.5; 4800], 256);
+    let got = h.out.mic[0][4000];
+    assert!((got - 0.5).abs() < 1e-4, "{got}");
+}
+
+#[test]
 fn an_input_with_two_cables_sums_them() {
     // Microphone and Soundboard both into one Gain, which alone feeds Mico Mic
     let mut g = unity();

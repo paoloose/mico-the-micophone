@@ -59,9 +59,10 @@ Everything else is a cable or a module setting, not a separate option:
 An output can feed any number of inputs, and every input sums any number of cables, each with
 its own gain. The **Adder**, a small round **+**, groups cables into one: connect several
 cables into it and take one out. Each module has its controls inside (device, level,
-meter, plugin parameters), a light in its title bar that turns it on or off (off mutes a
-source or output and bypasses an effect), a caret to collapse it, and a **•••** menu to
-rename, duplicate, put it on a cable, disconnect, delete, or open its own view or editor.
+meter, plugin parameters), a light in its title bar that turns it on or off (off silences a
+source, Mixer or output and lets sound pass unchanged through an effect, Vocoder, Gain or
+Pan), a caret to collapse it, and a **•••** menu to rename, duplicate, put it on a cable,
+disconnect, delete, or open its own view or editor.
 
 **Add** a module from the **Add** button, by right-clicking empty space, or by just typing. The
 list covers inputs, soundboards, every installed plugin (as many instances as you like),

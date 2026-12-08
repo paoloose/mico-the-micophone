@@ -362,9 +362,20 @@ fn audible_follows_enabled_nodes_and_finite_gains() {
     insert_on_link(&mut g, "mic-call", Node::new("g2", NodeKind::gain())).unwrap();
     g.node_mut(&fx).unwrap().enabled = false;
     assert!(g.audible(&mic, CALL));
-    g.node_mut("g2").unwrap().enabled = false;
+    // a Gain that is off is bypassed, even at silence; a Mixer that is off is silent
+    g.node_mut("g2")
+        .unwrap()
+        .kind
+        .set_gain_db(f32::NEG_INFINITY);
     assert!(!g.audible(&mic, CALL));
+    g.node_mut("g2").unwrap().enabled = false;
+    assert!(g.audible(&mic, CALL));
+    insert_on_link(&mut g, "mic-call", Node::new("m", NodeKind::Mix)).unwrap();
+    g.node_mut("m").unwrap().enabled = false;
+    assert!(!g.audible(&mic, CALL));
+    g.node_mut("m").unwrap().enabled = true;
     g.node_mut("g2").unwrap().enabled = true;
+    g.node_mut("g2").unwrap().kind.set_gain_db(0.0);
     g.link_mut("mic-call").unwrap().gain_db = f32::NEG_INFINITY;
     assert!(!g.audible(&mic, CALL));
 }
