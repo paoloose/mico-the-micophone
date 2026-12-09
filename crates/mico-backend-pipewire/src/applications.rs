@@ -1,4 +1,12 @@
 //! Playback stream discovery and additional links that tap selected applications.
+//!
+//! An application that plays only into Mico (`exclusive`) is also moved, through the session
+//! manager's `target.object` metadata (as a volume control moves a stream), to a silent output
+//! of Mico's own ([`streams::APP_SINK_NODE`]); the tap keeps reading its ports. Unchecking it,
+//! closing the node or stopping Mico clears the metadata and the session manager moves the
+//! stream back to the default output. If Mico dies, its output goes with it and the session
+//! manager does the same; a target left behind (a session manager that remembers it) is
+//! cleared the next time Mico runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +25,11 @@ pub struct ApplicationInputs {
     ports: BTreeMap<u32, Port>,
     taps: BTreeMap<String, Tap>,
     reported: Option<Vec<Application>>,
+    /// Mico's silent output, while some application plays only into Mico.
+    sink: Option<pw::node::Node>,
+    /// Playback streams Mico pointed at its output, and those the metadata says point there.
+    redirected: BTreeSet<u32>,
+    targeted: BTreeSet<u32>,
 }
 
 struct Port {
@@ -111,6 +124,17 @@ impl ApplicationInputs {
         }
     }
 
+    /// The metadata says playback stream `id` targets `target` (or nothing).
+    pub fn note_target(&mut self, id: u32, target: Option<&str>) -> bool {
+        let ours = target
+            .is_some_and(|t| t == streams::APP_SINK_NODE || t.contains(streams::APP_SINK_NODE));
+        if ours {
+            self.targeted.insert(id)
+        } else {
+            self.targeted.remove(&id)
+        }
+    }
+
     pub fn refresh(&mut self) {
         self.reported = None;
     }
@@ -134,6 +158,7 @@ impl ApplicationInputs {
         core: &pw::core::CoreRc,
         cfg: &BackendConfig,
         tick: &mut TickControl,
+        metadata: Option<&pw::metadata::Metadata>,
     ) -> bool {
         let wanted: BTreeMap<_, _> = cfg
             .application_sources
@@ -214,7 +239,78 @@ impl ApplicationInputs {
                 }
             }
         }
+        self.redirect(core, cfg, metadata);
         retry
+    }
+
+    /// Moves the exclusive applications' streams to Mico's silent output and lets the others
+    /// go back.
+    fn redirect(
+        &mut self,
+        core: &pw::core::CoreRc,
+        cfg: &BackendConfig,
+        metadata: Option<&pw::metadata::Metadata>,
+    ) {
+        let wanted: BTreeSet<u32> = self
+            .taps
+            .iter()
+            .filter(|(key, _)| cfg.exclusive_applications.contains(*key))
+            .map(|(_, tap)| tap.node)
+            .collect();
+        if !wanted.is_empty() && self.sink.is_none() {
+            match core.create_object::<pw::node::Node>(
+                "adapter",
+                &pw::properties::properties! {
+                    "factory.name" => "support.null-audio-sink",
+                    *pw::keys::NODE_NAME => streams::APP_SINK_NODE,
+                    *pw::keys::NODE_DESCRIPTION => "Mico (apps playing only into Mico)",
+                    *pw::keys::MEDIA_CLASS => "Audio/Sink",
+                    "audio.position" => "FL,FR",
+                    "node.virtual" => "true",
+                    "node.group" => streams::group(cfg),
+                    // never the default output
+                    "priority.session" => "0",
+                    "priority.driver" => "0",
+                    mico_backend::INSTANCE_PROP => cfg.instance.as_str(),
+                },
+            ) {
+                Ok(node) => self.sink = Some(node),
+                Err(error) => tracing::warn!(%error, "cannot create the output for exclusive apps"),
+            }
+        }
+        let Some(md) = metadata else {
+            return;
+        };
+        if self.sink.is_some() {
+            for &node in wanted.difference(&self.redirected.clone()) {
+                tracing::debug!(%node, "application plays only into Mico");
+                md.set_property(
+                    node,
+                    "target.object",
+                    Some("Spa:String"),
+                    Some(streams::APP_SINK_NODE),
+                );
+                self.redirected.insert(node);
+            }
+        }
+        // let go: no longer wanted, or left pointing at our output by an earlier run
+        let release: Vec<u32> = self
+            .redirected
+            .union(&self.targeted)
+            .filter(|n| !wanted.contains(n))
+            .copied()
+            .collect();
+        for node in release {
+            self.redirected.remove(&node);
+            self.targeted.remove(&node);
+            if self.playback.contains_key(&node) {
+                tracing::debug!(%node, "application back to its usual output");
+                md.set_property(node, "target.object", None, None);
+            }
+        }
+        if wanted.is_empty() && self.redirected.is_empty() {
+            self.sink = None;
+        }
     }
 
     fn select_playback(&self, source: &Application, current: Option<u32>) -> Option<u32> {
@@ -232,7 +328,15 @@ impl ApplicationInputs {
             .map(|(&node, _)| node)
     }
 
-    pub fn clear(&mut self, tick: &mut TickControl) {
+    pub fn clear(&mut self, tick: &mut TickControl, metadata: Option<&pw::metadata::Metadata>) {
+        if let Some(md) = metadata {
+            for node in std::mem::take(&mut self.redirected) {
+                if self.playback.contains_key(&node) {
+                    md.set_property(node, "target.object", None, None);
+                }
+            }
+        }
+        self.sink = None;
         for (_, tap) in std::mem::take(&mut self.taps) {
             let _ = tick.clear_application_feed(tap.slot);
         }

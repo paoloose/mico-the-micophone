@@ -106,7 +106,10 @@ fn chromium_playback_reaches_mico_mic_through_a_mix() {
     let app = info.applications.pop().unwrap();
     info.graph.nodes.push(mico_graph::Node::new(
         "chromium",
-        mico_graph::NodeKind::Application { application: app },
+        mico_graph::NodeKind::Application {
+            application: app,
+            exclusive: false,
+        },
     ));
     info.graph.links.push(mico_graph::Link::new(
         "chromium-call",

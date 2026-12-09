@@ -103,6 +103,7 @@ impl Fake {
                 "browser",
                 mico_graph::NodeKind::Application {
                     application: applications[0].clone(),
+                    exclusive: true,
                 },
             ));
             graph.links.push(mico_graph::Link::new(

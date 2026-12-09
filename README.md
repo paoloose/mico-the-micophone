@@ -138,8 +138,11 @@ the session (devices, connection, latency, apps, warnings) with diagnostics, the
 and a copyable report; and **Reset patch layout**.
 
 An **Application** module goes silent when its app stops playing and reconnects when it
-starts again; the app keeps playing through its normal output too. Mico prefers the saved
-window or stream title when the app publishes one.
+starts again; the app keeps playing through its normal output too, unless you check **Only
+to Mico** (Linux): then Mico moves the app to a silent output of its own, so you no longer
+hear it in your speakers or headphones, and it plays only into Mico. Unchecked, or when Mico
+stops (even if it crashes), the app plays normally again. Mico prefers the saved window or
+stream title when the app publishes one.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.

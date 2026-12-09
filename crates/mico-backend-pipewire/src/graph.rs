@@ -149,7 +149,10 @@ impl Graph {
     }
 
     fn is_own_name(&self, name: &str) -> bool {
-        name == self.cfg.node_name || name == CAPTURE_NODE || name == MONITOR_NODE
+        name == self.cfg.node_name
+            || name == CAPTURE_NODE
+            || name == MONITOR_NODE
+            || name == streams::APP_SINK_NODE
     }
 
     pub fn on_global(&mut self, g: &GlobalObject<&DictRef>) {
@@ -253,13 +256,19 @@ impl Graph {
         let listener = md
             .add_listener_local()
             .property(move |subject, key, _type, value| {
-                if subject != 0 {
-                    return 0;
-                }
                 let Some(g) = weak.upgrade() else { return 0 };
                 let Ok(mut g) = g.try_borrow_mut() else {
                     return 0;
                 };
+                if subject != 0 {
+                    // where a playback stream is sent: ours, for an app playing only into Mico
+                    if matches!(key, Some("target.object") | None)
+                        && g.applications.note_target(subject, value)
+                    {
+                        g.touch();
+                    }
+                    return 0;
+                }
                 let name = value.and_then(metadata_name);
                 match key {
                     Some("default.audio.source") => g.default_source = name,
@@ -293,8 +302,9 @@ impl Graph {
             BackendRequest::SetMonitor(sel) => self.cfg.monitor = sel,
             BackendRequest::SetMicChannelMode(m) => self.cfg.mic_channel_mode = m,
             BackendRequest::SetMicOpen(m) => self.cfg.mic_open = m,
-            BackendRequest::SetApplications(applications) => {
-                self.cfg.application_sources = applications
+            BackendRequest::SetApplications(applications, exclusive) => {
+                self.cfg.application_sources = applications;
+                self.cfg.exclusive_applications = exclusive;
             }
             BackendRequest::Refresh => {
                 self.applications.refresh();
@@ -479,9 +489,10 @@ impl Graph {
         if let Some(apps) = self.applications.changes() {
             self.emit(BackendEvent::Applications(apps));
         }
+        let metadata = self.metadata.as_ref().map(|(md, _)| md);
         if self
             .applications
-            .reconcile(&self.core, &self.cfg, &mut self.tick)
+            .reconcile(&self.core, &self.cfg, &mut self.tick, metadata)
         {
             self.touch();
         }
@@ -491,7 +502,8 @@ impl Graph {
     pub fn teardown(&mut self) {
         self.capture = None;
         self.monitor = None;
-        self.applications.clear(&mut self.tick);
+        let metadata = self.metadata.as_ref().map(|(md, _)| md);
+        self.applications.clear(&mut self.tick, metadata);
         self.metadata = None;
         self.tick.clear_mic_feed();
         self.tick.clear_monitor_feed();

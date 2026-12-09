@@ -414,7 +414,13 @@ impl MicoApp {
         };
         let (kind, label) = match entry {
             Entry::Kind { kind, .. } => (kind, None),
-            Entry::Application(application) => (NodeKind::Application { application }, None),
+            Entry::Application(application) => (
+                NodeKind::Application {
+                    application,
+                    exclusive: false,
+                },
+                None,
+            ),
             Entry::Install { url, .. } => {
                 if let Err(e) = crate::open_external(&url) {
                     self.toast(format!("Could not open {url}: {e}"));

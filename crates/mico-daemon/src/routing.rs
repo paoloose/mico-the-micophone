@@ -289,12 +289,27 @@ impl Routing {
         &self.graph
     }
 
+    /// Source keys of the applications that play only into Mico.
+    pub fn exclusive_applications(&self) -> std::collections::BTreeSet<String> {
+        self.graph
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.kind {
+                NodeKind::Application {
+                    application,
+                    exclusive: true,
+                } => Some(application.source_key()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn application_sources(&self) -> Vec<Application> {
         self.graph
             .nodes
             .iter()
             .filter_map(|node| {
-                let NodeKind::Application { application } = &node.kind else {
+                let NodeKind::Application { application, .. } = &node.kind else {
                     return None;
                 };
                 Some((application.source_key(), application.clone()))

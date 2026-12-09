@@ -20,6 +20,8 @@ pub const APP_NAME: &str = "Mico the Micophone";
 pub const CAPTURE_NODE: &str = "mico_capture";
 pub const MONITOR_NODE: &str = "mico_monitor";
 const APPLICATION_NODE: &str = "mico_application_capture";
+/// The silent output that applications playing only into Mico are moved to.
+pub const APP_SINK_NODE: &str = "mico_app_sink";
 
 /// Runs a real-time callback body; with the `rt-check` feature any allocation aborts.
 #[inline(always)]
@@ -50,7 +52,7 @@ impl<D> OwnedStream<D> {
     }
 }
 
-fn group(cfg: &BackendConfig) -> String {
+pub(crate) fn group(cfg: &BackendConfig) -> String {
     format!("mico.engine.{}", cfg.instance)
 }
 
