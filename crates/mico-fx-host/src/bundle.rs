@@ -2,12 +2,12 @@
 //!
 //! Pure path logic, kept apart from loading so both platforms' rules are tested on any of them.
 //!
-//! | | Linux | macOS |
-//! |---|---|---|
-//! | CLAP | `.clap` file | `.clap` bundle, binary in `Contents/MacOS` |
-//! | VST3 | bundle, `Contents/<arch>-linux/<name>.so` | bundle, binary in `Contents/MacOS` |
-//! | LV2 | bundle (lilv loads it) | the same (Mico.app ships its own lilv) |
-//! | LADSPA | `.so` file | the same |
+//! | | Linux | macOS | Windows |
+//! |---|---|---|---|
+//! | CLAP | `.clap` file | `.clap` bundle, binary in `Contents/MacOS` | `.clap` file |
+//! | VST3 | bundle, `Contents/<arch>-linux/<name>.so` | bundle, binary in `Contents/MacOS` | bundle, `Contents/x86_64-win/<name>.vst3`, or a `.vst3` file |
+//! | LV2 | bundle (lilv loads it) | the same (Mico.app ships its own lilv) | the same (Mico ships `lilv-0.dll`) |
+//! | LADSPA | `.so` file | the same, or `.dylib` | `.dll` file |
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ use mico_ipc::PluginFormat;
 pub enum Os {
     Linux,
     MacOs,
+    Windows,
 }
 
 impl Os {
@@ -25,6 +26,8 @@ impl Os {
     pub const fn current() -> Os {
         if cfg!(target_os = "macos") {
             Os::MacOs
+        } else if cfg!(windows) {
+            Os::Windows
         } else {
             Os::Linux
         }
@@ -34,16 +37,19 @@ impl Os {
 /// The folder name each format uses under the plugin roots.
 fn format_folder(os: Os, format: PluginFormat) -> &'static str {
     match (os, format) {
-        (Os::MacOs, PluginFormat::Clap) => "CLAP",
-        (Os::MacOs, PluginFormat::Vst3) => "VST3",
-        (Os::MacOs, PluginFormat::Lv2) => "LV2",
-        (Os::MacOs, PluginFormat::Ladspa) => "LADSPA",
+        (Os::MacOs | Os::Windows, PluginFormat::Clap) => "CLAP",
+        (Os::MacOs | Os::Windows, PluginFormat::Vst3) => "VST3",
+        (Os::MacOs | Os::Windows, PluginFormat::Lv2) => "LV2",
+        (Os::MacOs | Os::Windows, PluginFormat::Ladspa) => "LADSPA",
         (Os::Linux, PluginFormat::Clap) => "clap",
         (Os::Linux, PluginFormat::Vst3) => "vst3",
         (Os::Linux, PluginFormat::Lv2) => "lv2",
         (Os::Linux, PluginFormat::Ladspa) => "ladspa",
     }
 }
+
+/// `C:\Program Files\Common Files`, where Windows installers put shared plugins.
+pub const WINDOWS_COMMON_FILES: &str = r"C:\Program Files\Common Files";
 
 /// The standard folders for `format`, the user's first. Environment variables
 /// (`CLAP_PATH`, `LV2_PATH`, …) and Mico's own folders are added by the caller.
@@ -56,6 +62,22 @@ pub fn default_dirs(os: Os, format: PluginFormat, home: Option<&Path>) -> Vec<Pa
                 dirs.push(h.join("Library/Audio/Plug-Ins").join(name));
             }
             dirs.push(Path::new("/Library/Audio/Plug-Ins").join(name));
+        }
+        Os::Windows => {
+            if let Some(h) = home {
+                // per-user installs: `%APPDATA%\LV2` for LV2, `%LOCALAPPDATA%\Programs\Common`
+                // for the others
+                dirs.push(match format {
+                    PluginFormat::Lv2 => h.join("AppData").join("Roaming").join(name),
+                    _ => h
+                        .join("AppData")
+                        .join("Local")
+                        .join("Programs")
+                        .join("Common")
+                        .join(name),
+                });
+            }
+            dirs.push(Path::new(WINDOWS_COMMON_FILES).join(name));
         }
         Os::Linux => {
             if let Some(h) = home {
@@ -81,7 +103,13 @@ pub fn is_candidate(os: Os, format: PluginFormat, path: &Path) -> bool {
     match format {
         PluginFormat::Clap => ext("clap") && (path.is_file() || os == Os::MacOs && path.is_dir()),
         PluginFormat::Vst3 => ext("vst3"),
-        PluginFormat::Ladspa => path.is_file() && (ext("so") || os == Os::MacOs && ext("dylib")),
+        PluginFormat::Ladspa => {
+            path.is_file()
+                && match os {
+                    Os::Windows => ext("dll"),
+                    _ => ext("so") || os == Os::MacOs && ext("dylib"),
+                }
+        }
         PluginFormat::Lv2 => ext("lv2") && path.is_dir(),
     }
 }
@@ -118,6 +146,11 @@ pub fn binary_path(os: Os, format: PluginFormat, path: &Path) -> Result<PathBuf,
                 .join(format!("{}-linux", std::env::consts::ARCH))
                 .join(name)
         }
+        Os::Windows => {
+            let mut name = stem.to_os_string();
+            name.push(".vst3");
+            path.join("Contents").join("x86_64-win").join(name)
+        }
     };
     if binary.is_file() {
         Ok(binary)
@@ -135,6 +168,8 @@ pub fn binary_path(os: Os, format: PluginFormat, path: &Path) -> Result<PathBuf,
 pub fn bundled_lilv(os: Os, exe: &Path) -> Option<PathBuf> {
     match os {
         Os::MacOs => Some(exe.parent()?.parent()?.join("Frameworks/liblilv-0.0.dylib")),
+        // installed next to the host
+        Os::Windows => Some(exe.parent()?.join("lilv-0.dll")),
         Os::Linux => None,
     }
 }
@@ -143,6 +178,7 @@ pub fn bundled_lilv(os: Os, exe: &Path) -> Option<PathBuf> {
 pub fn lilv_names(os: Os) -> &'static [&'static str] {
     match os {
         Os::Linux => &["liblilv-0.so.0"],
+        Os::Windows => &["lilv-0.dll"],
         // Homebrew (Apple silicon, then Intel), then whatever the loader finds
         Os::MacOs => &[
             "/opt/homebrew/lib/liblilv-0.0.dylib",
@@ -170,6 +206,47 @@ mod tests {
             Path::new("/Applications/Mico.app/Contents/Frameworks/liblilv-0.0.dylib")
         );
         assert_eq!(bundled_lilv(Os::Linux, exe), None);
+    }
+
+    #[test]
+    fn windows_folders_are_per_user_then_common_files() {
+        let home = Path::new("/C/Users/me");
+        assert_eq!(
+            default_dirs(Os::Windows, PluginFormat::Vst3, Some(home)),
+            [
+                PathBuf::from("/C/Users/me/AppData/Local/Programs/Common/VST3"),
+                Path::new(WINDOWS_COMMON_FILES).join("VST3"),
+            ]
+        );
+        assert_eq!(
+            default_dirs(Os::Windows, PluginFormat::Lv2, Some(home))[0],
+            PathBuf::from("/C/Users/me/AppData/Roaming/LV2")
+        );
+        assert_eq!(
+            default_dirs(Os::Windows, PluginFormat::Clap, None),
+            [Path::new(WINDOWS_COMMON_FILES).join("CLAP")]
+        );
+    }
+
+    #[test]
+    fn windows_vst3_bundles_keep_their_binary_under_x86_64_win() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = d.path().join("Surge XT.vst3");
+        let binary = bundle.join("Contents/x86_64-win/Surge XT.vst3");
+        touch(&binary);
+        assert_eq!(
+            binary_path(Os::Windows, PluginFormat::Vst3, &bundle).unwrap(),
+            binary
+        );
+        let lib = d.path().join("plate.dll");
+        touch(&lib);
+        assert!(is_candidate(Os::Windows, PluginFormat::Ladspa, &lib));
+        assert!(!is_candidate(Os::Linux, PluginFormat::Ladspa, &lib));
+        let exe = Path::new("/C/Program Files/Mico/mico-fx-host.exe");
+        assert_eq!(
+            bundled_lilv(Os::Windows, exe).unwrap(),
+            Path::new("/C/Program Files/Mico/lilv-0.dll")
+        );
     }
 
     #[test]

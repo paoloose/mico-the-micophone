@@ -18,7 +18,7 @@ use crate::{clap, ladspa, lv2, vst3};
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
 fn split_env(var: &str) -> Vec<PathBuf> {

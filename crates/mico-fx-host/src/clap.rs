@@ -26,8 +26,7 @@ use clap_sys::ext::audio_ports::{
     CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_host_audio_ports, clap_plugin_audio_ports,
 };
 use clap_sys::ext::gui::{
-    CLAP_EXT_GUI, CLAP_WINDOW_API_X11, clap_host_gui, clap_plugin_gui, clap_window,
-    clap_window_handle,
+    CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle,
 };
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::log::{CLAP_EXT_LOG, clap_host_log, clap_log_severity};
@@ -37,9 +36,10 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_STEPPED, clap_host_params, clap_param_clear_flags, clap_param_info,
     clap_param_rescan_flags, clap_plugin_params,
 };
+use clap_sys::ext::posix_fd_support::{CLAP_EXT_POSIX_FD_SUPPORT, clap_host_posix_fd_support};
+#[cfg(unix)]
 use clap_sys::ext::posix_fd_support::{
-    CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, clap_host_posix_fd_support,
-    clap_plugin_posix_fd_support,
+    CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, clap_plugin_posix_fd_support,
 };
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
 use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
@@ -57,6 +57,24 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 use libloading::Library;
 use mico_ipc::{ParamInfo, ParamKind, PluginFormat, PluginInfo};
+
+/// The window system plugin editors embed into.
+#[cfg(unix)]
+const WINDOW_API: &std::ffi::CStr = clap_sys::ext::gui::CLAP_WINDOW_API_X11;
+#[cfg(windows)]
+const WINDOW_API: &std::ffi::CStr = clap_sys::ext::gui::CLAP_WINDOW_API_WIN32;
+
+#[cfg(unix)]
+fn window_handle(id: u64) -> clap_window_handle {
+    clap_window_handle { x11: id }
+}
+
+#[cfg(windows)]
+fn window_handle(id: u64) -> clap_window_handle {
+    clap_window_handle {
+        win32: id as usize as *mut std::ffi::c_void,
+    }
+}
 
 use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE, sanitize};
 
@@ -570,7 +588,7 @@ unsafe fn describe(plugin: *const clap_plugin, path: &Path) -> Described {
     let gui = ext(CLAP_EXT_GUI).cast::<clap_plugin_gui>();
     let native_editor = unsafe { gui.as_ref() }
         .and_then(|g| g.is_api_supported)
-        .is_some_and(|f| unsafe { f(plugin, CLAP_WINDOW_API_X11.as_ptr(), false) });
+        .is_some_and(|f| unsafe { f(plugin, WINDOW_API.as_ptr(), false) });
     let np = ext(CLAP_EXT_NOTE_PORTS).cast::<clap_plugin_note_ports>();
     let note_input = unsafe { np.as_ref() }
         .and_then(|n| n.count)
@@ -1063,7 +1081,7 @@ struct ClapMain {
     state: *const HostState,
     title: String,
     /// The plugin's own editor, embedded in a window of ours.
-    editor: Option<crate::x11_window::HostWindow>,
+    editor: Option<crate::host_window::HostWindow>,
     store: Option<StateStore>,
 }
 
@@ -1132,6 +1150,14 @@ impl ClapMain {
                 }
             }
         }
+        // Windows has no file descriptors to watch (CLAP's fd support is POSIX only)
+        #[cfg(unix)]
+        self.run_fd_callbacks();
+    }
+
+    /// The plugin's file descriptors that are ready, on the main thread.
+    #[cfg(unix)]
+    fn run_fd_callbacks(&mut self) {
         let fds = self
             .host()
             .fds
@@ -1255,14 +1281,17 @@ impl MainThreadHandle for ClapMain {
             return Ok(());
         }
         let gui = gui_ext(self.plugin).ok_or("the plugin has no editor")?;
-        let x11 = CLAP_WINDOW_API_X11.as_ptr();
+        let x11 = WINDOW_API.as_ptr();
         // SAFETY: main thread; the GUI calls follow the CLAP gui extension's order.
         unsafe {
             if !gui
                 .is_api_supported
                 .is_some_and(|f| f(self.plugin, x11, false))
             {
-                return Err("the plugin editor does not support X11".into());
+                return Err(format!(
+                    "the plugin editor does not support {}",
+                    WINDOW_API.to_string_lossy()
+                ));
             }
             if !gui.create.is_some_and(|f| f(self.plugin, x11, false)) {
                 return Err("the plugin could not create its editor".into());
@@ -1271,7 +1300,7 @@ impl MainThreadHandle for ClapMain {
             if let Some(size) = gui.get_size {
                 size(self.plugin, &mut w, &mut h);
             }
-            let window = match crate::x11_window::HostWindow::open(&self.title, w, h) {
+            let window = match crate::host_window::HostWindow::open(&self.title, w, h) {
                 Ok(window) => window,
                 Err(e) => {
                     if let Some(d) = gui.destroy {
@@ -1282,7 +1311,7 @@ impl MainThreadHandle for ClapMain {
             };
             let parent = clap_window {
                 api: x11,
-                specific: clap_window_handle { x11: window.id() },
+                specific: window_handle(window.id()),
             };
             if !gui.set_parent.is_some_and(|f| f(self.plugin, &parent)) {
                 if let Some(d) = gui.destroy {

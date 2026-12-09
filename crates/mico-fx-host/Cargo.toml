@@ -23,8 +23,18 @@ clap-sys = { workspace = true }
 libloading = { workspace = true }
 hound.workspace = true
 vst3 = "0.3.0"
-x11-dl = "2.21.0"
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+x11-dl = "2.21.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.5"

@@ -16,7 +16,16 @@ pub mod scan;
 mod state_file;
 pub mod transport;
 mod vst3;
+#[cfg(windows)]
+mod win32_window;
+#[cfg(unix)]
 mod x11_window;
+
+/// The window a plugin editor embeds into: X11 on Unix, Win32 on Windows.
+#[cfg(windows)]
+use win32_window as host_window;
+#[cfg(unix)]
+use x11_window as host_window;
 
 /// Writes a one-second stereo diagnostic recording of a VST3 instrument responding to a note.
 pub fn render_vst3_note(
