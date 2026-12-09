@@ -18,13 +18,14 @@ use std::path::PathBuf;
 
 use crate::apps::SessionProcess;
 use crate::clock::Clock;
+use crate::devices::DeviceChanges;
 use crate::ledger::{Ledger, OutputOverrides};
-use crate::plan::{Plan, decide};
+use crate::plan::{Flow, Plan, Snapshot, decide};
 use crate::policy::Policy;
 use crate::streams::{Com, Stream};
 use crate::usb::MicoDevice;
 
-/// How often the endpoints are read again.
+/// How often audio sessions and the USB attachment are checked.
 const POLL: Duration = Duration::from_millis(500);
 /// How often returned ring halves are freed.
 const TICK: Duration = Duration::from_millis(50);
@@ -130,6 +131,8 @@ struct State {
     monitor: Option<Running<String>>,
     reported: Reported,
     enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator,
+    device_changes: Option<DeviceChanges>,
+    snapshot: Snapshot,
     next_attach: Instant,
     /// Applications being captured, by source key.
     captures: BTreeMap<String, AppCapture>,
@@ -255,28 +258,39 @@ impl State {
             BackendRequest::Refresh => {
                 self.reported = Reported::default();
                 self.reported_apps = None;
+                if let Some(changes) = &self.device_changes {
+                    changes.refresh();
+                }
             }
             BackendRequest::Shutdown => {}
         }
     }
 
     /// Reads the endpoints and makes the streams match.
-    fn reconcile(&mut self) {
-        let mut snap = crate::devices::snapshot(&self.enumerator);
-        let attached = self.device.status().connected.load(Ordering::Relaxed);
-        // the device knows at once when an app opens Mico Mic; Windows' sessions say how many
-        if !attached {
-            snap.consumers = 0;
-        } else if snap.consumers == 0 && self.device.status().mic_open.load(Ordering::Relaxed) {
-            snap.consumers = 1;
+    fn reconcile(&mut self, endpoints_changed: bool) {
+        if endpoints_changed {
+            self.snapshot = crate::devices::snapshot(&self.enumerator);
         }
-        let plan = decide(&self.cfg, &snap);
+        let attached = self.device.status().connected.load(Ordering::Relaxed);
+        let mut consumers = if attached {
+            self.snapshot.own(Flow::Capture).map_or(0, |mic| {
+                crate::devices::recording(&self.enumerator, &mic.id)
+            })
+        } else {
+            0
+        };
+        // the device knows at once when an app opens Mico Mic; Windows' sessions say how many
+        if attached && consumers == 0 && self.device.status().mic_open.load(Ordering::Relaxed) {
+            consumers = 1;
+        }
+        self.snapshot.consumers = consumers;
+        let plan = decide(&self.cfg, &self.snapshot);
         let available = attached && plan.mico_mic.is_some();
         if self.reported.virtual_mic != Some(available) {
             self.reported.virtual_mic = Some(available);
             self.emit(BackendEvent::VirtualMicAvailable(available));
         }
-        self.report(&plan, if available { snap.consumers } else { 0 });
+        self.report(&plan, if available { consumers } else { 0 });
         self.apply_mic(&plan);
         self.apply_monitor(&plan);
         self.app_sink = plan.app_sink.filter(|_| available);
@@ -296,7 +310,8 @@ impl State {
     /// Lists the apps playing audio, keeps one process-loopback capture per application
     /// source, and moves the Only to Mico ones to Mico App Sink (and back).
     fn reconcile_applications(&mut self) {
-        let procs = crate::apps::processes(&self.enumerator, &mut self.names);
+        let procs =
+            crate::apps::processes(&self.enumerator, &self.snapshot.endpoints, &mut self.names);
         let audio: Vec<_> = procs.iter().map(SessionProcess::audio_process).collect();
         let apps = mico_backend::apps::applications(&audio);
         if self.reported_apps.as_ref() != Some(&apps) {
@@ -447,7 +462,8 @@ impl State {
             .as_ref()
             .is_some_and(|(_, ledger)| !ledger.is_empty())
         {
-            let procs = crate::apps::processes(&self.enumerator, &mut self.names);
+            let procs =
+                crate::apps::processes(&self.enumerator, &self.snapshot.endpoints, &mut self.names);
             self.route(&procs, &BTreeSet::new());
         }
     }
@@ -486,6 +502,13 @@ fn run(
             );
         }
     };
+    let device_changes = match DeviceChanges::register(&enumerator) {
+        Ok(changes) => Some(changes),
+        Err(error) => {
+            tracing::warn!(%error, "cannot subscribe to Windows audio endpoint changes; polling instead");
+            None
+        }
+    };
     let (tick, tick_ctl) = mico_backend::rt::tick(engine);
     let (mico_tx, mico_rx) = mico_backend::jitter::feed(2, FEED_CAPACITY_FRAMES);
     let clock = match Clock::start(tick, mico_tx) {
@@ -518,6 +541,8 @@ fn run(
         monitor: None,
         reported: Reported::default(),
         enumerator,
+        device_changes,
+        snapshot: Snapshot::default(),
         next_attach: Instant::now() + ATTACH_RETRY,
         captures: BTreeMap::new(),
         reported_apps: None,
@@ -541,8 +566,12 @@ fn run(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         state.tick_ctl.collect();
-        if Instant::now() >= next_poll {
-            state.reconcile();
+        let endpoints_changed = state
+            .device_changes
+            .as_ref()
+            .is_some_and(DeviceChanges::take);
+        if endpoints_changed || Instant::now() >= next_poll {
+            state.reconcile(endpoints_changed || state.device_changes.is_none());
             next_poll = Instant::now() + POLL;
         }
     }
