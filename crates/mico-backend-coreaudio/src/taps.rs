@@ -32,14 +32,14 @@ use objc2_core_audio::{
     kAudioAggregateDeviceUIDKey, kAudioHardwarePropertyProcessObjectList,
     kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
     kAudioSubDeviceDriftCompensationKey, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey,
+    kAudioSubTapUIDKey, kAudioTapPropertyDescription,
 };
 use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFNumber, CFString, CFType};
 use objc2_foundation::{NSArray, NSNumber, NSString};
 
 use crate::hal::{
-    AggregateDevice, GLOBAL, SYSTEM, Status, buffers, cf_key, check, get, get_ids, samples,
+    AggregateDevice, GLOBAL, SYSTEM, Status, buffers, cf_key, check, get, get_ids, samples, set,
 };
 use crate::plan::{AGGREGATE_UID_PREFIX, MICO_DEVICE_UID};
 
@@ -94,7 +94,11 @@ pub fn processes() -> Vec<AudioProcess> {
             if owner == me {
                 return None;
             }
-            let path = path_of(owner).or_else(|| path_of(pid))?;
+            // an app claims its helpers; a tool started from a shell or a service is itself
+            let own = path_of(pid);
+            let path = path_of(owner)
+                .filter(|p| owner != pid && p.contains(".app/"))
+                .or(own)?;
             let app = app_name_from_path(&path)?;
             // the window (Mico.app) is not something to capture
             if app == "Mico" {
@@ -116,6 +120,20 @@ struct Tap {
     id: AudioObjectID,
     uuid: String,
     destroy: DestroyTap,
+    desc: objc2::rc::Retained<CATapDescription>,
+}
+
+fn mute_behavior(muted: bool) -> CATapMuteBehavior {
+    if muted {
+        CATapMuteBehavior::Muted
+    } else {
+        CATapMuteBehavior::Unmuted
+    }
+}
+
+fn process_list(objects: &[AudioObjectID]) -> objc2::rc::Retained<NSArray<NSNumber>> {
+    let numbers: Vec<_> = objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
+    NSArray::from_retained_slice(&numbers)
 }
 
 impl Tap {
@@ -131,18 +149,13 @@ impl Tap {
                 std::mem::transmute::<NonNull<c_void>, DestroyTap>(destroy),
             )
         };
-        let numbers: Vec<_> = objects.iter().map(|&o| NSNumber::new_u32(o)).collect();
-        let list = NSArray::from_retained_slice(&numbers);
+        let list = process_list(objects);
         // SAFETY: Foundation calls on objects we own.
         let (desc, uuid) = unsafe {
             let desc =
                 CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(), &list);
             desc.setPrivate(true);
-            desc.setMuteBehavior(if muted {
-                CATapMuteBehavior::Muted
-            } else {
-                CATapMuteBehavior::Unmuted
-            });
+            desc.setMuteBehavior(mute_behavior(muted));
             desc.setName(&NSString::from_str(name));
             let uuid = desc.UUID().UUIDString().to_string();
             (desc, uuid)
@@ -151,7 +164,24 @@ impl Tap {
         // SAFETY: a valid description and out pointer.
         check(unsafe { create(&*desc, &mut id) })
             .map_err(|e: Status| format!("Core Audio refused the tap ({e})"))?;
-        Ok(Tap { id, uuid, destroy })
+        Ok(Tap {
+            id,
+            uuid,
+            destroy,
+            desc,
+        })
+    }
+
+    /// Changes the processes of the running tap without rebuilding anything (an app's new
+    /// helper process). Muting cannot change this way: Core Audio then delivers silence
+    /// (seen on macOS 26), so a change of muting rebuilds the capture.
+    fn update(&self, objects: &[AudioObjectID]) -> Result<(), Status> {
+        // SAFETY: Foundation calls on the description we own; the tap takes a pointer to it.
+        unsafe {
+            self.desc.setProcesses(&process_list(objects));
+        }
+        let ptr: *const CATapDescription = &*self.desc;
+        set(self.id, kAudioTapPropertyDescription, GLOBAL, ptr)
     }
 }
 
@@ -274,7 +304,7 @@ unsafe extern "C-unwind" fn tap_proc(
 pub struct Capture {
     proc_id: AudioDeviceIOProcID,
     device: AggregateDevice,
-    _tap: Tap,
+    tap: Tap,
     /// Freed last: the callback used it until `drop` stopped it.
     _state: Box<TapState>,
 }
@@ -310,13 +340,23 @@ impl Capture {
         let capture = Capture {
             proc_id,
             device,
-            _tap: tap,
+            tap,
             _state: state,
         };
         // SAFETY: a proc created on this device.
         check(unsafe { AudioDeviceStart(capture.device.id, capture.proc_id) })
             .map_err(|e| format!("cannot start the capture device ({e})"))?;
         Ok(capture)
+    }
+}
+
+impl Capture {
+    /// Points the running capture at other processes of the same app; on failure, rebuild
+    /// it.
+    pub fn update(&self, objects: &[AudioObjectID]) -> Result<(), String> {
+        self.tap
+            .update(objects)
+            .map_err(|e| format!("Core Audio refused the change ({e})"))
     }
 }
 

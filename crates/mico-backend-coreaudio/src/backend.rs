@@ -275,17 +275,37 @@ impl State {
                 (!objects.is_empty()).then(|| (key, (objects, muted, source.name.clone())))
             })
             .collect();
-        // drop what changed or went away (the next poll builds the new one)
-        let stale: Vec<String> = self
+        // a change of processes updates the running tap in place (no gap); a change of muting,
+        // what cannot be updated and what went away are dropped (the loop below builds them
+        // again)
+        let mut stale: Vec<String> = self
             .captures
-            .iter()
-            .filter(|(key, c)| {
-                wanted
-                    .get(*key)
-                    .is_none_or(|(objects, muted, _)| *objects != c.objects || *muted != c.muted)
-            })
-            .map(|(key, _)| key.clone())
+            .keys()
+            .filter(|key| !wanted.contains_key(*key))
+            .cloned()
             .collect();
+        for (key, c) in &mut self.captures {
+            let Some((objects, muted, name)) = wanted.get(key) else {
+                continue;
+            };
+            if *objects == c.objects && *muted == c.muted {
+                continue;
+            }
+            if *muted != c.muted {
+                stale.push(key.clone());
+                continue;
+            }
+            match c.capture.update(objects) {
+                Ok(()) => {
+                    tracing::debug!(app = %name, "application capture follows its processes");
+                    c.objects = objects.clone();
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, app = %name, "rebuilding the application capture");
+                    stale.push(key.clone());
+                }
+            }
+        }
         for key in stale {
             if let Some(c) = self.captures.remove(&key) {
                 drop(c.capture);
