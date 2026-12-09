@@ -906,7 +906,8 @@ fn only_audio_files_are_imported() {
         imports,
         vec![Request::ImportClip {
             path: "/tmp/song.mp3".into(),
-            name: None
+            name: None,
+            board: None,
         }]
     );
     h.get_by_label_contains("not a supported audio file");

@@ -489,12 +489,28 @@ impl MicoApp {
                 continue;
             }
             let path = f.display().to_string();
-            self.link.send(if self.board.active.is_empty() {
-                Request::ImportClip { path, name: None }
+            // into the Soundboard or Player whose tab is open
+            let board = match &self.view {
+                crate::shell::View::Board(id) if id != mico_graph::BOARD => Some(id.clone()),
+                _ => None,
+            };
+            let player = board.as_deref().is_some_and(|b| {
+                self.patch
+                    .graph()
+                    .and_then(|g| g.node(b))
+                    .is_some_and(|n| matches!(n.kind, mico_graph::NodeKind::Player { .. }))
+            });
+            self.link.send(if self.board.active.is_empty() || player {
+                Request::ImportClip {
+                    path,
+                    name: None,
+                    board,
+                }
             } else {
                 Request::ImportToBank {
                     path,
                     bank: self.board.active.clone(),
+                    board,
                 }
             });
         }

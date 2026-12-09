@@ -423,6 +423,7 @@ fn run(cli: Cli) -> Res<()> {
                 match c.request(Request::ImportClip {
                     path: abs.display().to_string(),
                     name: name.clone(),
+                    board: None,
                 }) {
                     Ok(Response::Clip(info)) => {
                         if json {

@@ -2,6 +2,8 @@
 
 #[path = "playback.rs"]
 mod playback;
+#[path = "player.rs"]
+mod player;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -100,6 +102,7 @@ pub struct Controller {
     mic_holders: HashSet<ClientId>,
     /// Playback instances (Now Playing).
     playbacks: playback::Playbacks,
+    players: player::Players,
 }
 
 /// Exposes Cargo's development libraries as CLAP bundles for the scanner.
@@ -307,6 +310,7 @@ impl Controller {
             next_plugin_check: Instant::now(),
             mic_holders: HashSet::new(),
             playbacks: playback::Playbacks::default(),
+            players: player::Players::default(),
         };
         c.start_scan();
         c.routing.engine_started(&mut c.engine, c.fx.as_mut());
@@ -443,6 +447,7 @@ impl Controller {
             self.engine_event(e);
         }
         self.playback_tick();
+        self.player_tick();
         if self
             .clients
             .values()
@@ -677,12 +682,14 @@ impl Controller {
                     self.send_to(client, ServerEnvelope::event(Event::Graph(graph)));
                     if let Some(v) = voices {
                         self.send_to(client, v);
+                        self.send_to(client, ServerEnvelope::event(self.players_event()));
                     }
                     return None;
                 }
                 if let Some(v) = voices {
                     self.send_to(client, ServerEnvelope::ok(rid, Response::Ok));
                     self.send_to(client, v);
+                    self.send_to(client, ServerEnvelope::event(self.players_event()));
                     return None;
                 }
                 ok(Response::Ok)
@@ -703,8 +710,11 @@ impl Controller {
                 }
                 Err(e) => Some(clip_error(rid, e)),
             },
-            Request::ImportToBank { path, bank } => {
-                match self.soundboard.import_to_bank(&path, None, &bank) {
+            Request::ImportToBank { path, bank, board } => {
+                match self
+                    .soundboard
+                    .import_to_bank(&path, None, &bank, board.as_deref())
+                {
                     Ok(id) => {
                         self.pending_imports.insert(id, (client, rid));
                         self.broadcast_clips();
@@ -713,14 +723,19 @@ impl Controller {
                     Err(e) => Some(clip_error(rid, e)),
                 }
             }
-            Request::ImportClip { path, name } => match self.soundboard.import(&path, name) {
-                Ok(id) => {
-                    self.pending_imports.insert(id, (client, rid));
-                    self.broadcast_clips();
-                    None
+            Request::ImportClip { path, name, board } => {
+                match self
+                    .soundboard
+                    .import_to_bank(&path, name, "", board.as_deref())
+                {
+                    Ok(id) => {
+                        self.pending_imports.insert(id, (client, rid));
+                        self.broadcast_clips();
+                        None
+                    }
+                    Err(e) => Some(clip_error(rid, e)),
                 }
-                Err(e) => Some(clip_error(rid, e)),
-            },
+            }
             Request::UpdateClip { clip, patch } => match self.soundboard.update(&clip, patch) {
                 Ok(info) => {
                     self.broadcast_clips();
@@ -769,6 +784,7 @@ impl Controller {
             Request::Transport { playback, action } => {
                 Some(self.request_transport(rid, playback, action))
             }
+            Request::Player { player, action } => Some(self.request_player(rid, &player, action)),
             Request::CancelImport { clip } => Some(self.request_cancel_import(rid, &clip)),
             Request::ListDevices => ok(Response::Devices {
                 devices: self.devices.iter().map(device).collect(),

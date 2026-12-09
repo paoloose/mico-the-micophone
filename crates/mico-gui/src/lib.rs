@@ -18,6 +18,7 @@ mod icons;
 mod meter_views;
 mod now_playing;
 mod patch;
+mod player;
 mod settings;
 mod soundboard;
 mod widgets;

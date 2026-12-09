@@ -109,6 +109,7 @@ fn import(c: &mut Client, path: &Path, name: &str) {
     match c.request(Request::ImportClip {
         path: path.display().to_string(),
         name: Some(name.into()),
+        board: None,
     }) {
         Ok(Response::Clip(info)) => assert!(info.loaded, "{info:?}"),
         other => panic!("import failed: {other:?}"),
@@ -1912,4 +1913,122 @@ fn a_clap_instrument_plays_notes_into_mico_mic() {
     assert!(effect(&mut c, &synth.id).held_notes.is_empty());
     let off = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(tone_db(&off[0][24_000..], 261.63) < -60.0, "and stops");
+}
+
+#[test]
+fn a_player_plays_its_tracks_in_turn_and_stops_after_the_last() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &[0.0; 256]).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    // a Player on Mico Mic, repeat off
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    g.nodes.push(mico_graph::Node::new(
+        "player",
+        mico_graph::NodeKind::Player {
+            gain_db: 0.0,
+            settings: mico_graph::PlayerSettings {
+                repeat: mico_graph::Repeat::Off,
+                ..Default::default()
+            },
+        },
+    ));
+    g.connect(
+        &mico_graph::Endpoint::new("player", "out"),
+        &mico_graph::Endpoint::new(mico_graph::CALL, "in"),
+    );
+    assert!(matches!(
+        c.request(Request::ApplyGraph {
+            base_revision: g.revision,
+            graph: g,
+            accept_warnings: true,
+        })
+        .unwrap(),
+        Response::Graph(_)
+    ));
+    // three tracks, imported into the Player
+    let mut tracks = Vec::new();
+    for (name, hz) in [("one", 500.0), ("two", 900.0), ("three", 1300.0)] {
+        let path = write_clip(stack.dir(), name, hz, -18.0, 2.5);
+        c.set_timeout(Some(Duration::from_secs(30))).unwrap();
+        match c.request(Request::ImportClip {
+            path: path.display().to_string(),
+            name: Some(name.into()),
+            board: Some("player".into()),
+        }) {
+            Ok(Response::Clip(info)) => {
+                assert_eq!(info.board, "player");
+                tracks.push(info.id);
+            }
+            other => panic!("import failed: {other:?}"),
+        }
+    }
+    c.request(Request::Subscribe {
+        topics: vec![mico_ipc::Topic::Voices],
+    })
+    .unwrap();
+    let player = |action| Request::Player {
+        player: "player".into(),
+        action,
+    };
+    // what the Player plays, as its events say
+    let playing = |c: &mut Client, want: Option<&str>, secs: u64| {
+        wait_until(Duration::from_secs(secs), || {
+            matches!(
+                c.next_event(Some(Duration::from_millis(100))),
+                Ok(Some(mico_ipc::Event::Players { players }))
+                    if players.get("player").and_then(|p| p.clip.as_deref()) == want
+            )
+        })
+    };
+    // the first listener of Mico Mic takes a moment to start
+    stack.record("mico_mic", 1.0, false).unwrap();
+    assert!(matches!(
+        c.request(player(mico_ipc::PlayerAction::Play { clip: None }))
+            .unwrap(),
+        Response::Ok
+    ));
+    let rec = stack.record("mico_mic", 1.0, false).unwrap();
+    assert!(
+        tone_db(&rec[0][12_000..], 500.0) > -24.0,
+        "the first track plays"
+    );
+    assert!(
+        playing(&mut c, Some(&tracks[1]), 5),
+        "the second follows the first\n{}",
+        d.log()
+    );
+    // Next skips to the third; after it, with repeat off, the Player stops
+    c.request(player(mico_ipc::PlayerAction::Next)).unwrap();
+    let rec = stack.record("mico_mic", 0.8, false).unwrap();
+    assert!(
+        tone_db(&rec[0][12_000..], 1300.0) > -24.0,
+        "Next plays the third"
+    );
+    assert!(
+        playing(&mut c, None, 5),
+        "it stops after the last\n{}",
+        d.log()
+    );
+    let rec = stack.record("mico_mic", 1.0, false).unwrap();
+    assert!(tone_db(&rec[0][12_000..], 500.0) < -60.0);
+    // a chosen track, then Stop
+    c.request(player(mico_ipc::PlayerAction::Play {
+        clip: Some("two".into()),
+    }))
+    .unwrap();
+    assert!(playing(&mut c, Some(&tracks[1]), 3));
+    c.request(player(mico_ipc::PlayerAction::Stop)).unwrap();
+    assert!(playing(&mut c, None, 3));
+    assert!(
+        c.request(Request::Player {
+            player: "nope".into(),
+            action: mico_ipc::PlayerAction::Stop,
+        })
+        .is_err()
+    );
 }

@@ -205,7 +205,8 @@ fn browser_captures_mico_mic_like_a_video_call() {
     assert!(matches!(
         c.request(Request::ImportClip {
             path: clip.display().to_string(),
-            name: Some("beep".into())
+            name: Some("beep".into()),
+            board: None,
         })
         .unwrap(),
         Response::Clip(_)
