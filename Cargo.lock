@@ -2198,6 +2198,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-backend-wasapi"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "mico-backend",
+ "mico-core",
+ "mico-usbip-mic",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "mico-bridge"
 version = "0.1.0"
 dependencies = [
@@ -2290,6 +2303,7 @@ dependencies = [
  "mico-backend",
  "mico-backend-coreaudio",
  "mico-backend-pipewire",
+ "mico-backend-wasapi",
  "mico-bridge",
  "mico-clip",
  "mico-config",

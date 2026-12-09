@@ -9,11 +9,12 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["pipewire", "coreaudio"]
+default = ["pipewire", "coreaudio", "wasapi"]
 pipewire = ["dep:mico-backend-pipewire"]
 coreaudio = ["dep:mico-backend-coreaudio"]
+wasapi = ["dep:mico-backend-wasapi"]
 # Abort on any allocation inside the real-time callbacks (used by integration tests).
-rt-check = ["mico-core/rt-check", "mico-backend-pipewire?/rt-check", "mico-backend-coreaudio?/rt-check", "dep:assert_no_alloc"]
+rt-check = ["mico-core/rt-check", "mico-backend-pipewire?/rt-check", "mico-backend-coreaudio?/rt-check", "mico-backend-wasapi?/rt-check", "dep:assert_no_alloc"]
 
 [dependencies]
 mico-core.workspace = true
@@ -36,6 +37,7 @@ ulid.workspace = true
 mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+mico-backend-wasapi = { path = "../mico-backend-wasapi", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -59,6 +61,11 @@ required-features = ["pipewire"]
 name = "micod-coreaudio"
 path = "src/bin/micod-coreaudio.rs"
 required-features = ["coreaudio"]
+
+[[bin]]
+name = "micod-wasapi"
+path = "src/bin/micod-wasapi.rs"
+required-features = ["wasapi"]
 
 [lints]
 workspace = true
