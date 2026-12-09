@@ -36,6 +36,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "{#Stage}\Mico\*.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\Mico\lilv-0.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\Mico\plugins\*"; DestDir: "{app}\plugins"; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\Mico\LICENSE"; DestDir: "{app}"
 Source: "{#Stage}\Mico\licenses\*"; DestDir: "{app}\licenses"
