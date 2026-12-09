@@ -123,6 +123,14 @@ each (name, times, level, pause, loop, stop, and a waveform to click or drag to 
 favorites as emoji tiles: click one to play it, drag it to reorder (the tiles show the order
 they would end in while you drag).
 
+A **Player** (Add → Sources) plays a playlist, one track after another, for music under a
+stream or a call. Its module has previous, play/pause, stop and next, the track playing with a
+waveform to seek on, **Repeat** (off, all, one), **Shuffle** and a **Crossfade** (the next
+track starts that long before the end while the current one fades out). **Open playlist**
+opens its tab: add tracks with **Add tracks…** or by dropping files, click one to play it,
+drag one to move it, right-click to edit or remove it. Its tracks are clips like a
+Soundboard's, so the same files, levels and streaming apply.
+
 The strip at the top sets the board's **Level** (the same as its module on the Patch), a
 **Next play** level added to the pads you play next, and the **Fade time** used by **Fade**
 and **Fade all**. **Now playing** on the left has a card per instance: click or drag on its

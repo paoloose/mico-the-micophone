@@ -74,6 +74,11 @@ impl NowPlaying {
             .collect()
     }
 
+    /// The state of instance `id`, while it exists.
+    pub fn state(&self, id: PlaybackId) -> Option<PlaybackState> {
+        self.rows.get(&id).map(|r| r.info.state)
+    }
+
     /// How far the furthest instance of `clip` has played (0..1), for its pad.
     pub fn progress(&self, clip: &str) -> Option<f32> {
         self.rows
