@@ -2441,6 +2441,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-usbip-mic"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

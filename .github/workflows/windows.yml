@@ -1,0 +1,72 @@
+name: Windows
+
+# Mico on Windows. Today: the proof that Mico Mic works through usbip-win2 (a USB audio
+# device Mico serves over USB/IP, attached by Microsoft-signed drivers); see
+# docs/adr/0003-windows-virtual-mic.md.
+
+on:
+  push:
+    paths:
+      - 'crates/mico-usbip-mic/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  USBIP_URL: https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
+  USBIP_SHA256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
+
+jobs:
+  proof:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Windows version
+        shell: pwsh
+        run: |
+          Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber, WindowsEditionId | Format-List
+
+      - name: Start the Windows Audio service
+        shell: pwsh
+        run: |
+          Set-Service AudioEndpointBuilder -StartupType Automatic
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service AudioEndpointBuilder
+          Start-Service Audiosrv
+          Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize
+
+      - name: Install usbip-win2
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:USBIP_URL -OutFile usbip-setup.exe
+          $hash = (Get-FileHash usbip-setup.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:USBIP_SHA256) { throw "usbip-win2 installer checksum $hash" }
+          $p = Start-Process -Wait -PassThru -FilePath .\usbip-setup.exe `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=usbip-install.log'
+          Get-Content usbip-install.log -Tail 30
+          if ($p.ExitCode -ne 0) { throw "usbip-win2 installer exited with $($p.ExitCode)" }
+          Get-ChildItem 'C:\Program Files\USBip'
+          pnputil /enum-drivers | Select-String -Context 1,7 usbip
+
+      - name: Build the proof
+        run: cargo build --locked -p mico-usbip-mic --example proof
+
+      - name: Prove Mico Mic
+        run: cargo run --locked -p mico-usbip-mic --example proof
+
+      - name: Diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PnpDevice -PresentOnly | Where-Object {
+            $_.FriendlyName -match 'Mico|USB/IP|usbip|Audio' -or $_.InstanceId -match 'VID_1209'
+          } | Format-Table Status, Class, FriendlyName, InstanceId -AutoSize
+          Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-30) } -MaxEvents 80 |
+            Where-Object { $_.ProviderName -match 'usbip|Kernel-PnP|UserPnp|Audio|CodeIntegrity|DriverFrameworks' } |
+            Format-List TimeCreated, ProviderName, Id, Message
