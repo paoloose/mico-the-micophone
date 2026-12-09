@@ -189,7 +189,8 @@ The web repository layer uses Drizzle with libSQL. Its SQLite file defaults to
 - `mico doctor`, `mico logs -f`, `mico debug level debug`; `MICO_LOG=debug` from the start.
 - `mico-fx-host --process …` runs a plugin without the daemon.
 - `cargo run -p mico-gui --example preview [MODE[,MODE…]]` shows the window with made-up data
-  (no daemon): `live`, `muted`, `off`, `nofx`, `apps`, `meter`, `keys`, `adder`, `lfo`, `spawn`, `board`, `settings`,
+  (no daemon): `live`, `muted`, `off`, `nofx`, `apps`, `meter`
+  (`scope`, `spectrum`, `stereo` for its other views), `keys`, `adder`, `lfo`, `spawn`, `board`, `settings`,
   `session`, `inspector`, `editor` (see the example's header). Patch edits go to a fake daemon
   in memory. Screenshots in a private session
   from `scripts/desktop-session.sh` (`MICO_SCREEN=1280x800` for the laptop size) with

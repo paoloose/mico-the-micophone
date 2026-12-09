@@ -2,7 +2,8 @@
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
-//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
+//! application source on the Patch), `meter` (a Meter module on the microphone; `scope`, `spectrum` or `stereo` for its other
+//! views), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
@@ -142,10 +143,12 @@ impl Fake {
                 &mico_graph::Endpoint::new("sum", "in"),
             );
         }
-        if self.has("meter") {
-            graph
-                .nodes
-                .push(mico_graph::Node::new("meter", mico_graph::NodeKind::Meter));
+        if self.has("meter") || self.meter_view().is_some() {
+            let view = self.meter_view().unwrap_or_default();
+            graph.nodes.push(mico_graph::Node::new(
+                "meter",
+                mico_graph::NodeKind::Meter { view },
+            ));
             graph.links.push(mico_graph::Link::new(
                 "mic-meter",
                 (mico_graph::MIC, "out"),
@@ -569,6 +572,7 @@ impl DaemonLink for Fake {
                     meters: vec![],
                 },
             ],
+            views: self.view_data(t),
             modulators: [(
                 "lfo-1".to_string(),
                 mico_ipc::ModulatorMeter {
@@ -656,4 +660,57 @@ fn main() -> eframe::Result {
             Ok(Box::new(Preview { app, edit }))
         }),
     )
+}
+
+impl Fake {
+    /// The Meter view a mode asks for.
+    fn meter_view(&self) -> Option<mico_graph::MeterView> {
+        use mico_graph::MeterView as V;
+        [
+            ("scope", V::Scope),
+            ("spectrum", V::Spectrum),
+            ("stereo", V::Stereo),
+        ]
+        .into_iter()
+        .find(|(mode, _)| self.has(mode))
+        .map(|(_, v)| v)
+    }
+
+    /// Made-up view data for the Meter: a vowel-like tone, its spectrum, a slightly wide image.
+    fn view_data(&self, t: f32) -> std::collections::BTreeMap<String, mico_ipc::MeterViewData> {
+        use mico_ipc::MeterViewData as D;
+        let Some(view) = self.meter_view() else {
+            return Default::default();
+        };
+        let wave = |i: usize| {
+            let x = i as f32 / 256.0 * std::f32::consts::TAU * 3.0;
+            0.45 * x.sin() + 0.2 * (2.0 * x + t).sin() + 0.08 * (5.0 * x).sin()
+        };
+        let data = match view {
+            mico_graph::MeterView::Scope => D::Scope {
+                wave: (0..256).map(wave).collect(),
+            },
+            mico_graph::MeterView::Spectrum => D::Spectrum {
+                bands: (0..48)
+                    .map(|b| {
+                        let f = b as f32 / 48.0;
+                        -20.0 - 50.0 * (f - 0.3).abs() - 6.0 * (f * 40.0 + t * 3.0).sin().abs()
+                    })
+                    .collect(),
+            },
+            mico_graph::MeterView::Stereo => D::Stereo {
+                points: (0..256)
+                    .map(|i| {
+                        let m = wave(i);
+                        let s = 0.15 * (i as f32 * 0.37 + t).sin();
+                        [s, m]
+                    })
+                    .collect(),
+                correlation: 0.82,
+                rms_db: [-14.2, -15.0],
+            },
+            mico_graph::MeterView::Levels => return Default::default(),
+        };
+        [("meter".to_string(), data)].into()
+    }
 }

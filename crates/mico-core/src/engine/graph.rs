@@ -29,6 +29,7 @@ use crate::MAX_BLOCK;
 use crate::dsp::SmoothedGain;
 use crate::dsp::db_to_lin;
 use crate::dsp::meter::{MeterBank, MeterId, MeterWriter};
+use crate::dsp::scope::Scope;
 use crate::dsp::vocoder::Vocoder;
 use crate::fx::{AudioBlock, ProcessContext, Processor};
 
@@ -122,7 +123,7 @@ pub const MAX_GAIN_SLOTS: usize = 128;
 pub fn node_gain(node: &Node) -> Option<[f32; 2]> {
     let lin = |db: f32| if db.is_finite() { db_to_lin(db) } else { 0.0 };
     let g = match node.kind {
-        NodeKind::Plugin { .. } | NodeKind::Meter | NodeKind::Note { .. } => return None,
+        NodeKind::Plugin { .. } | NodeKind::Meter { .. } | NodeKind::Note { .. } => return None,
         NodeKind::Pan { pan } => {
             // balance: the far side keeps unity, the near side fades out
             let p = pan.clamp(-1.0, 1.0);
@@ -345,6 +346,8 @@ pub(super) struct GraphMeters {
     /// Each cable into a summing input (by cable id), after its gain and delay.
     pub(super) inputs: Vec<(String, MeterBank)>,
     pub(super) ports: Vec<(Endpoint, MeterBank)>,
+    /// The latest samples into each Meter node (by node id), for its scope and spectrum.
+    pub(super) scopes: Vec<(String, Scope)>,
 }
 
 /// A graph ready for the audio thread. Built (and dropped) on the control thread.
@@ -357,6 +360,8 @@ pub struct CompiledGraph {
     input_writers: Vec<MeterWriter>,
     port_writers: Vec<MeterWriter>,
     port_buffers: Vec<usize>,
+    /// The buffer each scope of [`GraphMeters::scopes`] records.
+    scope_buffers: Vec<usize>,
     inputs: Vec<Input>,
     vocoders: Vec<Vocoder>,
     call_buf: Option<usize>,
@@ -421,6 +426,8 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
     let mut applications = Vec::new();
     let mut port_meters = Vec::new();
     let mut port_buffers = Vec::new();
+    let mut scopes = Vec::new();
+    let mut scope_buffers = Vec::new();
     let mut mix_meters = Vec::new();
     let mut input_meters = Vec::new();
     let mut inputs = Vec::new();
@@ -528,7 +535,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: gain_slot(node),
                 });
             }
-            NodeKind::Meter | NodeKind::Follower { .. } => {
+            NodeKind::Meter { .. } | NodeKind::Follower { .. } => {
                 let input = g
                     .links_to(&node.id)
                     .find(|l| l.to.port == "in")
@@ -540,6 +547,10 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     out,
                     gain: None,
                 });
+                if matches!(node.kind, NodeKind::Meter { .. }) {
+                    scopes.push((node.id.clone(), Scope::default()));
+                    scope_buffers.push(out);
+                }
             }
             NodeKind::Note { .. } | NodeKind::Keyboard | NodeKind::Lfo { .. } => {}
             NodeKind::Plugin {
@@ -696,10 +707,12 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
             .map(|_| MeterWriter::default())
             .collect(),
         port_buffers,
+        scope_buffers,
         meters: Arc::new(GraphMeters {
             outputs: mix_meters,
             inputs: input_meters,
             ports: port_meters,
+            scopes,
         }),
         inputs,
         vocoders,
@@ -1009,6 +1022,10 @@ impl CompiledGraph {
         {
             let [left, right] = &self.bufs[b];
             writer.record(bank, MeterId::Output, &left[..n], &right[..n]);
+        }
+        for ((_, scope), &b) in self.meters.scopes.iter().zip(&self.scope_buffers) {
+            let [left, right] = &self.bufs[b];
+            scope.write(&left[..n], &right[..n]);
         }
     }
 }

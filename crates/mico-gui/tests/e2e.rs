@@ -480,7 +480,7 @@ fn a_stale_patch_edit_comes_back_as_a_conflict() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let stale = g.revision;
-    g.add_node(mico_graph::NodeKind::Meter);
+    g.add_node(mico_graph::NodeKind::meter());
     // someone else changes the patch first
     let mut other = graph(&mut c);
     other.add_node(mico_graph::NodeKind::Note {

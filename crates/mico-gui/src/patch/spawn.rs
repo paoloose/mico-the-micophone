@@ -176,7 +176,7 @@ impl MicoApp {
             "Pan",
             "left / right balance",
         ));
-        out.push(kind(NodeKind::Meter, "Meter", "shows a level"));
+        out.push(kind(NodeKind::meter(), "Meter", "shows a level"));
         out.push(kind(
             NodeKind::Note {
                 text: String::new(),

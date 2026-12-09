@@ -260,6 +260,14 @@ impl EngineController {
             .map(|(id, bank)| (id.as_str(), bank.read().output))
     }
 
+    /// The latest samples into each Meter node, by node id.
+    pub fn scopes(&self) -> impl Iterator<Item = (&str, &crate::dsp::scope::Scope)> {
+        self.graph_meters
+            .scopes
+            .iter()
+            .map(|(id, scope)| (id.as_str(), scope))
+    }
+
     pub fn port_meters(
         &self,
     ) -> impl Iterator<Item = (&mico_graph::Endpoint, crate::dsp::MeterReading)> {

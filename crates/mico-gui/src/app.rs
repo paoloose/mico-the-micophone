@@ -79,6 +79,8 @@ pub struct MicoApp {
     pub session_open: bool,
     /// Recent levels at each Meter module's input (RMS, peak), oldest first.
     pub(crate) meter_history: HashMap<String, VecDeque<(f32, f32)>>,
+    /// Each spectrum Meter's peak per band, falling slowly.
+    pub(crate) spectrum_peaks: HashMap<String, Vec<f32>>,
     /// The daemon's settings (Settings tab), once asked for.
     pub(crate) settings: Option<mico_ipc::Settings>,
     pub(crate) settings_asked: bool,
@@ -197,6 +199,7 @@ impl MicoApp {
             settings: None,
             settings_asked: false,
             meter_history: HashMap::new(),
+            spectrum_peaks: HashMap::new(),
             allow_close: false,
             picker: None,
             picker_missing: false,
@@ -265,10 +268,21 @@ impl MicoApp {
         let meters: Vec<String> = graph
             .nodes
             .iter()
-            .filter(|n| matches!(n.kind, mico_graph::NodeKind::Meter))
+            .filter(|n| matches!(n.kind, mico_graph::NodeKind::Meter { .. }))
             .map(|n| n.id.clone())
             .collect();
         self.meter_history.retain(|id, _| meters.contains(id));
+        self.spectrum_peaks.retain(|id, _| meters.contains(id));
+        for (id, data) in &self.meters.views {
+            if let mico_ipc::MeterViewData::Spectrum { bands } = data {
+                let peaks = self.spectrum_peaks.entry(id.clone()).or_default();
+                peaks.resize(bands.len(), -120.0);
+                // about 15 dB a second at the meter rate
+                for (p, &b) in peaks.iter_mut().zip(bands) {
+                    *p = b.max(*p - 0.5);
+                }
+            }
+        }
         for id in meters {
             let level = self
                 .port_level(&graph, &mico_graph::Endpoint::new(&id, "in"), false)

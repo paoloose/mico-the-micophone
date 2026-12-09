@@ -71,6 +71,11 @@ utilities (**Adder**, **Mixer** with a level per cable, **Gain**, **Pan**, **Met
 modules arrive unconnected where you clicked. Drop a cable on empty space to add a module
 already connected to it, or drop a module onto a cable to insert it there.
 
+A **Meter** shows what is cabled into it four ways: **Levels** (a bar, its recent history and
+the numbers), **Scope** (the waveform, held still on a steady tone), **Spectrum** (the level
+from 20 Hz to 20 kHz with peak marks) and **Stereo** (a vectorscope, where mono is a vertical
+line, with the left/right correlation and levels). Switching views never touches the sound.
+
 **Instruments** (VST3, CLAP and LV2 plugins that play notes) are Sources. Add a **Keyboard** and
 connect its square notes output to an instrument's notes input (notes cables are dashed); then
 click its keys, or select it and play on your computer keyboard (A W S E D F T G Y H U J K O

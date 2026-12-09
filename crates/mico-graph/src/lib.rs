@@ -121,8 +121,12 @@ pub enum NodeKind {
         #[serde(default)]
         pan: f32,
     },
-    /// Shows the level of its input. Input `in`.
-    Meter,
+    /// Shows its input: levels, a scope, a spectrum or the stereo image ([`MeterView`]).
+    /// Input `in`.
+    Meter {
+        #[serde(default, skip_serializing_if = "MeterView::is_default")]
+        view: MeterView,
+    },
     /// Plays notes (an on-screen piano or the computer keyboard). Output `notes`, to
     /// instruments.
     Keyboard,
@@ -213,6 +217,38 @@ pub struct ModTarget {
     pub target_param: Option<String>,
     pub min: f32,
     pub max: f32,
+}
+
+/// What a Meter shows. A live setting: changing it never touches the sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterView {
+    /// Level bar, its recent history and the numbers.
+    #[default]
+    Levels,
+    /// The waveform, held steady on rising zero crossings.
+    Scope,
+    /// Level per frequency band (20 Hz–20 kHz), with a slow-falling peak hold.
+    Spectrum,
+    /// Left against right (a vectorscope), their correlation and their levels.
+    Stereo,
+}
+
+impl MeterView {
+    pub const ALL: [MeterView; 4] = [Self::Levels, Self::Scope, Self::Spectrum, Self::Stereo];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Levels
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Levels => "Levels",
+            Self::Scope => "Scope",
+            Self::Spectrum => "Spectrum",
+            Self::Stereo => "Stereo",
+        }
+    }
 }
 
 /// The wave an LFO follows.
@@ -321,6 +357,12 @@ impl NodeKind {
         Self::Output { gain_db: 0.0 }
     }
 
+    pub const fn meter() -> Self {
+        Self::Meter {
+            view: MeterView::Levels,
+        }
+    }
+
     pub const fn gain() -> Self {
         Self::Gain { gain_db: 0.0 }
     }
@@ -345,7 +387,7 @@ impl NodeKind {
             NodeKind::Add => "Adder",
             NodeKind::Gain { .. } => "Gain",
             NodeKind::Pan { .. } => "Pan",
-            NodeKind::Meter => "Meter",
+            NodeKind::Meter { .. } => "Meter",
             NodeKind::Keyboard => "Keyboard",
             NodeKind::Lfo { .. } => "LFO",
             NodeKind::Follower { .. } => "Envelope Follower",
@@ -367,7 +409,7 @@ impl NodeKind {
             NodeKind::Add => "add",
             NodeKind::Gain { .. } => "gain",
             NodeKind::Pan { .. } => "pan",
-            NodeKind::Meter => "meter",
+            NodeKind::Meter { .. } => "meter",
             NodeKind::Keyboard => "keys",
             NodeKind::Lfo { .. } => "lfo",
             NodeKind::Follower { .. } => "follower",
@@ -390,7 +432,7 @@ impl NodeKind {
             | NodeKind::Add
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
-            | NodeKind::Meter
+            | NodeKind::Meter { .. }
             | NodeKind::Lfo { .. }
             | NodeKind::Follower { .. }
             | NodeKind::Note { .. } => Group::Utilities,
@@ -499,7 +541,7 @@ impl NodeKind {
             | NodeKind::Gain { .. }
             | NodeKind::Pan { .. }
             | NodeKind::Follower { .. }
-            | NodeKind::Meter => &[IN],
+            | NodeKind::Meter { .. } => &[IN],
         }
     }
 
@@ -542,7 +584,7 @@ impl NodeKind {
                 channels: 0,
                 multi: true,
             }],
-            NodeKind::Meter
+            NodeKind::Meter { .. }
             | NodeKind::Note { .. }
             | NodeKind::Lfo { .. }
             | NodeKind::Follower { .. }
@@ -917,6 +959,7 @@ impl Graph {
                 NodeKind::Plugin { params, .. } => params.clear(),
                 NodeKind::Pan { pan } => *pan = 0.0,
                 NodeKind::Note { text } => text.clear(),
+                NodeKind::Meter { view } => *view = MeterView::Levels,
                 _ => {}
             }
         }
@@ -1277,7 +1320,7 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
             count(|k| {
                 matches!(
                     k,
-                    NodeKind::Gain { .. } | NodeKind::Pan { .. } | NodeKind::Meter
+                    NodeKind::Gain { .. } | NodeKind::Pan { .. } | NodeKind::Meter { .. }
                 )
             }),
             MAX_UTILITIES,
