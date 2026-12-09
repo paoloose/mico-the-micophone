@@ -45,6 +45,8 @@ struct Daemon {
     child: Child,
     log: PathBuf,
     socket: PathBuf,
+    /// Its home, kept until the log is read (dropped after the fields above).
+    home: tempfile::TempDir,
 }
 
 impl Daemon {
@@ -55,6 +57,10 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        match self.child.try_wait() {
+            Ok(Some(status)) => eprintln!("micod had exited: {status}"),
+            _ => eprintln!("micod was running"),
+        }
         if matches!(self.child.try_wait(), Ok(None)) {
             // politely first, so the daemon writes its log out
             let _ = mico_ipc::client::shutdown(&self.socket);
@@ -66,6 +72,19 @@ impl Drop for Daemon {
             let _ = self.child.wait();
         }
         eprintln!("----- micod log -----\n{}", self.log());
+        let stderr =
+            std::fs::read_to_string(self.home.path().join("micod-stderr.log")).unwrap_or_default();
+        eprintln!("----- micod stderr (last lines) -----");
+        for line in stderr
+            .lines()
+            .rev()
+            .take(30)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            eprintln!("{line}");
+        }
         let usbip = Command::new(r"C:\Program Files\USBip\usbip.exe")
             .arg("port")
             .output()
@@ -175,7 +194,7 @@ fn status(c: &mut Client) -> mico_ipc::Status {
 }
 
 /// Starts the real daemon in a fresh home and connects to it.
-fn start() -> (Daemon, Client, tempfile::TempDir) {
+fn start() -> (Daemon, Client) {
     let bin = mico_testkit::bins::mico_bin_dir();
     let home = tempfile::tempdir().unwrap();
     // as in the Linux tests: no microphone or headphones, clips at their own level
@@ -197,14 +216,12 @@ fn start() -> (Daemon, Client, tempfile::TempDir) {
         child,
         log: home.path().join("state/micod.log"),
         socket: home.path().join("run/micod.sock"),
+        home,
     };
-    let mut c = connect(
-        &home.path().join("run/micod.sock"),
-        Duration::from_secs(120),
-    );
+    let mut c = connect(&daemon.socket, Duration::from_secs(120));
     let s = status(&mut c);
     assert_eq!(s.backend, "wasapi", "{s:?}");
-    (daemon, c, home)
+    (daemon, c)
 }
 
 /// Asks the daemon to shut down and waits for it.
@@ -258,9 +275,10 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
         return;
     }
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (daemon, mut c, home) = start();
+    let (daemon, mut c) = start();
+    let home = daemon.home.path().to_path_buf();
 
-    let clip = home.path().join("beep.wav");
+    let clip = home.join("beep.wav");
     mico_testkit::wav::write_mono(&clip, &sine(CLIP_HZ, CLIP_DB, 48_000)).unwrap();
     c.set_timeout(Some(Duration::from_secs(30))).unwrap();
     match c.request(Request::ImportClip {
@@ -314,9 +332,10 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
         return;
     }
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (daemon, mut c, home) = start();
+    let (daemon, mut c) = start();
+    let home = daemon.home.path().to_path_buf();
     // a player app: PowerShell playing a long tone to the default output
-    let song = home.path().join("song.wav");
+    let song = home.join("song.wav");
     // 16-bit PCM: SoundPlayer plays nothing else
     mico_testkit::wav::write_mono_i16(&song, &sine(APP_HZ, APP_DB, 48_000 * 60)).unwrap();
     let script = format!(
