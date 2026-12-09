@@ -232,7 +232,17 @@ pub fn prepare(path: &Path, cache_dir: &Path, ctl: &mut Control) -> Result<Cache
     }
     // A full disk may only show when the data reaches it.
     pending.as_file().sync_all().map_err(cache_err)?;
-    pending.persist(&dest).map_err(|err| cache_err(err.error))?;
+    if let Err(err) = pending.persist(&dest) {
+        // Windows refuses to replace a file another worker is reading: when that worker
+        // published the same content, its file is as good as ours
+        for _ in 0..10 {
+            if let Some(existing) = read_header(&dest) {
+                return Ok(existing);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        return Err(cache_err(err.error));
+    }
     c.path = dest;
     Ok(c)
 }
