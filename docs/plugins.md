@@ -50,7 +50,6 @@ your processed voice.
 and opens a package page or upstream release; after installing, run
 `mico plugins --rescan`. Presets, where available, are listed as *Plugin · Preset* and add
 the effect with those settings.
-Each Mico release includes the reviewed catalog used by the website and CLI.
 
 To browse picks or install RNNoise without starting the daemon:
 
