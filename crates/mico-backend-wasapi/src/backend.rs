@@ -13,8 +13,13 @@ use mico_backend::{
 };
 use mico_core::engine::EngineRt;
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use crate::apps::SessionProcess;
 use crate::clock::Clock;
 use crate::plan::{Plan, decide};
+use crate::policy::{Ledger, Policy};
 use crate::streams::{Com, Stream};
 use crate::usb::MicoDevice;
 
@@ -107,6 +112,14 @@ struct Running<K> {
     stream: Stream,
 }
 
+/// One captured application: its stream and the engine feed slot it fills.
+struct AppCapture {
+    stream: Stream,
+    slot: usize,
+    /// The process tree recorded.
+    root: u32,
+}
+
 struct State {
     cfg: BackendConfig,
     events: EventSink,
@@ -117,6 +130,17 @@ struct State {
     reported: Reported,
     enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator,
     warned_no_endpoints: bool,
+    /// Applications being captured, by source key.
+    captures: BTreeMap<String, AppCapture>,
+    reported_apps: Option<Vec<mico_backend::Application>>,
+    /// App names by program file.
+    names: HashMap<PathBuf, String>,
+    /// Mico App Sink's endpoint id, once Windows made it.
+    app_sink: Option<String>,
+    policy: Option<Policy>,
+    ledger: Ledger,
+    /// Processes moved to Mico App Sink by this daemon.
+    moved: BTreeSet<u32>,
 }
 
 impl State {
@@ -230,7 +254,10 @@ impl State {
                 self.cfg.application_sources = apps;
                 self.cfg.exclusive_applications = exclusive;
             }
-            BackendRequest::Refresh => self.reported = Reported::default(),
+            BackendRequest::Refresh => {
+                self.reported = Reported::default();
+                self.reported_apps = None;
+            }
             BackendRequest::Shutdown => {}
         }
     }
@@ -250,6 +277,142 @@ impl State {
         self.report(&plan, snap.consumers);
         self.apply_mic(&plan);
         self.apply_monitor(&plan);
+        self.app_sink = plan.app_sink.clone();
+        self.reconcile_applications();
+    }
+
+    /// Lists the apps playing audio, keeps one process-loopback capture per application
+    /// source, and moves the Only to Mico ones to Mico App Sink (and back).
+    fn reconcile_applications(&mut self) {
+        let procs = crate::apps::processes(&self.enumerator, &mut self.names);
+        let audio: Vec<_> = procs.iter().map(SessionProcess::audio_process).collect();
+        let apps = mico_backend::apps::applications(&audio);
+        if self.reported_apps.as_ref() != Some(&apps) {
+            self.reported_apps = Some(apps.clone());
+            self.emit(BackendEvent::Applications(apps));
+        }
+        // source key -> (the process tree to record, the app's name, only to Mico)
+        let wanted: BTreeMap<String, (u32, String, bool)> = self
+            .cfg
+            .application_sources
+            .iter()
+            .filter_map(|source| {
+                let objects = mico_backend::apps::objects_of(&audio, source);
+                let first = procs.iter().find(|p| objects.first() == Some(&p.pid))?;
+                let key = source.source_key();
+                let only = self.cfg.exclusive_applications.contains(&key);
+                Some((key, (first.root, first.app.clone(), only)))
+            })
+            .collect();
+        let stale: Vec<String> = self
+            .captures
+            .iter()
+            .filter(|(key, c)| {
+                c.stream.is_finished() || wanted.get(*key).is_none_or(|w| w.0 != c.root)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale {
+            if let Some(c) = self.captures.remove(&key) {
+                drop(c.stream);
+                self.tick_ctl.clear_application_feed(c.slot);
+            }
+        }
+        for (key, (root, name, _)) in &wanted {
+            if self.captures.contains_key(key) {
+                continue;
+            }
+            let Some(slot) = (0..mico_backend::rt::MAX_APPLICATION_STREAMS)
+                .find(|s| !self.captures.values().any(|c| c.slot == *s))
+            else {
+                break;
+            };
+            let Some(feed) = self.tick_ctl.new_application_feed(slot, key.clone()) else {
+                break;
+            };
+            match crate::apps::capture(*root, feed) {
+                Ok(stream) => {
+                    tracing::info!(app = %name, pid = root, "capturing application");
+                    self.captures.insert(
+                        key.clone(),
+                        AppCapture {
+                            stream,
+                            slot,
+                            root: *root,
+                        },
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, app = %name, "cannot capture application (needs Windows 10 build 20348 or later)");
+                    self.tick_ctl.clear_application_feed(slot);
+                }
+            }
+        }
+        let only: BTreeSet<&str> = wanted
+            .values()
+            .filter(|w| w.2)
+            .map(|w| w.1.as_str())
+            .collect();
+        self.route(&procs, &only);
+    }
+
+    /// Moves the processes of `only` apps to Mico App Sink; puts the others Mico moved back.
+    fn route(&mut self, procs: &[SessionProcess], only: &BTreeSet<&str>) {
+        if (only.is_empty() && self.moved.is_empty() && self.ledger.moved_apps().next().is_none())
+            || self.policy.is_none()
+        {
+            if !only.is_empty() && self.policy.is_none() {
+                tracing::warn!("Only to Mico is unavailable: no audio policy interface");
+            }
+            return;
+        }
+        let Some(policy) = &self.policy else { return };
+        for p in procs {
+            let move_it = only.contains(p.app.as_str()) && self.app_sink.is_some();
+            if move_it {
+                if self.moved.contains(&p.pid) {
+                    continue;
+                }
+                let before = policy.get(p.pid);
+                if before.as_deref() == self.app_sink.as_deref() {
+                    self.moved.insert(p.pid);
+                    continue;
+                }
+                self.ledger.moved(&p.exe, before);
+                match policy.set(p.pid, self.app_sink.as_deref()) {
+                    Ok(()) => {
+                        tracing::info!(app = %p.app, pid = p.pid, "playing only to Mico");
+                        self.moved.insert(p.pid);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, app = %p.app, "cannot move the app to Mico App Sink")
+                    }
+                }
+            } else if self.ledger.contains(&p.exe) {
+                let before = self.ledger.restore(&p.exe).flatten();
+                match policy.set(p.pid, before.as_deref()) {
+                    Ok(()) => {
+                        tracing::info!(app = %p.app, "the app plays to its usual output again")
+                    }
+                    Err(e) => tracing::warn!(error = %e, app = %p.app, "cannot move the app back"),
+                }
+                let exe = &p.exe;
+                self.moved
+                    .retain(|pid| !procs.iter().any(|q| q.pid == *pid && &q.exe == exe));
+            }
+        }
+    }
+
+    /// Stops every application capture and puts the apps Mico moved back.
+    fn clear_applications(&mut self) {
+        for (_, c) in std::mem::take(&mut self.captures) {
+            drop(c.stream);
+            self.tick_ctl.clear_application_feed(c.slot);
+        }
+        if self.ledger.moved_apps().next().is_some() {
+            let procs = crate::apps::processes(&self.enumerator, &mut self.names);
+            self.route(&procs, &BTreeSet::new());
+        }
     }
 
     fn halt(&mut self) {
@@ -306,6 +469,13 @@ fn run(
         reported: Reported::default(),
         enumerator,
         warned_no_endpoints: false,
+        captures: BTreeMap::new(),
+        reported_apps: None,
+        names: HashMap::new(),
+        app_sink: None,
+        policy: Policy::open(),
+        ledger: Ledger::load(std::env::temp_dir().join("mico").join("moved-apps.tsv")),
+        moved: BTreeSet::new(),
     };
     // Windows makes the endpoints a moment after attaching (longer the first time)
     let deadline = Instant::now() + ENDPOINTS_WAIT;
@@ -338,6 +508,7 @@ fn run(
             next_poll = Instant::now() + POLL;
         }
     }
+    state.clear_applications();
     state.halt();
     drop(clock);
     state.tick_ctl.collect();

@@ -620,7 +620,7 @@ impl MicoApp {
                 self.port_meter(ui, graph, node, "out", true, "level");
                 // where Mico can take an app's audio away from its output: PipeWire, and
                 // Core Audio process taps (muted taps)
-                if cfg!(any(target_os = "linux", target_os = "macos")) {
+                if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
                     let mut only = *exclusive;
                     let r = ui.checkbox(&mut only, "Only to Mico").on_hover_text(
                         "Take this app's sound away from your speakers or headphones: it \
