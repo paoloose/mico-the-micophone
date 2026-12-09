@@ -774,6 +774,7 @@ impl MicoApp {
                     hotkey: Some(opt(&ed.hotkey)),
                     color: Some(opt(&ed.color)),
                     emoji: Some(opt(&ed.emoji)),
+                    favorite: None,
                 },
             });
         } else if !open {

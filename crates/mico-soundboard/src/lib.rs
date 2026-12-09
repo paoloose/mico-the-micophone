@@ -610,6 +610,7 @@ impl Soundboard {
                 })
             }),
             streamed: l.is_some_and(|l| l.stream.is_some()),
+            favorite: e.favorite,
         })
     }
 
@@ -933,6 +934,22 @@ impl Soundboard {
         }
         if let Some(c) = p.color {
             e.color = c;
+        }
+        match p.favorite {
+            Some(true) if e.favorite.is_none() => {
+                let last = self
+                    .library
+                    .clips
+                    .iter()
+                    .filter_map(|c| c.favorite)
+                    .max()
+                    .map_or(0, |r| r + 1);
+                if let Some(e) = self.library.clips.iter_mut().find(|c| c.id == id) {
+                    e.favorite = Some(last);
+                }
+            }
+            Some(false) => e.favorite = None,
+            _ => {}
         }
         self.save();
         self.info(&id)

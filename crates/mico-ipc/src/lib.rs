@@ -156,6 +156,11 @@ pub enum BoardEdit {
         bank: String,
         before: Option<String>,
     },
+    /// Moves favorite `clip` before favorite `before` (to the end with `None`). Since 2.2.
+    MoveFavorite {
+        clip: String,
+        before: Option<String>,
+    },
 }
 
 /// Fields of a clip that can be changed.
@@ -178,6 +183,9 @@ pub struct ClipPatch {
     pub hotkey: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none", with = "double_option")]
     pub color: Option<Option<String>>,
+    /// Marks or unmarks a favorite (a new one goes last). Since 2.2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
 }
 
 mod double_option {
@@ -479,6 +487,9 @@ pub struct ClipInfo {
     /// Played from the disk cache instead of memory.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub streamed: bool,
+    /// A favorite, and its place among the favorites (lower first). Since 2.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<u32>,
 }
 
 /// Overall daemon state.

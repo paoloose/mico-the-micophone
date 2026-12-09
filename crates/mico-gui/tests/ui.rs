@@ -117,6 +117,7 @@ fn clip(id: &str, name: &str) -> ClipInfo {
         playing: false,
         preparing: None,
         streamed: false,
+        favorite: None,
     }
 }
 

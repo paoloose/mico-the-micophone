@@ -87,6 +87,34 @@ impl Soundboard {
                 pad.bank = bank;
                 next.clips.insert(dest, pad);
             }
+            BoardEdit::MoveFavorite { clip, before } => {
+                let mut order: Vec<(u32, String)> = next
+                    .clips
+                    .iter()
+                    .filter_map(|c| Some((c.favorite?, c.id.clone())))
+                    .collect();
+                order.sort();
+                let mut ids: Vec<String> = order.into_iter().map(|(_, id)| id).collect();
+                let pos = ids
+                    .iter()
+                    .position(|c| *c == clip)
+                    .ok_or_else(|| Error::BadRequest(format!("'{clip}' is not a favorite")))?;
+                if before.as_ref() == Some(&clip) {
+                    return Ok(());
+                }
+                let moved = ids.remove(pos);
+                let dest = match before {
+                    Some(target) => ids
+                        .iter()
+                        .position(|c| *c == target)
+                        .ok_or_else(|| Error::BadRequest("target favorite moved".into()))?,
+                    None => ids.len(),
+                };
+                ids.insert(dest, moved);
+                for c in &mut next.clips {
+                    c.favorite = ids.iter().position(|id| *id == c.id).map(|r| r as u32);
+                }
+            }
         }
         self.write_library(&next)
             .map_err(|e| Error::Internal(e.to_string()))?;
