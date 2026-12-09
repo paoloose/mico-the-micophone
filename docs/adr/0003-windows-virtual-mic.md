@@ -1,8 +1,11 @@
 # ADR 0003: Mico Mic on Windows is a USB device over USB/IP
 
-Status: proposed (December 2026). Accepted once the Windows CI proof passes
-(`.github/workflows/windows.yml`, job `proof`); if it cannot pass, Mico does not support
-Windows.
+Status: accepted (December 2026), after the Windows CI proof passed
+(`.github/workflows/windows.yml`, job `proof`, on Windows Server 2025). usbip-win2 attached
+Mico, and Windows made `Mico Mic (Mico)` and `Speakers (Mico)` 0.5 s later. A 750 Hz tone
+recorded from Mico Mic at rms 0.3535 (0.3536 sent) and 749.6 Hz. Windows read Mico Mic in
+URBs of 10 packets (10 ms) and kept 12 queued; the audio is taken when each URB completes,
+so the queue adds no delay. Two seconds played to the sink arrived as 387,840 bytes.
 
 ## Why
 
