@@ -2205,6 +2205,7 @@ dependencies = [
  "mico-backend",
  "mico-core",
  "mico-usbip-mic",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "windows",
