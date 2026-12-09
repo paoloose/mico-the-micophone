@@ -1,6 +1,7 @@
 //! End to end on Windows: the real `micod` (launcher, then `micod-wasapi`) serves Mico Mic
-//! through usbip-win2, a clip played through the socket reaches an app recording Mico Mic, the
-//! recording is counted, and the daemon shuts down cleanly.
+//! through usbip-win2; a clip played through the socket reaches an app recording Mico Mic, the
+//! recording is counted, an application captured with process loopback reaches it too (also
+//! Only to Mico), and the daemon shuts down cleanly.
 //!
 //! Needs usbip-win2 and the Windows Audio service; runs only with `MICO_WINDOWS_E2E=1` (the
 //! Windows CI job sets it), since it attaches a device to the machine.
@@ -10,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mico_ipc::{Client, Request, Response};
+use mico_graph::{CALL, Graph, Link, Node, NodeKind};
+use mico_ipc::{Client, GraphInfo, Request, Response};
 use mico_testkit::signal::{glitches, sine, tone_db, tone_span};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
@@ -24,6 +26,11 @@ use windows::Win32::System::Com::{
 
 const CLIP_HZ: f32 = 880.0;
 const CLIP_DB: f32 = -12.0;
+const APP_HZ: f32 = 750.0;
+const APP_DB: f32 = -18.0;
+
+/// Every test attaches the same device: one at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn enabled() -> bool {
     if std::env::var_os("MICO_WINDOWS_E2E").is_some() {
@@ -151,19 +158,22 @@ fn status(c: &mut Client) -> mico_ipc::Status {
     }
 }
 
-#[test]
-fn a_clip_reaches_an_app_recording_mico_mic() {
-    if !enabled() {
-        return;
-    }
+/// Starts the real daemon in a fresh home and connects to it.
+fn start() -> (Daemon, Client, tempfile::TempDir) {
     let bin = mico_testkit::bins::mico_bin_dir();
     let home = tempfile::tempdir().unwrap();
-    let log = home.path().join("micod-stdio.log");
+    // as in the Linux tests: no microphone or headphones, clips at their own level
+    std::fs::write(
+        home.path().join("config.toml"),
+        "config_version = 1\n[audio]\nmic = \"none\"\nmonitor = \"none\"\n\
+         [mix]\nclips_to_mic_db = 0.0\nclips_to_monitor_db = 0.0\n[clips]\nnormalize = false\n",
+    )
+    .unwrap();
     let child = Command::new(bin.join("micod.exe"))
         .env("MICO_HOME", home.path())
         .env("RUST_LOG", "info")
         .stdin(Stdio::null())
-        .stdout(std::fs::File::create(&log).unwrap())
+        .stdout(std::fs::File::create(home.path().join("micod-stdout.log")).unwrap())
         .stderr(std::fs::File::create(home.path().join("micod-stderr.log")).unwrap())
         .spawn()
         .unwrap();
@@ -171,10 +181,67 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
         child,
         log: home.path().join("state/micod.log"),
     };
-    let socket = home.path().join("run/micod.sock");
-    let mut c = connect(&socket, Duration::from_secs(120));
+    let mut c = connect(
+        &home.path().join("run/micod.sock"),
+        Duration::from_secs(120),
+    );
     let s = status(&mut c);
     assert_eq!(s.backend, "wasapi", "{s:?}");
+    (daemon, c, home)
+}
+
+/// Asks the daemon to shut down and waits for it.
+fn shut_down(mut daemon: Daemon, mut c: Client) {
+    let _ = c.request(Request::Shutdown);
+    let end = Instant::now() + Duration::from_secs(15);
+    while matches!(daemon.child.try_wait(), Ok(None)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        matches!(daemon.child.try_wait(), Ok(Some(_))),
+        "micod did not shut down"
+    );
+}
+
+fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    f()
+}
+
+fn routing(c: &mut Client) -> GraphInfo {
+    match c.request(Request::GetGraph).unwrap() {
+        Response::Graph(info) => info,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn apply(c: &mut Client, graph: Graph) -> Graph {
+    match c
+        .request(Request::ApplyGraph {
+            base_revision: graph.revision,
+            graph,
+            accept_warnings: false,
+        })
+        .unwrap()
+    {
+        Response::Graph(info) => info.graph,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_clip_reaches_an_app_recording_mico_mic() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (daemon, mut c, home) = start();
 
     let clip = home.path().join("beep.wav");
     mico_testkit::wav::write_mono(&clip, &sine(CLIP_HZ, CLIP_DB, 48_000)).unwrap();
@@ -221,14 +288,103 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
     assert!((level - CLIP_DB).abs() < 0.5, "clip at {level:.2} dBFS");
     assert_eq!(breaks, 0, "the clip was not clean");
 
-    let _ = c.request(Request::Shutdown);
-    let mut daemon = daemon;
-    let end = Instant::now() + Duration::from_secs(15);
-    while matches!(daemon.child.try_wait(), Ok(None)) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(100));
+    shut_down(daemon, c);
+}
+
+#[test]
+fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
+    if !enabled() {
+        return;
     }
-    assert!(
-        matches!(daemon.child.try_wait(), Ok(Some(_))),
-        "micod did not shut down"
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (daemon, mut c, home) = start();
+    // a player app: PowerShell playing a long tone to the default output
+    let song = home.path().join("song.wav");
+    mico_testkit::wav::write_mono(&song, &sine(APP_HZ, APP_DB, 48_000 * 60)).unwrap();
+    let script = format!(
+        "$p = New-Object Media.SoundPlayer '{}'; $p.PlayLooping(); Start-Sleep 90",
+        song.display()
     );
+    let mut player = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    struct Kill<'a>(&'a mut Child);
+    impl Drop for Kill<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _player = Kill(&mut player);
+
+    let mut application = None;
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            application = routing(&mut c)
+                .applications
+                .into_iter()
+                .find(|a| a.name.contains("PowerShell"));
+            application.is_some()
+        }),
+        "the player app was not listed: {:?}\n{}",
+        routing(&mut c).applications,
+        daemon.log()
+    );
+    let mut graph = routing(&mut c).graph;
+    graph.nodes.push(Node::new(
+        "player",
+        NodeKind::Application {
+            application: application.unwrap(),
+            exclusive: true,
+        },
+    ));
+    graph
+        .links
+        .push(Link::new("player-call", ("player", "out"), (CALL, "in")));
+    let graph = apply(&mut c, graph);
+
+    let heard = || {
+        let audio = record(2.5, || {});
+        tone_db(&audio[48_000..], APP_HZ)
+    };
+    let mut level = f32::NEG_INFINITY;
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            level = heard();
+            level > APP_DB - 6.0
+        }),
+        "Mico Mic hears the app at {level:.1} dBFS\n{}",
+        daemon.log()
+    );
+    eprintln!("the app in Mico Mic: {level:.1} dBFS (played at {APP_DB})");
+    assert!(
+        wait_until(Duration::from_secs(5), || daemon
+            .log()
+            .contains("playing only to Mico")),
+        "the app was not moved to Mico App Sink\n{}",
+        daemon.log()
+    );
+
+    // unchecked: the app goes back to its own output, and Mico Mic still hears it
+    let mut graph = graph;
+    if let NodeKind::Application { exclusive, .. } = &mut graph.node_mut("player").unwrap().kind {
+        *exclusive = false;
+    }
+    apply(&mut c, graph);
+    assert!(
+        wait_until(Duration::from_secs(5), || daemon
+            .log()
+            .contains("plays to its usual output again")),
+        "the app was not moved back\n{}",
+        daemon.log()
+    );
+    let after = heard();
+    assert!(
+        after > APP_DB - 6.0,
+        "Mico Mic lost the app: {after:.1} dBFS"
+    );
+    shut_down(daemon, c);
 }
