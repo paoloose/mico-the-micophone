@@ -1,0 +1,39 @@
+[package]
+name = "mico-backend-wasapi"
+description = "Windows audio backend: WASAPI streams, Mico Mic as a USB device over USB/IP, application capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Abort on any allocation inside the real-time threads (used by integration tests).
+rt-check = ["mico-backend/rt-check", "dep:assert_no_alloc"]
+
+[dependencies]
+mico-backend.workspace = true
+mico-core.workspace = true
+mico-usbip-mic = { path = "../mico-usbip-mic" }
+thiserror.workspace = true
+tracing.workspace = true
+assert_no_alloc = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+
+[lints]
+workspace = true
