@@ -260,6 +260,70 @@ pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
     )
 }
 
+/// Records the virtual endpoint through WASAPI, as an ordinary application would hear it.
+/// The callback receives stereo f32 at the engine rate without Mico's input drift correction.
+pub fn record_mico_mic(
+    duration: std::time::Duration,
+    mut write: impl FnMut(&[f32]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    const CHANNELS: usize = 2;
+    let frames = duration.as_secs_f64() * f64::from(ENGINE_RATE);
+    // A standard WAV stores the data length in 32 bits. Leave room for the header.
+    if !(1.0..=f64::from(u32::MAX / 8 - 64)).contains(&frames) {
+        return Err("recording duration is out of range for a WAV file".into());
+    }
+    let mut remaining = frames.round() as usize;
+    let _com = Com::init()?;
+    let enumerator = crate::devices::enumerator().map_err(|e| e.to_string())?;
+    let snapshot = crate::devices::snapshot(&enumerator);
+    let device = snapshot
+        .own(crate::plan::Flow::Capture)
+        .ok_or("Mico Mic is unavailable. Start Mico and check Windows Sound settings.")?;
+    let (client, event) = open(&device.id, CHANNELS).map_err(|e| e.to_string())?;
+    // SAFETY: the shared-mode client was initialized on this COM thread by `open`.
+    let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| e.to_string())?;
+    unsafe { client.Start() }.map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + duration + std::time::Duration::from_secs(5);
+    let mut silence = Vec::new();
+    let result = (|| {
+        while remaining > 0 {
+            if std::time::Instant::now() >= deadline {
+                return Err("Mico Mic stopped delivering audio".into());
+            }
+            // SAFETY: one client and one capture thread. Release the complete packet even
+            // when the requested recording ends partway through it or writing fails.
+            unsafe {
+                if capture.GetNextPacketSize().map_err(|e| e.to_string())? == 0 {
+                    event.wait(100);
+                    continue;
+                }
+                let mut data = std::ptr::null_mut();
+                let (mut frames, mut flags) = (0, 0);
+                capture
+                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                    .map_err(|e| e.to_string())?;
+                let count = remaining.min(frames as usize);
+                let samples = count * CHANNELS;
+                let written = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null()
+                {
+                    silence.resize(samples, 0.0);
+                    write(&silence)
+                } else {
+                    write(std::slice::from_raw_parts(data.cast::<f32>(), samples))
+                };
+                let released = capture.ReleaseBuffer(frames).map_err(|e| e.to_string());
+                written.map_err(|e| e.to_string())?;
+                released?;
+                remaining -= count;
+            }
+        }
+        Ok(())
+    })();
+    // SAFETY: matches the Start above, on the same thread.
+    let stopped = unsafe { client.Stop() }.map_err(|e| e.to_string());
+    result.and(stopped)
+}
+
 /// Runs a capture stream `open` makes (on the stream's thread, with COM up) into `sink`.
 pub fn capture_with<S: Sink>(
     name: &str,

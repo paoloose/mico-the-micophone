@@ -2239,6 +2239,7 @@ dependencies = [
  "clap",
  "hound",
  "libc",
+ "mico-backend-wasapi",
  "mico-config",
  "mico-fx",
  "mico-graph",

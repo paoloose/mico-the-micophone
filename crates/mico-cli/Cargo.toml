@@ -26,5 +26,8 @@ serde.workspace = true
 hound.workspace = true
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+mico-backend-wasapi = { path = "../mico-backend-wasapi" }
+
 [lints]
 workspace = true

@@ -152,14 +152,8 @@ fn mico_sink_id() -> Option<String> {
     }
 }
 
-/// Records Mico Mic as an app would, for `secs`; `during` runs once the stream started.
-/// Returns the left channel.
-fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
-    try_record(secs, during).unwrap()
-}
-
-/// [`record`], or why recording stopped (the endpoint went away).
-fn try_record(secs: f32, during: impl FnOnce()) -> windows::core::Result<Vec<f32>> {
+/// Records the left channel directly with WASAPI for the app-routing test.
+fn try_record(secs: f32) -> windows::core::Result<Vec<f32>> {
     let d = endpoint(eCapture, "Mico Mic").ok_or_else(|| {
         windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "no Mico Mic endpoint")
     })?;
@@ -186,13 +180,9 @@ fn try_record(secs: f32, during: impl FnOnce()) -> windows::core::Result<Vec<f32
         )?;
         let cap: IAudioCaptureClient = c.GetService()?;
         c.Start()?;
-        let mut during = Some(during);
         let end = Instant::now() + Duration::from_secs_f32(secs);
         while Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
-            if let Some(f) = during.take() {
-                f();
-            }
             while cap.GetNextPacketSize()? > 0 {
                 let mut data = std::ptr::null_mut();
                 let (mut frames, mut flags) = (0u32, 0u32);
@@ -337,25 +327,42 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
         other => panic!("import failed: {other:?}"),
     }
 
-    let mut consumers_seen = 0;
-    let audio = record(4.0, || {
-        std::thread::sleep(Duration::from_millis(1000));
-        consumers_seen = status(&mut c).consumers;
-        let played = c
-            .request(Request::Play {
-                clip: "beep".into(),
-                gain_db: None,
-                board: None,
-            })
-            .unwrap();
-        assert!(
-            matches!(played, Response::Played { playback: Some(_) }),
-            "{played:?}"
+    let recorded = home.join("recorded.wav");
+    let recorder = Command::new(mico_testkit::bins::mico_bin_dir().join("mico.exe"))
+        .env("MICO_HOME", &home)
+        .args(["--json", "debug", "record", "--secs", "5"])
+        .arg(&recorded)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if !wait_until(Duration::from_secs(4), || status(&mut c).consumers >= 1) {
+        let output = recorder.wait_with_output().unwrap();
+        panic!(
+            "the recording was not counted: {output:?}\n{}",
+            daemon.log()
         );
-    });
-    assert!(consumers_seen >= 1, "the recording was not counted");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let played = c
+        .request(Request::Play {
+            clip: "beep".into(),
+            gain_db: None,
+            board: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(played, Response::Played { playback: Some(_) }),
+        "{played:?}"
+    );
+    let output = recorder.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let channels = mico_testkit::wav::read_planar(&recorded).unwrap();
+    assert_eq!(channels.len(), 2);
+    let audio = &channels[0];
+    assert_eq!(audio.len(), 48_000 * 5);
 
-    let (start, end) = tone_span(&audio, CLIP_HZ, -30.0).unwrap_or_else(|| {
+    let (start, end) = tone_span(audio, CLIP_HZ, -30.0).unwrap_or_else(|| {
         panic!(
             "the clip did not reach Mico Mic ({} frames recorded)",
             audio.len()
@@ -502,7 +509,7 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
     // a recording that loses its endpoint (it was made again) is tried again on the new one
     let heard = || {
         for attempt in 1..=3 {
-            match try_record(2.5, || {}) {
+            match try_record(2.5) {
                 Ok(audio) => return tone_db(&audio[48_000..], APP_HZ),
                 Err(e) => eprintln!("recording attempt {attempt} failed: {e}"),
             }
