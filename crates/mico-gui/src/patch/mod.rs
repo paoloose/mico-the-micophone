@@ -67,7 +67,9 @@ pub(crate) fn module_width(kind: &NodeKind) -> f32 {
         // Mico Delay has one control: no need for a wide module
         NodeKind::Plugin { plugin, .. } if plugin.ends_with("mico.delay") => 180.0,
         NodeKind::Plugin { .. } => 250.0,
-        NodeKind::Vocoder { .. } | NodeKind::Soundboard { .. } => 220.0,
+        NodeKind::Vocoder { .. } => 220.0,
+        // room for the queue's names
+        NodeKind::Soundboard { .. } => 260.0,
         NodeKind::Note { .. } => 200.0,
         NodeKind::Gain { .. } | NodeKind::Pan { .. } => 170.0,
         NodeKind::Meter => 260.0,

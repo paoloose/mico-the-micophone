@@ -648,6 +648,36 @@ fn a_refused_edit_shows_the_daemon_patch_again() {
 // ------------------------------------------------------------------ soundboards
 
 #[test]
+fn favorites_are_starred_on_pads_and_played_from_the_module() {
+    let mock = Mock::default();
+    let mut horn = clip("A1", "airhorn");
+    horn.favorite = Some(0);
+    let mut h = loaded_with(&mock, 0, patch(), vec![horn, clip("B2", "bruh")]);
+    // the module plays a favorite
+    h.get_by_label("airhorn").click_accesskit();
+    h.run_steps(2);
+    assert!(mock.sent().iter().any(|r| matches!(
+        r,
+        Request::Play { clip, .. } if clip == "A1"
+    )));
+    assert!(h.query_by_label("bruh").is_none(), "only favorites are in the module");
+    // a pad's star marks it
+    tab(&mut h, "Soundboard");
+    h.get_by_label("Favorite bruh").click_accesskit();
+    h.run_steps(2);
+    assert!(mock.sent().iter().any(|r| matches!(
+        r,
+        Request::UpdateClip { clip, patch } if clip == "B2" && patch.favorite == Some(true)
+    )));
+    h.get_by_label("Favorite airhorn").click_accesskit();
+    h.run_steps(2);
+    assert!(mock.sent().iter().any(|r| matches!(
+        r,
+        Request::UpdateClip { clip, patch } if clip == "A1" && patch.favorite == Some(false)
+    )));
+}
+
+#[test]
 fn each_soundboard_has_a_tab_with_its_own_pads() {
     let mock = Mock::default();
     let mut g = patch();
