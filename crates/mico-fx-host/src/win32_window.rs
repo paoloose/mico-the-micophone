@@ -56,6 +56,23 @@ fn outer(width: u32, height: u32) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
 
+/// Resizes window `hwnd` (one of ours) so its inside is `width` × `height`.
+pub(crate) fn resize(hwnd: u64, width: u32, height: u32) {
+    let (w, h) = outer(width, height);
+    // SAFETY: one of our windows; only its size changes.
+    unsafe {
+        SetWindowPos(
+            hwnd as usize as HWND,
+            std::ptr::null_mut(),
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
 pub(crate) struct HostWindow {
     hwnd: HWND,
     closed: Box<Cell<bool>>,
@@ -112,19 +129,7 @@ impl HostWindow {
     }
 
     pub(crate) fn resize(&self, width: u32, height: u32) {
-        let (w, h) = outer(width, height);
-        // SAFETY: our own window.
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                w,
-                h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
+        resize(self.hwnd as u64, width, height);
     }
 
     pub(crate) fn raise(&self) {

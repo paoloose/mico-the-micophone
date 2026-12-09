@@ -274,7 +274,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
 | macOS: Core Audio backend, Mico Mic driver, `.dmg` (runs on Apple silicon; no app capture or plugin windows yet) | 🧪 preview |
-| Windows: WASAPI backend, Mico Mic over usbip-win2, app capture, Only to Mico, installer (tested on Windows CI; VST3 plugin windows and LV2 not yet) | 🧪 preview |
+| Windows: WASAPI backend, Mico Mic over usbip-win2, app capture, Only to Mico, installer, CLAP / VST3 / LV2 / LADSPA (tested on Windows CI; not yet on a PC) | 🧪 preview |
 | Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
