@@ -229,7 +229,11 @@ fn a_full_disk_or_an_unwritable_cache_fails_the_import_cleanly() {
     let ro = dir.path().join("ro");
     std::fs::create_dir(&ro).unwrap();
     let mut perm = std::fs::metadata(&ro).unwrap().permissions();
+    #[cfg(unix)]
     std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o555);
+    // (Windows ignores read-only on folders: the check below then skips the rest)
+    #[cfg(windows)]
+    perm.set_readonly(true);
     std::fs::set_permissions(&ro, perm).unwrap();
     if std::fs::File::create(ro.join("probe")).is_ok() {
         eprintln!("running as root: cannot test an unwritable directory");
@@ -405,8 +409,18 @@ fn two_instances_read_one_hour_long_file_at_different_positions() {
     eprintln!(
         "hour-long cache: {} MB logical, {} kB on disk",
         actual.len() >> 20,
-        std::os::unix::fs::MetadataExt::blocks(&actual) / 2
+        disk_kb(&actual)
     );
+}
+
+#[cfg(unix)]
+fn disk_kb(m: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::blocks(m) / 2
+}
+
+#[cfg(windows)]
+fn disk_kb(m: &std::fs::Metadata) -> u64 {
+    m.len() >> 10
 }
 
 /// The whole path with a real hour-long source: import (decode, resample 8 → 48 kHz,

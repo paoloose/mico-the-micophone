@@ -35,6 +35,9 @@ ulid.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 mico-backend-pipewire = { path = "../mico-backend-pipewire", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 mico-backend-coreaudio = { path = "../mico-backend-coreaudio", optional = true }
 

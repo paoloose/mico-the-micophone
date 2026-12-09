@@ -411,7 +411,11 @@ fn an_unwritable_cache_fails_long_imports_but_short_clips_still_load() {
     let cache = r.paths.cache_dir.clone();
     std::fs::create_dir_all(&cache).unwrap();
     let mut perm = std::fs::metadata(&cache).unwrap().permissions();
+    #[cfg(unix)]
     std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o555);
+    // (Windows ignores read-only on folders: the check below then skips the rest)
+    #[cfg(windows)]
+    perm.set_readonly(true);
     std::fs::set_permissions(&cache, perm).unwrap();
     if std::fs::File::create(cache.join("probe")).is_ok() {
         eprintln!("running as root: cannot test an unwritable directory");

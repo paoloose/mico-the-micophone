@@ -1,4 +1,6 @@
 //! `mico-gui`: the Mico the Micophone window.
+// a window, not a console program (debug builds keep the console for their log)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

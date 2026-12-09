@@ -65,6 +65,7 @@ pub fn now_ns() -> u64 {
 pub struct Shared {
     base: *mut u8,
     /// The mapping to undo on drop, when this value made it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     mapped: bool,
 }
 
