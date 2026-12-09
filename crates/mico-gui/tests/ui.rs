@@ -1059,3 +1059,57 @@ fn a_keyboard_module_sends_notes_from_its_keys() {
         ]
     );
 }
+
+#[test]
+fn a_player_has_a_transport_and_a_playlist_to_play_from() {
+    let mock = Mock::default();
+    let mut g = patch();
+    g.nodes.push(Node::new("player-1", NodeKind::player()));
+    let mut song = clip("S1", "first song");
+    song.board = "player-1".into();
+    let mut other = clip("S2", "second song");
+    other.board = "player-1".into();
+    let mut h = loaded_with(&mock, 0, g, vec![song, other]);
+    let sent_player = |mock: &Mock| {
+        mock.sent()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Player { player, action } => Some((player, action)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    h.get_by_label("Player play").click_accesskit();
+    h.get_by_label("Player next").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(
+        sent_player(&mock),
+        [
+            (
+                "player-1".into(),
+                mico_ipc::PlayerAction::Play { clip: None }
+            ),
+            ("player-1".into(), mico_ipc::PlayerAction::Next),
+        ]
+    );
+    // repeat goes through its modes as a patch edit
+    h.get_by_label("Repeat all").click_accesskit();
+    h.run_steps(2);
+    assert!(matches!(
+        applied(&mock).node("player-1").unwrap().kind,
+        NodeKind::Player { settings, .. } if settings.repeat == mico_graph::Repeat::One
+    ));
+    // its tab lists the tracks; a click plays one
+    tab(&mut h, "Player");
+    h.get_by_label("second song").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(
+        sent_player(&mock).last().unwrap(),
+        &(
+            "player-1".to_string(),
+            mico_ipc::PlayerAction::Play {
+                clip: Some("S2".into())
+            }
+        )
+    );
+}

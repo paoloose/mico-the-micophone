@@ -3,7 +3,8 @@
 //!
 //! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
 //! application source on the Patch), `meter` (a Meter module on the microphone; `scope`, `spectrum` or `stereo` for its other
-//! views), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
+//! views), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `player` (a Player with a
+//! playlist), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
 //! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
@@ -127,6 +128,24 @@ impl Fake {
                     phase: 0.0,
                     skew: 0.5,
                 },
+            ));
+        }
+        if self.has("player") {
+            graph.nodes.push(mico_graph::Node::new(
+                "player-1",
+                mico_graph::NodeKind::Player {
+                    gain_db: 0.0,
+                    settings: mico_graph::PlayerSettings {
+                        shuffle: true,
+                        crossfade_secs: 3.0,
+                        ..Default::default()
+                    },
+                },
+            ));
+            graph.links.push(mico_graph::Link::new(
+                "player-call",
+                ("player-1", "out"),
+                (mico_graph::CALL, "in"),
             ));
         }
         if self.has("keys") {
@@ -424,14 +443,57 @@ impl DaemonLink for Fake {
                     clip("3", "applause", 6.1, Some("#5fcf7a"), false),
                     clip("4", "sad trombone", 3.9, None, false),
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    self.has("player")
+                        .then(|| {
+                            [
+                                ("t1", "Lofi intro", 94.0),
+                                ("t2", "Rainy afternoon", 187.0),
+                                ("t3", "Coffee break", 151.0),
+                                ("t4", "Late night drive", 203.0),
+                            ]
+                            .map(|(id, name, secs)| {
+                                let mut c = clip(id, name, secs, Some("#4f9de8"), id == "t2");
+                                c.board = "player-1".into();
+                                c
+                            })
+                        })
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
             }));
+            if self.has("player") {
+                out.push(Incoming::Event(Event::Players {
+                    players: [(
+                        "player-1".to_string(),
+                        mico_ipc::PlayerStatus {
+                            clip: Some("t2".into()),
+                            playback: Some(7),
+                        },
+                    )]
+                    .into(),
+                }));
+            }
             out.push(Incoming::Event(Event::Graph(self.current())));
             out.push(Incoming::Event(Event::Banks {
                 names: vec!["Cues".into(), "Music".into()],
             }));
             out.push(Incoming::Event(Event::Playbacks {
                 playbacks: vec![
+                    mico_ipc::PlaybackInfo {
+                        id: 7,
+                        clip: "t2".into(),
+                        state: mico_ipc::PlaybackState::Playing,
+                        position_secs: 71.0,
+                        duration_secs: 187.0,
+                        looping: false,
+                        gain_db: 0.0,
+                        board: "player-1".into(),
+                        underruns: 0,
+                    },
                     mico_ipc::PlaybackInfo {
                         id: 1,
                         clip: "3".into(),

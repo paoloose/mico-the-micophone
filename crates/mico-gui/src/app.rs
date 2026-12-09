@@ -81,6 +81,10 @@ pub struct MicoApp {
     pub(crate) meter_history: HashMap<String, VecDeque<(f32, f32)>>,
     /// Each spectrum Meter's peak per band, falling slowly.
     pub(crate) spectrum_peaks: HashMap<String, Vec<f32>>,
+    /// What each Player plays, as the daemon says.
+    pub(crate) players: std::collections::BTreeMap<String, mico_ipc::PlayerStatus>,
+    /// A playlist row being dragged, and where it would land.
+    pub(crate) track_drag: Option<(String, usize)>,
     /// The daemon's settings (Settings tab), once asked for.
     pub(crate) settings: Option<mico_ipc::Settings>,
     pub(crate) settings_asked: bool,
@@ -200,6 +204,8 @@ impl MicoApp {
             settings_asked: false,
             meter_history: HashMap::new(),
             spectrum_peaks: HashMap::new(),
+            players: Default::default(),
+            track_drag: None,
             allow_close: false,
             picker: None,
             picker_missing: false,
@@ -374,6 +380,7 @@ impl MicoApp {
                 | Incoming::Reply(Response::Playbacks { playbacks }) => {
                     self.now_playing.snapshot(playbacks)
                 }
+                Incoming::Event(Event::Players { players }) => self.players = players,
                 Incoming::Event(Event::Positions { positions }) => {
                     self.now_playing.positions(positions)
                 }
@@ -885,6 +892,7 @@ impl MicoApp {
             .show(ui, |ui| match self.view.clone() {
                 _ if !running => self.not_running(ui),
                 crate::shell::View::Patch => self.patch_view(ui),
+                crate::shell::View::Board(id) if self.is_player(&id) => self.player_view(ui, &id),
                 crate::shell::View::Board(id) => self.board_view(ui, &id),
                 crate::shell::View::Settings => self.settings_view(ui),
             });

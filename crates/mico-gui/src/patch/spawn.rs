@@ -144,6 +144,11 @@ impl MicoApp {
             "plays its own clips",
         ));
         out.push(kind(
+            NodeKind::player(),
+            "Player",
+            "plays a playlist, one track after another",
+        ));
+        out.push(kind(
             NodeKind::Keyboard,
             "Keyboard",
             "plays notes on instruments",
