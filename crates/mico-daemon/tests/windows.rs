@@ -429,10 +429,16 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
         "the app was not moved back\n{}",
         daemon.log()
     );
-    let after = heard();
+    // Windows switches the app's stream to its usual output: give the capture a moment
+    let mut after = f32::NEG_INFINITY;
     assert!(
-        after > APP_HEARD_DB,
-        "Mico Mic lost the app: {after:.1} dBFS"
+        wait_until(Duration::from_secs(10), || {
+            after = heard();
+            after > APP_HEARD_DB
+        }),
+        "Mico Mic lost the app: {after:.1} dBFS\n{}",
+        daemon.log()
     );
+    eprintln!("the app in Mico Mic after moving back: {after:.1} dBFS");
     shut_down(daemon, c);
 }
