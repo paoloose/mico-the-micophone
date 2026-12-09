@@ -17,6 +17,22 @@ pub fn write_mono(path: &Path, samples: &[f32]) -> std::io::Result<()> {
     w.finalize().map_err(std::io::Error::other)
 }
 
+/// Writes mono 16-bit PCM at 48 kHz (what every player reads, Windows' SoundPlayer included).
+pub fn write_mono_i16(path: &Path, samples: &[f32]) -> std::io::Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).map_err(std::io::Error::other)?;
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        w.write_sample(v).map_err(std::io::Error::other)?;
+    }
+    w.finalize().map_err(std::io::Error::other)
+}
+
 /// Reads an f32 (or s16/s32) WAV leniently: data runs to the end of the file even when the
 /// header's sizes were never updated. Returns one vector per channel.
 pub fn read_planar(path: &Path) -> std::io::Result<Vec<Vec<f32>>> {

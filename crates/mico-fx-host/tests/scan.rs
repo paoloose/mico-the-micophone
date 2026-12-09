@@ -21,7 +21,9 @@ fn finds_clap_and_ladspa_plugins_and_reports_junk() {
     let dir = tempfile::tempdir().unwrap();
     let lib = common::testplugins();
     std::fs::copy(&lib, dir.path().join("mico-tests.clap")).unwrap();
-    std::fs::copy(&lib, dir.path().join("mico-tests.so")).unwrap();
+    // a LADSPA library as the platform names it (.so on Linux, .dll on Windows)
+    let ladspa = format!("mico-tests{}", std::env::consts::DLL_SUFFIX);
+    std::fs::copy(&lib, dir.path().join(ladspa)).unwrap();
     std::fs::write(dir.path().join("broken.clap"), b"not a library").unwrap();
     let cache = dir.path().join("cache.json");
 

@@ -319,7 +319,8 @@ mod tests {
         let broken = dir.path().join("Broken.vst3");
         std::fs::create_dir_all(broken.join("Contents")).unwrap();
         let err = binary_path(Os::MacOs, PluginFormat::Vst3, &broken).unwrap_err();
-        assert!(err.contains("Contents/MacOS/Broken"), "{err}");
+        let shown = broken.join("Contents/MacOS").join("Broken");
+        assert!(err.contains(&shown.display().to_string()), "{err}");
     }
 
     #[test]

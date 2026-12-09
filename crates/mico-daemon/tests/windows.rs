@@ -300,7 +300,8 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
     let (daemon, mut c, home) = start();
     // a player app: PowerShell playing a long tone to the default output
     let song = home.path().join("song.wav");
-    mico_testkit::wav::write_mono(&song, &sine(APP_HZ, APP_DB, 48_000 * 60)).unwrap();
+    // 16-bit PCM: SoundPlayer plays nothing else
+    mico_testkit::wav::write_mono_i16(&song, &sine(APP_HZ, APP_DB, 48_000 * 60)).unwrap();
     let script = format!(
         "$p = New-Object Media.SoundPlayer '{}'; $p.PlayLooping(); Start-Sleep 90",
         song.display()
