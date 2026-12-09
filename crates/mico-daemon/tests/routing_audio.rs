@@ -177,7 +177,10 @@ fn application_node_taps_only_the_selected_app_and_reconnects() {
     assert_eq!(application.name, "Selected Player");
     snapshot.graph.nodes.push(Node::new(
         "selected-player",
-        NodeKind::Application { application },
+        NodeKind::Application {
+            application,
+            exclusive: false,
+        },
     ));
     let mut graph = apply(&mut client, snapshot.graph);
     client
@@ -270,6 +273,115 @@ fn application_node_taps_only_the_selected_app_and_reconnects() {
     assert_eq!(routing(&mut client).graph, applied);
     let recording = stack.record("mico_mic", 1.3, false).unwrap();
     assert!(tone_db(&recording[0][24_000..], 750.0) < -75.0);
+}
+
+#[test]
+fn an_application_only_to_mico_leaves_the_speakers_and_comes_back() {
+    let options = StackOptions::default();
+    if std::env::var_os("MICO_SKIP_ITEST").is_some() || !AudioStack::available(options.kind) {
+        eprintln!("PipeWire tools not available; skipping integration test");
+        return;
+    }
+    let stack = AudioStack::start(options).expect("private PipeWire stack");
+    // the "speakers": a sink whose monitor we record
+    stack.null_sink("speakers").unwrap();
+    stack.set_default("audio.sink", "speakers").unwrap();
+    let cfg = "[audio]\nmic = 'none'\nmonitor = 'none'\n";
+    let bin = Path::new(env!("CARGO_BIN_EXE_micod-pipewire"));
+    let mut daemon = stack
+        .spawn_micod_with(bin, cfg, &[("MICO_PLUGIN_PATH_ONLY", "1")])
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut client = Client::connect(&daemon.socket, "exclusive-application").unwrap();
+    let file = stack.dir().join("player.wav");
+    mico_testkit::wav::write_mono(&file, &sine(750.0, -18.0, 48_000 * 60)).unwrap();
+    let mut player = stack
+        .cmd("pw-cat")
+        .args(["--playback", "--properties"])
+        .arg(r#"{ application.id = mico.test.player application.name = "Player" media.name = "Song" }"#)
+        .arg(&file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(5), || {
+        routing(&mut client)
+            .applications
+            .iter()
+            .any(|app| app.name == "Player")
+    }));
+    let mut snapshot = routing(&mut client);
+    let application = snapshot
+        .applications
+        .into_iter()
+        .find(|app| app.name == "Player")
+        .unwrap();
+    snapshot.graph.nodes.push(Node::new(
+        "player",
+        NodeKind::Application {
+            application,
+            exclusive: true,
+        },
+    ));
+    snapshot
+        .graph
+        .links
+        .push(Link::new("player-call", ("player", "out"), (CALL, "in")));
+    let graph = apply(&mut client, snapshot.graph);
+    let heard = |target: &str, sink: bool| {
+        let r = stack.record(target, 1.2, sink).unwrap();
+        tone_db(&r[0][24_000..], 750.0)
+    };
+    assert!(
+        wait_until(Duration::from_secs(5), || heard("speakers", true) < -60.0),
+        "the app still plays on the speakers\n{}",
+        daemon.log()
+    );
+    let call = heard("mico_mic", false);
+    assert!(
+        (-21.0..=-15.0).contains(&call),
+        "Mico Mic hears the app at {call:.1} dBFS\n{}",
+        daemon.log()
+    );
+    // Mico's own output is not offered as a device
+    let Response::Devices { devices } = client.request(Request::ListDevices).unwrap() else {
+        panic!("no devices")
+    };
+    assert!(
+        devices.iter().all(|d| d.name != "mico_app_sink"),
+        "{devices:?}"
+    );
+
+    // unchecked: back on the speakers, still on Mico Mic
+    let mut graph = graph;
+    if let NodeKind::Application { exclusive, .. } = &mut graph.node_mut("player").unwrap().kind {
+        *exclusive = false;
+    }
+    let graph = apply(&mut client, graph);
+    assert!(
+        wait_until(Duration::from_secs(5), || heard("speakers", true) > -24.0),
+        "the app did not come back to the speakers\n{}",
+        daemon.log()
+    );
+    assert!(heard("mico_mic", false) > -21.0);
+
+    // checked again, then Mico stops: the app comes back
+    let mut graph = graph;
+    if let NodeKind::Application { exclusive, .. } = &mut graph.node_mut("player").unwrap().kind {
+        *exclusive = true;
+    }
+    apply(&mut client, graph);
+    assert!(wait_until(Duration::from_secs(5), || heard(
+        "speakers", true
+    ) < -60.0));
+    client.request(Request::Shutdown).unwrap();
+    assert_eq!(daemon.wait_exit(Duration::from_secs(5)), Some(0));
+    assert!(
+        wait_until(Duration::from_secs(5), || heard("speakers", true) > -24.0),
+        "the app stayed away from the speakers after Mico stopped"
+    );
+    player.kill().unwrap();
+    player.wait().unwrap();
 }
 
 #[test]

@@ -204,7 +204,7 @@ impl State {
             BackendRequest::SetMonitor(s) => self.cfg.monitor = s,
             BackendRequest::SetMicChannelMode(m) => self.cfg.mic_channel_mode = m,
             BackendRequest::SetMicOpen(o) => self.cfg.mic_open = o,
-            BackendRequest::SetApplications(apps) => {
+            BackendRequest::SetApplications(apps, _exclusive) => {
                 if !apps.is_empty() {
                     tracing::warn!("application capture is not available on macOS yet");
                 }

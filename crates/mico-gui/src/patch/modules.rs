@@ -607,13 +607,37 @@ impl MicoApp {
                     }
                 });
             }
-            NodeKind::Application { application } => {
+            NodeKind::Application {
+                application,
+                exclusive,
+            } => {
                 ui.label(
                     RichText::new(application.display_name())
                         .size(11.0)
                         .color(theme::DIM),
                 );
                 self.port_meter(ui, graph, node, "out", true, "level");
+                // only where the sound server lets Mico take an app's audio away from its
+                // output (PipeWire); macOS will offer it with process taps
+                if cfg!(target_os = "linux") {
+                    let mut only = *exclusive;
+                    let r = ui.checkbox(&mut only, "Only to Mico").on_hover_text(
+                        "Take this app's sound away from your speakers or headphones: it \
+                             plays only into Mico. Unchecked, or when Mico stops, it plays \
+                             normally again.",
+                    );
+                    if r.changed() {
+                        let id = node.id.clone();
+                        let req = self.patch.edit(|g| {
+                            if let Some(NodeKind::Application { exclusive, .. }) =
+                                g.node_mut(&id).map(|n| &mut n.kind)
+                            {
+                                *exclusive = only;
+                            }
+                        });
+                        self.send(req);
+                    }
+                }
             }
             NodeKind::Plugin { .. } => {
                 if self.fx.effects.iter().any(|e| e.id == node.id) {

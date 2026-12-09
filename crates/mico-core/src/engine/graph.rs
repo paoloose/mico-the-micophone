@@ -513,7 +513,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: gain_slot(node),
                 });
             }
-            NodeKind::Application { application } => {
+            NodeKind::Application { application, .. } => {
                 let out = new_out!(0, "out");
                 applications.push((application.source_key(), out));
                 steps.push(Step::Scale {

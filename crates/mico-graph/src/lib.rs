@@ -81,8 +81,13 @@ pub enum NodeKind {
         #[serde(default, with = "db_or_null")]
         gain_db: f32,
     },
-    /// Stereo playback from a desktop application. Output `out`.
-    Application { application: Application },
+    /// Stereo playback from a desktop application. Output `out`. `exclusive`: the app plays
+    /// only into Mico, not to its usual output (where the platform allows it).
+    Application {
+        application: Application,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exclusive: bool,
+    },
     /// An effect or instrument plugin run by the effects host. Input `in` (and `sidechain`),
     /// output `out`; an instrument (`source`) has no audio input. A plugin that takes notes
     /// (`notes`) has a `notes` input.
@@ -676,7 +681,7 @@ impl Node {
 
     pub fn title(&self) -> &str {
         self.label.as_deref().unwrap_or_else(|| match &self.kind {
-            NodeKind::Application { application } => &application.name,
+            NodeKind::Application { application, .. } => &application.name,
             kind => kind.label(),
         })
     }
@@ -1165,7 +1170,7 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
     let count = |f: fn(&NodeKind) -> bool| g.nodes.iter().filter(|n| f(&n.kind)).count();
     for n in &g.nodes {
         match &n.kind {
-            NodeKind::Application { application }
+            NodeKind::Application { application, .. }
                 if application.id.trim().is_empty()
                     || application.id.len() > 512
                     || application.name.trim().is_empty() =>

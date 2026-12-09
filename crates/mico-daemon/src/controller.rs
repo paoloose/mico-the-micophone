@@ -333,6 +333,7 @@ impl Controller {
             mic_open: self.mic_open_policy(),
             make_default: a.make_default,
             application_sources: self.routing.application_sources(),
+            exclusive_applications: self.routing.exclusive_applications(),
             instance: format!("{}-{}", std::process::id(), ulid::Ulid::generate()),
             ..BackendConfig::default()
         }
@@ -1014,8 +1015,12 @@ impl Controller {
 
     /// Routing and effect requests (`routing.rs`), then the broadcasts they call for.
     fn routing_request(&mut self, rid: u64, req: &Request) -> ServerEnvelope {
-        let previous_applications =
-            matches!(req, Request::ApplyGraph { .. }).then(|| self.routing.application_sources());
+        let previous_applications = matches!(req, Request::ApplyGraph { .. }).then(|| {
+            (
+                self.routing.application_sources(),
+                self.routing.exclusive_applications(),
+            )
+        });
         let Some((reply, changed)) = crate::routing::request(
             &mut self.routing,
             rid,
@@ -1032,9 +1037,13 @@ impl Controller {
         if changed {
             self.mic_hold_changed();
             if let Some(previous) = previous_applications {
-                let applications = self.routing.application_sources();
+                let applications = (
+                    self.routing.application_sources(),
+                    self.routing.exclusive_applications(),
+                );
                 if applications != previous {
-                    self.backend_request(BackendRequest::SetApplications(applications));
+                    let (apps, exclusive) = applications;
+                    self.backend_request(BackendRequest::SetApplications(apps, exclusive));
                 }
             }
             let graph = self

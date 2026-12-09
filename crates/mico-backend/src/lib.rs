@@ -125,6 +125,9 @@ pub struct BackendConfig {
     pub mic_channel_mode: MicChannelMode,
     pub mic_open: MicOpen,
     pub application_sources: Vec<Application>,
+    /// Source keys ([`Application::source_key`]) of the applications that play only into
+    /// Mico: their usual output stops getting them while they are captured.
+    pub exclusive_applications: std::collections::BTreeSet<String>,
     /// Allow the virtual mic to become the system default input.
     pub make_default: bool,
     /// Unique id of this daemon instance, stored on every object Mico creates.
@@ -142,6 +145,7 @@ impl Default for BackendConfig {
             mic_channel_mode: MicChannelMode::MonoMix,
             mic_open: MicOpen::OnDemand,
             application_sources: Vec::new(),
+            exclusive_applications: Default::default(),
             make_default: false,
             instance: format!("pid-{}", std::process::id()),
         }
@@ -189,7 +193,8 @@ pub enum BackendRequest {
     SetMonitor(DeviceSelector),
     SetMicChannelMode(MicChannelMode),
     SetMicOpen(MicOpen),
-    SetApplications(Vec<Application>),
+    /// The applications to capture, and the source keys of those to take over entirely.
+    SetApplications(Vec<Application>, std::collections::BTreeSet<String>),
     /// Re-emit the device list and current state.
     Refresh,
     Shutdown,
