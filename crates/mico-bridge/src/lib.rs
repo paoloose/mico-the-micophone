@@ -10,6 +10,10 @@
 //! | 4  | shared memory ([`shm::Region`]): up to 16 stereo lanes and telemetry |
 //! | 5  | eventfd: "new audio in an input ring" ([`eventfd::EventFd`]) |
 //!
+//! On Windows the same three things are inherited handles: two pipes for the control channel
+//! ([`Control`]), a file mapping and an auto-reset event, named in `MICO_BRIDGE_HANDLES`
+//! ([`ENV_HANDLES`]).
+//!
 //! A **lane** is a stereo stream through an ordered list of plugin instances: one maximal
 //! serial run of plugin nodes of the routing graph. Instances are loaded once (`add`, keyed
 //! by the graph's node id) and placed into lanes (`lane`); an instance that moves to another
@@ -23,6 +27,7 @@
 //! The protocol is deliberately independent of plugin formats: a future "executable plugin"
 //! (for example a Python noise remover) only has to speak this protocol.
 
+pub mod control;
 pub mod eventfd;
 pub mod shm;
 
@@ -31,6 +36,7 @@ use std::collections::BTreeMap;
 use mico_ipc::PluginInfo;
 use serde::{Deserialize, Serialize};
 
+pub use control::Control;
 pub use eventfd::EventFd;
 pub use shm::Region;
 
@@ -41,6 +47,9 @@ pub const SHM_FD: i32 = 4;
 pub const WAKE_FD: i32 = 5;
 /// Set in the host's environment by the daemon; the value is [`API_VERSION`].
 pub const ENV_BRIDGE: &str = "MICO_BRIDGE";
+/// Windows: the inherited handles, as decimal numbers separated by commas: control read,
+/// control write, shared memory, wake-up event (Windows has no fixed descriptor numbers).
+pub const ENV_HANDLES: &str = "MICO_BRIDGE_HANDLES";
 
 /// Daemon → host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

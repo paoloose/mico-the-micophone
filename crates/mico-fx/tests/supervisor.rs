@@ -375,7 +375,14 @@ fn clap_plugin_state_survives_a_host_crash() {
 
     let pid = fx.host_pid().expect("a host");
     // SAFETY: the effects host this test started.
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL)
+    };
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .status();
     let start = Instant::now();
     while fx.host_pid().is_none_or(|p| p == pid)
         || fx

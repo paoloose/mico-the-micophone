@@ -13,8 +13,9 @@ pub mod picks;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use mico_bridge::shm::MAX_LANES;
 use mico_bridge::{
-    API_VERSION, Catalog, ENV_BRIDGE, EventFd, FromHost, Region, ToHost, decode, encode,
+    API_VERSION, Catalog, Control, ENV_BRIDGE, EventFd, FromHost, Region, ToHost, decode, encode,
 };
 use mico_core::fx::Processor;
 use mico_ipc::{EffectInfo, EffectMeters, EffectStatus, PluginInfo};
@@ -76,9 +77,51 @@ impl Effect {
     }
 }
 
+/// A host process just started, and the daemon's side of its control channel.
+struct Started {
+    child: Child,
+    control: Control,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+/// A job holding `child` that ends it when the job's last handle closes (when the daemon
+/// ends, however it ends).
+#[cfg(windows)]
+fn kill_on_close_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    // SAFETY: a fresh unnamed job; the limit structure is plain data, zeroed then set; the
+    // process handle is the child's own. Every result is checked.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return None;
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != 0
+            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0;
+        ok.then_some(job)
+    }
+}
+
 struct Host {
     child: Child,
-    writer: UnixStream,
+    writer: Control,
+    /// Windows: the job the host runs in; closing it (the daemon ending) ends the host.
+    #[cfg(windows)]
+    _job: Option<std::os::windows::io::OwnedHandle>,
     rx: mpsc::Receiver<Option<FromHost>>,
     started: Instant,
     last_beat: u64,
@@ -819,10 +862,6 @@ impl Fx {
     }
 
     fn spawn(&mut self) -> std::io::Result<()> {
-        let (ours, theirs) = UnixStream::pair()?;
-        let ctl = theirs.as_raw_fd();
-        let shm = self.region.fd().as_raw_fd();
-        let wake = self.wake.as_fd().as_raw_fd();
         let mut cmd = Command::new(&self.exe);
         cmd.env(ENV_BRIDGE, API_VERSION.to_string())
             .stdin(Stdio::null())
@@ -846,6 +885,63 @@ impl Fx {
         } else {
             cmd.env_remove("MICO_PLUGIN_STATE_DIR");
         }
+        let started = self.start_host(cmd)?;
+        let child = started.child;
+        let ours = started.control;
+        let reader = ours.try_clone()?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("mico-fx-ctl".into())
+            .spawn(move || {
+                for line in BufReader::new(reader).lines() {
+                    let Ok(line) = line else { break };
+                    match decode::<FromHost>(&line) {
+                        Ok(m) => {
+                            if tx.send(Some(m)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => tracing::warn!(error = %e, "bad message from effects host"),
+                    }
+                }
+                let _ = tx.send(None);
+            })?;
+        tracing::info!(pid = child.id(), "effects host started");
+        self.host = Some(Host {
+            child,
+            writer: ours,
+            #[cfg(windows)]
+            _job: started.job,
+            rx,
+            started: Instant::now(),
+            last_beat: self.region.heartbeat(),
+            stalled_since: None,
+        });
+        self.send(ToHost::Hello {
+            api: API_VERSION,
+            sample_rate: mico_core::ENGINE_RATE,
+            max_block: mico_core::MAX_BLOCK as u32,
+        });
+        self.send_transport();
+        for i in 0..self.effects.len() {
+            if let Some(m) = self.add_msg(i) {
+                self.effects[i].loading = true;
+                self.effects[i].status = EffectStatus::Starting;
+                self.send(m);
+            }
+        }
+        self.send_lanes(false);
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Starts the host process with the bridge on fds 3, 4 and 5.
+    #[cfg(unix)]
+    fn start_host(&self, mut cmd: Command) -> std::io::Result<Started> {
+        let (ours, theirs) = Control::pair()?;
+        let ctl = theirs.as_raw_fd();
+        let shm = self.region.fd().as_raw_fd();
+        let wake = self.wake.as_fd().as_raw_fd();
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             cmd.pre_exec(move || {
@@ -875,49 +971,58 @@ impl Fx {
         }
         let child = cmd.spawn()?;
         drop(theirs);
-        let reader = ours.try_clone()?;
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("mico-fx-ctl".into())
-            .spawn(move || {
-                for line in BufReader::new(reader).lines() {
-                    let Ok(line) = line else { break };
-                    match decode::<FromHost>(&line) {
-                        Ok(m) => {
-                            if tx.send(Some(m)).is_err() {
-                                return;
-                            }
-                        }
-                        Err(e) => tracing::warn!(error = %e, "bad message from effects host"),
-                    }
-                }
-                let _ = tx.send(None);
-            })?;
-        tracing::info!(pid = child.id(), "effects host started");
-        self.host = Some(Host {
+        Ok(Started {
             child,
-            writer: ours,
-            rx,
-            started: Instant::now(),
-            last_beat: self.region.heartbeat(),
-            stalled_since: None,
-        });
-        self.send(ToHost::Hello {
-            api: API_VERSION,
-            sample_rate: mico_core::ENGINE_RATE,
-            max_block: mico_core::MAX_BLOCK as u32,
-        });
-        self.send_transport();
-        for i in 0..self.effects.len() {
-            if let Some(m) = self.add_msg(i) {
-                self.effects[i].loading = true;
-                self.effects[i].status = EffectStatus::Starting;
-                self.send(m);
+            control: ours,
+        })
+    }
+
+    /// Starts the host process with the bridge as inherited handles, named in
+    /// `MICO_BRIDGE_HANDLES`, inside a job that ends it when the daemon ends.
+    #[cfg(windows)]
+    fn start_host(&self, mut cmd: Command) -> std::io::Result<Started> {
+        use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+        let (ours, theirs) = Control::pair()?;
+        let shared: [BorrowedHandle<'_>; 4] = [
+            theirs.read.as_handle(),
+            theirs.write.as_handle(),
+            self.region.handle(),
+            self.wake.as_handle(),
+        ];
+        let inherit = |on: bool| {
+            for h in shared {
+                // SAFETY: valid handles we hold; only the inherit flag changes.
+                unsafe {
+                    SetHandleInformation(h.as_raw_handle(), HANDLE_FLAG_INHERIT, u32::from(on))
+                };
             }
+        };
+        let numbers: Vec<String> = shared
+            .iter()
+            .map(|h| (h.as_raw_handle() as usize).to_string())
+            .collect();
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.env(mico_bridge::ENV_HANDLES, numbers.join(","))
+            .creation_flags(CREATE_NO_WINDOW);
+        // inheritable only while the host starts (another child started at this moment would
+        // inherit them too, and only hold them open)
+        inherit(true);
+        let child = cmd.spawn();
+        inherit(false);
+        let child = child?;
+        drop(theirs);
+        let job = kill_on_close_job(&child);
+        if job.is_none() {
+            tracing::warn!("effects host runs without a job: it may outlive a crashed daemon");
         }
-        self.send_lanes(false);
-        self.changed = true;
-        Ok(())
+        Ok(Started {
+            child,
+            control: ours,
+            job,
+        })
     }
 
     fn stop_host(&mut self) {

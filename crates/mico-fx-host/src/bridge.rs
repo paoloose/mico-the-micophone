@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -11,8 +9,7 @@ use std::time::Duration;
 
 use mico_bridge::shm::{FLAG_REALTIME, FLAG_RUNNING, MAX_EFFECTS, MAX_LANES};
 use mico_bridge::{
-    API_VERSION, CONTROL_FD, EventFd, FromHost, Region, SHM_FD, ToHost, WAKE_FD, decode, encode,
-    split_reference,
+    API_VERSION, Control, EventFd, FromHost, Region, ToHost, decode, encode, split_reference,
 };
 use mico_ipc::PluginFormat;
 
@@ -101,26 +98,58 @@ struct Entry {
     removed: bool,
 }
 
-fn send(w: &mut UnixStream, m: &FromHost) -> bool {
+fn send(w: &mut Control, m: &FromHost) -> bool {
     w.write_all(encode(m).as_bytes()).is_ok()
 }
 
-/// Runs the bridge until the daemon says goodbye or closes the control socket.
-pub fn run() -> Result<(), String> {
-    clap::mark_main_thread();
+/// The bridge the daemon passed: fds 3, 4 and 5.
+#[cfg(unix)]
+fn inherited() -> Result<(Control, std::os::fd::OwnedFd, EventFd), String> {
+    use mico_bridge::{CONTROL_FD, SHM_FD, WAKE_FD};
+    use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: the daemon passes these descriptors; we take ownership exactly once.
-    let (control, shm, wake) = unsafe {
+    unsafe {
         for fd in [CONTROL_FD, SHM_FD, WAKE_FD] {
             if libc::fcntl(fd, libc::F_GETFD) < 0 {
                 return Err(format!("fd {fd} is not open: start me through micod"));
             }
         }
-        (
-            UnixStream::from(OwnedFd::from_raw_fd(CONTROL_FD)),
+        Ok((
+            Control::from(OwnedFd::from_raw_fd(CONTROL_FD)),
             OwnedFd::from_raw_fd(SHM_FD),
             EventFd::from_fd(OwnedFd::from_raw_fd(WAKE_FD)),
-        )
+        ))
+    }
+}
+
+/// The bridge the daemon passed: the handles named in `MICO_BRIDGE_HANDLES`.
+#[cfg(windows)]
+fn inherited() -> Result<(Control, std::os::windows::io::OwnedHandle, EventFd), String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let list = std::env::var(mico_bridge::ENV_HANDLES)
+        .map_err(|_| "no bridge handles: start me through micod".to_string())?;
+    let numbers: Vec<usize> = list
+        .split(',')
+        .map(|n| n.trim().parse::<usize>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("bad bridge handles '{list}'"))?;
+    let [read, write, shm, wake] = numbers[..] else {
+        return Err(format!("bad bridge handles '{list}'"));
     };
+    // SAFETY: the daemon made these handles inheritable for us and named them; each is taken
+    // exactly once.
+    let own = |n: usize| unsafe { OwnedHandle::from_raw_handle(n as *mut std::ffi::c_void) };
+    Ok((
+        Control::from_handles(own(read), own(write)),
+        own(shm),
+        EventFd::from_handle(own(wake)),
+    ))
+}
+
+/// Runs the bridge until the daemon says goodbye or closes the control socket.
+pub fn run() -> Result<(), String> {
+    clap::mark_main_thread();
+    let (control, shm, wake) = inherited()?;
     let region = Arc::new(Region::open(shm).map_err(|e| e.to_string())?);
     let mut writer = control.try_clone().map_err(|e| e.to_string())?;
 

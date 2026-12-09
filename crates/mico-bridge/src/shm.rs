@@ -1,8 +1,8 @@
 //! The shared-memory region between the daemon's audio callback and the effects host.
 //!
 //! Layout v2 (all fields native-endian, the region is created by the daemon with
-//! `memfd_create`, or an unlinked POSIX shared memory object outside Linux, and inherited by
-//! the host as fd 4):
+//! `memfd_create`, an unlinked POSIX shared memory object on other Unix systems, or an
+//! unnamed file mapping on Windows, and inherited by the host as fd 4 or a handle):
 //!
 //! ```text
 //! offset 0     Header: magic, version, rate, lanes, ring size, telemetry length, then one
@@ -23,7 +23,10 @@
 //! with `Acquire` before touching the data.
 
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+#[cfg(windows)]
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"MICB");
@@ -114,7 +117,10 @@ pub const REGION_LEN: usize = RINGS_OFF + MAX_LANES * 3 * RING_BYTES;
 #[derive(Debug)]
 pub struct Region {
     ptr: *mut u8,
+    #[cfg(unix)]
     fd: OwnedFd,
+    #[cfg(windows)]
+    mapping: OwnedHandle,
 }
 
 // SAFETY: all shared state is accessed through atomics or through the SPSC ring protocol;
@@ -137,7 +143,7 @@ fn anonymous_memory() -> io::Result<OwnedFd> {
 
 /// A close-on-exec file descriptor for fresh shared memory: a POSIX shared memory object that
 /// is unlinked at once, so only inherited descriptors reach it.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn anonymous_memory() -> io::Result<OwnedFd> {
     use std::sync::atomic::AtomicUsize;
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +175,7 @@ fn anonymous_memory() -> io::Result<OwnedFd> {
 
 /// Magic and layout version at the start of a region. Mapped rather than read, because
 /// shared memory objects cannot be read with `pread` everywhere (macOS).
+#[cfg(unix)]
 fn read_head(fd: &OwnedFd) -> io::Result<[u32; 2]> {
     let len = std::mem::size_of::<[u32; 2]>();
     // SAFETY: a read-only mapping of the first bytes of a file at least that long, unmapped
@@ -191,6 +198,7 @@ fn read_head(fd: &OwnedFd) -> io::Result<[u32; 2]> {
     }
 }
 
+#[cfg(unix)]
 fn map(fd: &OwnedFd) -> io::Result<*mut u8> {
     // SAFETY: mapping a file descriptor we own; checked for MAP_FAILED.
     let p = unsafe {
@@ -209,6 +217,132 @@ fn map(fd: &OwnedFd) -> io::Result<*mut u8> {
     Ok(p.cast())
 }
 
+/// The checks a region passes before the host uses it: its header, then its size.
+fn check_head(head: [u32; 2], len: usize) -> io::Result<()> {
+    if head[0] != MAGIC || head[1] != LAYOUT_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "unsupported bridge layout (magic {:#x}, version {}; I speak {LAYOUT_VERSION})",
+                head[0], head[1]
+            ),
+        ));
+    }
+    if len < REGION_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bridge region too small",
+        ));
+    }
+    Ok(())
+}
+
+/// Windows: an unnamed file mapping backed by the page file. The handle is not inherited
+/// unless the spawner marks it.
+#[cfg(windows)]
+impl Region {
+    /// Creates a fresh region (daemon side).
+    pub fn create(sample_rate: u32) -> io::Result<Region> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READWRITE};
+        let len = REGION_LEN as u64;
+        // SAFETY: a page-file mapping without name or security attributes; checked.
+        let h = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_READWRITE,
+                (len >> 32) as u32,
+                len as u32,
+                std::ptr::null(),
+            )
+        };
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh handle we own.
+        let mapping = unsafe { OwnedHandle::from_raw_handle(h) };
+        let (ptr, _) = Self::map_view(&mapping)?;
+        let r = Region { ptr, mapping };
+        // SAFETY: the memory is fresh (zeroed by the system) and nobody else maps it yet.
+        unsafe {
+            let h = r.ptr.cast::<Header>();
+            (*h).magic = MAGIC;
+            (*h).version = LAYOUT_VERSION;
+            (*h).sample_rate = sample_rate;
+            (*h).lanes = MAX_LANES as u32;
+            (*h).ring_frames = RING_FRAMES as u32;
+            (*h).telemetry_len = TELEMETRY_LEN as u32;
+        }
+        Ok(r)
+    }
+
+    /// Maps the whole mapping; returns the view and its size.
+    fn map_view(mapping: &OwnedHandle) -> io::Result<(*mut u8, usize)> {
+        use windows_sys::Win32::System::Memory::{
+            FILE_MAP_ALL_ACCESS, MEMORY_BASIC_INFORMATION, MapViewOfFile, VirtualQuery,
+        };
+        // SAFETY: maps a mapping handle we hold (size 0: all of it); checked.
+        let view = unsafe { MapViewOfFile(mapping.as_raw_handle(), FILE_MAP_ALL_ACCESS, 0, 0, 0) };
+        if view.Value.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is valid; VirtualQuery fills it.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: querying our own view.
+        unsafe {
+            VirtualQuery(
+                view.Value,
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        Ok((view.Value.cast(), info.RegionSize))
+    }
+
+    /// Maps a region created by the daemon (host side) and checks its layout.
+    pub fn open(mapping: OwnedHandle) -> io::Result<Region> {
+        let (ptr, len) = Self::map_view(&mapping)?;
+        let r = Region { ptr, mapping };
+        if len < std::mem::size_of::<Header>() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bridge region too small",
+            ));
+        }
+        // SAFETY: the view is at least a Header long.
+        let head = unsafe { std::ptr::read(r.ptr.cast::<[u32; 2]>()) };
+        check_head(head, len)?;
+        let h = r.header();
+        if h.ring_frames as usize != RING_FRAMES || h.lanes as usize != MAX_LANES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported bridge geometry",
+            ));
+        }
+        Ok(r)
+    }
+
+    /// The mapping handle, for the spawner to pass to the host.
+    pub fn handle(&self) -> BorrowedHandle<'_> {
+        self.mapping.as_handle()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Region {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: unmapping exactly the view `map_view` mapped.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr.cast(),
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
 impl Region {
     /// Creates a fresh region (daemon side). The fd is close-on-exec; the spawner duplicates it
     /// into the child explicitly.
@@ -249,21 +383,7 @@ impl Region {
             ));
         }
         let head = read_head(&fd)?;
-        if head[0] != MAGIC || head[1] != LAYOUT_VERSION {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "unsupported bridge layout (magic {:#x}, version {}; I speak {LAYOUT_VERSION})",
-                    head[0], head[1]
-                ),
-            ));
-        }
-        if len < REGION_LEN {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "bridge region too small",
-            ));
-        }
+        check_head(head, len)?;
         let ptr = map(&fd)?;
         let r = Region { ptr, fd };
         let h = r.header();
@@ -276,13 +396,15 @@ impl Region {
         Ok(r)
     }
 
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+impl Region {
     fn header(&self) -> &Header {
         // SAFETY: the region is at least REGION_LEN bytes and starts with a Header.
         unsafe { &*self.ptr.cast::<Header>() }
-    }
-
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -380,6 +502,7 @@ impl Region {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Region {
     fn drop(&mut self) {
         // SAFETY: unmapping exactly what `map` mapped.
@@ -615,9 +738,15 @@ impl Ring<'_> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn dup(r: &Region) -> OwnedFd {
         // SAFETY: duplicating a valid fd.
         unsafe { OwnedFd::from_raw_fd(libc::dup(r.fd().as_raw_fd())) }
+    }
+
+    #[cfg(windows)]
+    fn dup(r: &Region) -> OwnedHandle {
+        r.handle().try_clone_to_owned().unwrap()
     }
 
     #[test]
@@ -653,10 +782,13 @@ mod tests {
 
     #[test]
     fn rejects_foreign_memory_and_v1_regions() {
-        let fd = anonymous_memory().unwrap();
-        // SAFETY: sizing our own fresh memory.
-        unsafe { libc::ftruncate(fd.as_raw_fd(), REGION_LEN as libc::off_t) };
-        assert!(Region::open(fd).is_err());
+        #[cfg(unix)]
+        {
+            let fd = anonymous_memory().unwrap();
+            // SAFETY: sizing our own fresh memory.
+            unsafe { libc::ftruncate(fd.as_raw_fd(), REGION_LEN as libc::off_t) };
+            assert!(Region::open(fd).is_err());
+        }
 
         // a v1 header (magic, version 1) is refused by version
         let a = Region::create(48_000).unwrap();
