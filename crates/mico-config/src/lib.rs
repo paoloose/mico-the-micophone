@@ -304,6 +304,9 @@ pub struct ClipEntry {
     pub hotkey: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// A favorite, and its place among the favorites (lower first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<u32>,
 }
 
 fn default_retrigger() -> String {
@@ -331,6 +334,7 @@ impl ClipEntry {
             board: default_board(),
             hotkey: None,
             color: None,
+            favorite: None,
         }
     }
 }

@@ -59,6 +59,7 @@ fn clip(bank: &str) -> ClipInfo {
         playing: false,
         preparing: None,
         streamed: true,
+        favorite: None,
     }
 }
 

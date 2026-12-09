@@ -489,3 +489,63 @@ fn pad_banks_and_emoji_survive_a_library_reopen() {
         .unwrap();
     assert!(reopened.list().iter().all(|clip| clip.bank.is_empty()));
 }
+
+#[test]
+fn favorites_keep_their_order_and_move_by_drag() {
+    use mico_ipc::BoardEdit;
+
+    let mut rig = Rig::new();
+    let ids: Vec<String> = ["a", "b", "c"].iter().map(|n| rig.import(n, 0.1)).collect();
+    let fav = |rig: &mut Rig, id: &str, on: bool| {
+        rig.sb
+            .update(
+                id,
+                ClipPatch {
+                    favorite: Some(on),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    for id in &ids {
+        fav(&mut rig, id, true);
+    }
+    let order = |sb: &Soundboard| {
+        let mut f: Vec<(u32, String)> = sb
+            .list()
+            .into_iter()
+            .filter_map(|c| Some((c.favorite?, c.name)))
+            .collect();
+        f.sort();
+        f.into_iter().map(|(_, n)| n).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&rig.sb), ["a", "b", "c"]);
+    // c before a, then b to the end
+    rig.sb
+        .edit_board(BoardEdit::MoveFavorite {
+            clip: ids[2].clone(),
+            before: Some(ids[0].clone()),
+        })
+        .unwrap();
+    rig.sb
+        .edit_board(BoardEdit::MoveFavorite {
+            clip: ids[1].clone(),
+            before: None,
+        })
+        .unwrap();
+    assert_eq!(order(&rig.sb), ["c", "a", "b"]);
+    // unmarking takes it out; marking again puts it last
+    fav(&mut rig, &ids[2], false);
+    fav(&mut rig, &ids[2], true);
+    let (reopened, _) =
+        Soundboard::open(&rig.paths, ImportOptions::default(), Box::new(|_, _| true));
+    assert_eq!(order(&reopened), ["a", "b", "c"]);
+    assert!(
+        rig.sb
+            .edit_board(BoardEdit::MoveFavorite {
+                clip: "nope".into(),
+                before: None,
+            })
+            .is_err()
+    );
+}

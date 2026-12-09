@@ -465,6 +465,7 @@ fn run(cli: Cli) -> Res<()> {
                 hotkey: opt(hotkey),
                 color: opt(color),
                 emoji: None,
+                favorite: None,
             };
             if let Response::Clip(info) = req(&mut c, Request::UpdateClip { clip, patch })? {
                 if json {
