@@ -79,7 +79,7 @@ jobs:
 
   release:
     name: Publish downloads
-    needs: [gallery, binaries, macos, windows]
+    needs: [gallery, binaries, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -95,19 +95,58 @@ jobs:
         with:
           name: mico-macos
           path: dist
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: mico-windows-x86_64
-          path: dist
       - name: Verify and publish the tagged release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          sha256sum -c SHA256SUMS-windows
           for f in mico-macos-*.dmg.sha256; do sha256sum -c "$f"; done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Mico $GITHUB_REF_NAME" --generate-notes --latest \
             mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS \
-            mico-macos-*.dmg mico-macos-*.dmg.sha256 +            mico-windows-x86_64-setup.exe SHA256SUMS-windows
+            mico-macos-*.dmg mico-macos-*.dmg.sha256
+
+  publish-windows:
+    needs: [release, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the USB product ID
+        id: usb
+        run: |
+          product_id=$(sed -n 's/^pub const PRODUCT_ID: u16 = 0x\([[:xdigit:]]\{4\}\);$/\1/p' crates/mico-usbip-mic/src/descriptors.rs)
+          if ! [[ "$product_id" =~ ^[[:xdigit:]]{4}$ ]]; then
+            echo "Could not read the USB product ID" >&2
+            exit 1
+          fi
+          if (( 16#$product_id >= 0x2000 )); then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "The Windows builds use a reserved USB product ID and remain CI artifacts."
+          fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: steps.usb.outputs.publish == 'true'
+        with:
+          name: mico-windows-x86_64
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: steps.usb.outputs.publish == 'true'
+        with:
+          name: mico-windows-arm64
+          path: dist
+      - name: Verify and attach the tested installers
+        if: steps.usb.outputs.publish == 'true'
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS-windows
+          sha256sum -c SHA256SUMS-windows-arm64
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" mico-windows-x86_64-setup.exe SHA256SUMS-windows mico-windows-arm64-setup.exe SHA256SUMS-windows-arm64
