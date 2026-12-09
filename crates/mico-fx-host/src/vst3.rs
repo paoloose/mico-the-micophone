@@ -1,19 +1,24 @@
 //! VST3 module discovery. Plugins are opened in the scanner subprocess.
 //!
-//! A module starts with `ModuleEntry` on Linux and `bundleEntry` (given a `CFBundleRef`) on
-//! macOS; the macOS path compiles but has not run yet.
+//! A module starts with `ModuleEntry` on Linux, `bundleEntry` (given a `CFBundleRef`) on
+//! macOS, and `InitDll` (optional) on Windows.
 
+#[cfg(unix)]
 use std::ffi::c_void;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use libloading::os::unix::Library;
+#[cfg(windows)]
+use libloading::os::windows::Library;
 use mico_ipc::{PluginFormat, PluginInfo};
 use vst3::ComPtr;
 use vst3::Steinberg::{
     IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, TUID, kResultOk,
 };
 
+#[cfg(unix)]
 type ModuleEntry = unsafe extern "C" fn(*mut c_void) -> bool;
 type ModuleExit = unsafe extern "C" fn() -> bool;
 type GetPluginFactory = unsafe extern "C" fn() -> *mut IPluginFactory;
@@ -30,8 +35,33 @@ struct Module {
     _bundle: mac::Bundle,
 }
 
+/// Windows modules without `ExitDll` have nothing to undo.
+#[cfg(windows)]
+unsafe extern "C" fn no_exit() -> bool {
+    true
+}
+
 impl Module {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    fn open(path: &Path) -> Result<Self, String> {
+        let binary = binary_path(path)?;
+        // SAFETY: as on Linux, in the isolated child; `InitDll` and `ExitDll` take nothing and
+        // return a bool, and both are optional.
+        unsafe {
+            let library = Library::new(&binary).map_err(|err| err.to_string())?;
+            if let Ok(init) = library.get::<unsafe extern "C" fn() -> bool>(b"InitDll")
+                && !init()
+            {
+                return Err("VST3 InitDll failed".into());
+            }
+            let exit: ModuleExit = library
+                .get::<ModuleExit>(b"ExitDll")
+                .map_or(no_exit as ModuleExit, |f| *f);
+            Ok(Self { library, exit })
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn open(path: &Path) -> Result<Self, String> {
         let binary = binary_path(path)?;
         // SAFETY: Loading native plugins is confined to a child process. These are
@@ -223,6 +253,10 @@ fn classes(factory: &ComPtr<IPluginFactory>, path: &Path) -> Vec<(PluginInfo, TU
 }
 
 mod controller;
+#[cfg(unix)]
+mod editor;
+#[cfg(windows)]
+#[path = "vst3/editor_windows.rs"]
 mod editor;
 mod processor;
 mod state;

@@ -1,3 +1,6 @@
+// The VST3 bindings' enums are signed on Windows and unsigned elsewhere: casts that convert
+// here do nothing there.
+#![cfg_attr(windows, allow(clippy::unnecessary_cast))]
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
@@ -24,21 +27,27 @@ use crate::effect::{Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE};
 use mico_ipc::PluginInfo;
 
 const BLOCK: usize = 256;
-/// Mico has no transport controls. Give tempo-synced plugins a continuous clock
-/// in the audio they process, with the tempo and meter set in Mico (the same for every
-/// instance).
-fn process_context(frame: i64) -> ProcessContext {
+/// The transport state every block reports: playing, with every time field valid.
+#[allow(clippy::unnecessary_cast)] // see the top of the file
+fn playing_state() -> u32 {
     use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::*;
-    let pos = crate::transport::at(frame);
-    // SAFETY: The binding is a C struct of numeric fields. Zero represents an
-    // unset value for the optional fields whose validity flags are omitted.
-    let mut context: ProcessContext = unsafe { std::mem::zeroed() };
-    context.state = kPlaying
+    (kPlaying
         | kContTimeValid
         | kProjectTimeMusicValid
         | kBarPositionValid
         | kTempoValid
-        | kTimeSigValid;
+        | kTimeSigValid) as u32
+}
+
+/// Mico has no transport controls. Give tempo-synced plugins a continuous clock
+/// in the audio they process, with the tempo and meter set in Mico (the same for every
+/// instance).
+fn process_context(frame: i64) -> ProcessContext {
+    let pos = crate::transport::at(frame);
+    // SAFETY: The binding is a C struct of numeric fields. Zero represents an
+    // unset value for the optional fields whose validity flags are omitted.
+    let mut context: ProcessContext = unsafe { std::mem::zeroed() };
+    context.state = playing_state();
     context.sampleRate = f64::from(SAMPLE_RATE);
     context.projectTimeSamples = frame;
     context.continousTimeSamples = frame;
