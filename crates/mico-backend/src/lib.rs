@@ -1,6 +1,6 @@
 //! Backend-independent pieces of the audio I/O layer.
 //!
-//! A backend (PipeWire or PulseAudio on Linux, Core Audio on macOS) owns three audio streams:
+//! A backend (PipeWire or PulseAudio on Linux, Core Audio on macOS, WASAPI on Windows) owns three audio streams:
 //!
 //! - **capture** from the real microphone → [`rt::CaptureSide`] pushes mono samples into a ring;
 //! - **source** published as the virtual microphone → its callback drives [`rt::TickSide`],
@@ -30,6 +30,8 @@ pub enum BackendKind {
     /// macOS.
     #[serde(rename = "coreaudio")]
     CoreAudio,
+    /// Windows.
+    Wasapi,
 }
 
 impl BackendKind {
@@ -38,6 +40,7 @@ impl BackendKind {
             BackendKind::PipeWire => "pipewire",
             BackendKind::Pulse => "pulse",
             BackendKind::CoreAudio => "coreaudio",
+            BackendKind::Wasapi => "wasapi",
         }
     }
 }

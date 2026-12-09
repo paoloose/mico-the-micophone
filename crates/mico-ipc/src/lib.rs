@@ -16,6 +16,7 @@
 
 pub mod client;
 pub mod fx;
+pub mod local;
 pub mod playback;
 pub mod routing;
 pub mod settings;
