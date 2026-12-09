@@ -124,21 +124,30 @@ pub fn run(kind: &OsStr, output: &Path, release: bool) -> anyhow::Result<()> {
         }
     }
     if cfg!(windows) {
-        // no sha256sum: PowerShell's Get-FileHash, written in sha256sum's format
-        let list: Vec<String> = files.iter().map(|f| format!("'{}'", f.display())).collect();
-        let script = format!(
-            "Get-FileHash -Algorithm SHA256 {} | ForEach-Object {{ \"$($_.Hash.ToLower())  $(Resolve-Path -Relative $_.Path)\" }}",
-            list.join(",")
-        );
-        let sums = Command::new("powershell")
-            .current_dir(output)
-            .args(["-NoProfile", "-Command", &script])
-            .output()?;
-        anyhow::ensure!(sums.status.success(), "could not hash build artifacts");
-        let text = String::from_utf8_lossy(&sums.stdout)
-            .replace(".\\", "")
-            .replace('\\', "/")
-            .replace("\r\n", "\n");
+        // no sha256sum: certutil prints each file's hash on the line after a heading
+        let mut text = String::new();
+        for f in &files {
+            let out = Command::new("certutil")
+                .arg("-hashfile")
+                .arg(output.join(f))
+                .arg("SHA256")
+                .output()?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let hash: String = stdout
+                .lines()
+                .nth(1)
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            anyhow::ensure!(
+                out.status.success() && hash.len() == 64,
+                "could not hash {}",
+                f.display()
+            );
+            let name = f.display().to_string().replace('\\', "/");
+            text.push_str(&format!("{}  {name}\n", hash.to_lowercase()));
+        }
         std::fs::write(output.join("SHA256SUMS"), text)?;
         println!("Mico build artifacts are in {}", output.display());
         return Ok(());
