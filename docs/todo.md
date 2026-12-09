@@ -86,7 +86,10 @@ counted. See `docs/development.md` for checking it on a Mac.
       (macOS 14+), since the driver only hears of the client that starts the device. Ring,
       clock, client counting and the property table are unit-tested; the property codes are
       checked against Apple's constants at compile time.
-- [ ] Application capture through Core Audio process taps (macOS 14.4+).
+- [x] Application capture through Core Audio process taps (macOS 14.2+), with Only to Mico
+  (muted taps).
+- [ ] Windows: application capture through WASAPI process loopback, sharing
+  `mico_backend::apps` (processes grouped into apps) with macOS.
 - [x] Plugins: macOS folders and bundles for VST3, CLAP, LV2 and LADSPA (`bundle.rs`, tested
       with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv built into
       Mico.app (`scripts/macos/build-lilv.sh`); RNNoise bundled; picks download per platform.

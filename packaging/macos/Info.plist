@@ -26,5 +26,7 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Mico mixes your microphone with sounds and effects into Mico Mic.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Mico records the apps you add to the patch, to share their sound through Mico Mic.</string>
 </dict>
 </plist>

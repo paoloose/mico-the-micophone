@@ -12,6 +12,7 @@
 //! creates new rings through [`rt::TickControl`], and the old ring halves come back to the
 //! control thread to be freed there.
 
+pub mod apps;
 pub mod detect;
 pub mod jitter;
 pub mod rt;
