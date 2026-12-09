@@ -12,7 +12,9 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $key = Join-Path $Out "lilv-$lilv-x64"
 $dll = Join-Path $key 'lilv-0.dll'
-if (Test-Path $dll) { Write-Output $dll; return }
+$versions = [ordered]@{ lilv = $lilv; serd = $serd; sord = $sord; sratom = $sratom; zix = $zix; lv2 = $lv2 }
+$missingNotices = $versions.Keys | Where-Object { -not (Test-Path (Join-Path $key "$_-COPYING")) }
+if ((Test-Path $dll) -and -not $missingNotices) { Write-Output $dll; return }
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "mico-lilv-$PID"
 New-Item -ItemType Directory -Force $work | Out-Null
@@ -75,7 +77,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'linking lilv failed' }
     New-Item -ItemType Directory -Force $key | Out-Null
     Copy-Item "$work\lilv-0.dll" $dll
-    Copy-Item "$l\COPYING" (Join-Path $key 'lilv-COPYING')
+    foreach ($name in $versions.Keys) {
+        Copy-Item "$work\$name-$($versions[$name])\COPYING" (Join-Path $key "$name-COPYING")
+    }
     Write-Output $dll
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
