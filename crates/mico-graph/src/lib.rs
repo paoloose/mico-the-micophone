@@ -81,6 +81,14 @@ pub enum NodeKind {
         #[serde(default, with = "db_or_null")]
         gain_db: f32,
     },
+    /// Plays its clips one after another, like a music player: a board ([`NodeKind::is_board`])
+    /// whose clips are its playlist, in library order. Output `out`.
+    Player {
+        #[serde(default, with = "db_or_null")]
+        gain_db: f32,
+        #[serde(flatten)]
+        settings: PlayerSettings,
+    },
     /// Stereo playback from a desktop application. Output `out`. `exclusive`: the app plays
     /// only into Mico, not to its usual output (where the platform allows it).
     Application {
@@ -224,6 +232,44 @@ pub struct ModTarget {
     pub max: f32,
 }
 
+/// How a Player goes on at the end of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    /// Stops after the last track.
+    #[default]
+    Off,
+    /// Starts again from the first.
+    All,
+    /// Plays the same track again.
+    One,
+}
+
+/// A Player's playback settings. Live: changing them never touches the sound already playing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayerSettings {
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    /// The next track starts this long before the current one ends, which fades out (0: one
+    /// after the other).
+    pub crossfade_secs: f32,
+}
+
+impl PlayerSettings {
+    pub const MAX_CROSSFADE_SECS: f32 = 12.0;
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            repeat: Repeat::All,
+            shuffle: false,
+            crossfade_secs: 0.0,
+        }
+    }
+}
+
 /// What a Meter shows. A live setting: changing it never touches the sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -354,6 +400,18 @@ impl NodeKind {
         Self::Soundboard { gain_db: 0.0 }
     }
 
+    pub fn player() -> Self {
+        Self::Player {
+            gain_db: 0.0,
+            settings: PlayerSettings::default(),
+        }
+    }
+
+    /// Clips play out of it: a Soundboard or a Player.
+    pub fn is_board(&self) -> bool {
+        matches!(self, NodeKind::Soundboard { .. } | NodeKind::Player { .. })
+    }
+
     pub const fn mico_mic() -> Self {
         Self::MicoMic { gain_db: 0.0 }
     }
@@ -386,6 +444,7 @@ impl NodeKind {
         match self {
             NodeKind::Microphone { .. } => "Microphone",
             NodeKind::Soundboard { .. } => "Soundboard",
+            NodeKind::Player { .. } => "Player",
             NodeKind::Application { .. } => "Application",
             NodeKind::Plugin { .. } => "Plugin",
             NodeKind::Mix => "Mixer",
@@ -408,6 +467,7 @@ impl NodeKind {
         match self {
             NodeKind::Microphone { .. } => MIC,
             NodeKind::Soundboard { .. } => BOARD,
+            NodeKind::Player { .. } => "player",
             NodeKind::Application { .. } => "app",
             NodeKind::Plugin { .. } => "plugin",
             NodeKind::Mix => "mix",
@@ -430,7 +490,7 @@ impl NodeKind {
             NodeKind::Microphone { .. } | NodeKind::Application { .. } | NodeKind::Keyboard => {
                 Group::Inputs
             }
-            NodeKind::Soundboard { .. } => Group::Sources,
+            NodeKind::Soundboard { .. } | NodeKind::Player { .. } => Group::Sources,
             NodeKind::Plugin { .. } if self.is_plugin_source() => Group::Sources,
             NodeKind::Plugin { .. } | NodeKind::Vocoder { .. } => Group::Effects,
             NodeKind::Mix
@@ -473,6 +533,7 @@ impl NodeKind {
         match *self {
             NodeKind::Microphone { gain_db }
             | NodeKind::Soundboard { gain_db }
+            | NodeKind::Player { gain_db, .. }
             | NodeKind::Gain { gain_db }
             | NodeKind::MicoMic { gain_db }
             | NodeKind::Output { gain_db } => Some(gain_db),
@@ -485,6 +546,7 @@ impl NodeKind {
         match self {
             NodeKind::Microphone { gain_db }
             | NodeKind::Soundboard { gain_db }
+            | NodeKind::Player { gain_db, .. }
             | NodeKind::Gain { gain_db }
             | NodeKind::MicoMic { gain_db }
             | NodeKind::Output { gain_db } => {
@@ -513,6 +575,7 @@ impl NodeKind {
         match self {
             NodeKind::Microphone { .. }
             | NodeKind::Soundboard { .. }
+            | NodeKind::Player { .. }
             | NodeKind::Application { .. }
             | NodeKind::Keyboard
             | NodeKind::Lfo { .. }
@@ -577,6 +640,7 @@ impl NodeKind {
                 multi: true,
             }],
             NodeKind::Soundboard { .. }
+            | NodeKind::Player { .. }
             | NodeKind::Plugin { .. }
             | NodeKind::Mix
             | NodeKind::Add
@@ -843,11 +907,9 @@ impl Graph {
             .filter(|n| matches!(n.kind, NodeKind::Plugin { .. }))
     }
 
-    /// Soundboard nodes in graph order.
+    /// Soundboard and Player nodes (what clips play out of) in graph order.
     pub fn boards(&self) -> impl Iterator<Item = &Node> {
-        self.nodes
-            .iter()
-            .filter(|n| matches!(n.kind, NodeKind::Soundboard { .. }))
+        self.nodes.iter().filter(|n| n.kind.is_board())
     }
 
     /// An unused link id (`link-<n>`).
@@ -965,6 +1027,7 @@ impl Graph {
                 NodeKind::Pan { pan } => *pan = 0.0,
                 NodeKind::Note { text } => text.clear(),
                 NodeKind::Meter { view } => *view = MeterView::Levels,
+                NodeKind::Player { settings, .. } => *settings = PlayerSettings::default(),
                 _ => {}
             }
         }
@@ -1320,7 +1383,7 @@ pub fn validate(g: &Graph) -> Vec<Problem> {
             MAX_APPLICATIONS,
             "application nodes",
         ),
-        (g.boards().count(), MAX_BOARDS, "soundboards"),
+        (g.boards().count(), MAX_BOARDS, "soundboards and players"),
         (
             count(|k| {
                 matches!(

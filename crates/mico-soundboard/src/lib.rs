@@ -705,16 +705,23 @@ impl Soundboard {
     /// Copies `path` into the clips folder, adds it to the library and starts loading it.
     /// Returns the new clip's id; [`Soundboard::finish_import`] completes it once loaded.
     pub fn import(&mut self, path: &str, name: Option<String>) -> Result<String, Error> {
-        self.import_to_bank(path, name, "")
+        self.import_to_bank(path, name, "", None)
     }
 
+    /// Imports a file into `bank` of `board` (the default board when `None`).
     pub fn import_to_bank(
         &mut self,
         path: &str,
         name: Option<String>,
         bank: &str,
+        board: Option<&str>,
     ) -> Result<String, Error> {
         self.require_bank(bank)?;
+        if let Some(b) = board
+            && !valid_board_id(b)
+        {
+            return Err(Error::BadRequest(format!("'{b}' is not a board id")));
+        }
         if !self.writable {
             return Err(Error::BadRequest("clip library is read-only".into()));
         }
@@ -735,6 +742,9 @@ impl Soundboard {
             .to_lowercase();
         let mut entry = ClipEntry::new(name, String::new());
         entry.bank = bank.into();
+        if let Some(b) = board {
+            entry.board = b.into();
+        }
         entry.file = format!("{}.{}", entry.id, ext);
         let id = entry.id.clone();
         self.library.clips.push(entry);
@@ -916,12 +926,7 @@ impl Soundboard {
             e.retrigger = retrigger_str(r).into();
         }
         if let Some(b) = p.board {
-            if b.is_empty()
-                || b.len() > 64
-                || !b
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+            if !valid_board_id(&b) {
                 return Err(Error::BadRequest(format!("'{b}' is not a board id")));
             }
             e.board = b;
@@ -984,4 +989,12 @@ impl Soundboard {
     pub fn engine_restarted(&mut self) {
         self.playing.clear();
     }
+}
+
+/// A Soundboard or Player node id a clip may name.
+fn valid_board_id(b: &str) -> bool {
+    !b.is_empty()
+        && b.len() <= 64
+        && b.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }

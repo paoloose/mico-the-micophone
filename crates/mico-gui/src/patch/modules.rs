@@ -550,6 +550,7 @@ impl MicoApp {
     fn module_body(&mut self, ui: &mut Ui, graph: &Graph, node: &Node) {
         match &node.kind {
             NodeKind::Add => {}
+            NodeKind::Player { .. } => self.player_body(ui, graph, node),
             NodeKind::Keyboard => self.keyboard_body(ui, node),
             NodeKind::Lfo { .. } | NodeKind::Follower { .. } => {
                 self.modulator_body(ui, graph, node)

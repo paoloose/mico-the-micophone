@@ -160,10 +160,8 @@ impl Slots {
     pub fn assign(&mut self, g: &Graph) -> Vec<String> {
         self.gains
             .retain(|id, _| g.node(id).is_some_and(|n| node_gain(n).is_some()));
-        self.boards.retain(|id, _| {
-            g.node(id)
-                .is_some_and(|n| matches!(n.kind, NodeKind::Soundboard { .. }))
-        });
+        self.boards
+            .retain(|id, _| g.node(id).is_some_and(|n| n.kind.is_board()));
         let mut fresh = Vec::new();
         for n in &g.nodes {
             if node_gain(n).is_some() && !self.gains.contains_key(&n.id) {
@@ -173,7 +171,7 @@ impl Slots {
                     fresh.push(n.id.clone());
                 }
             }
-            if matches!(n.kind, NodeKind::Soundboard { .. }) && !self.boards.contains_key(&n.id) {
+            if n.kind.is_board() && !self.boards.contains_key(&n.id) {
                 let used: std::collections::BTreeSet<u8> = self.boards.values().copied().collect();
                 if let Some(free) = (0..MAX_BOARDS as u8).find(|s| !used.contains(s)) {
                     self.boards.insert(n.id.clone(), free);
@@ -498,7 +496,7 @@ pub fn compile(g: &Graph, plans: &[LanePlan], slots: &Slots) -> Result<CompiledG
                     gain: gain_slot(node),
                 });
             }
-            NodeKind::Soundboard { .. } => {
+            NodeKind::Soundboard { .. } | NodeKind::Player { .. } => {
                 let src = match slots.board(&node.id) {
                     Some(b) => {
                         board_mask |= 1 << b;

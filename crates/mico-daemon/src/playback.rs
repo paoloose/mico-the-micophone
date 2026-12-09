@@ -293,6 +293,24 @@ impl Controller {
         gain_db: Option<f32>,
         board: Option<&str>,
     ) -> ServerEnvelope {
+        match self.start_playback(clip, gain_db, board) {
+            Ok(playback) => ServerEnvelope::ok(rid, Response::Played { playback }),
+            Err(e) => clip_error(rid, e),
+        }
+    }
+
+    /// The state of instance `id`, while it exists.
+    pub(super) fn playback_info(&self, id: PlaybackId) -> Option<PlaybackInfo> {
+        self.playbacks.items.get(&id).map(|i| i.info(id))
+    }
+
+    /// Starts an instance of `clip`: its id, or `None` when a toggle clip was stopped instead.
+    pub(super) fn start_playback(
+        &mut self,
+        clip: &str,
+        gain_db: Option<f32>,
+        board: Option<&str>,
+    ) -> Result<Option<PlaybackId>, mico_soundboard::Error> {
         let id = self.playbacks.allocate();
         let playbacks = &self.playbacks;
         let r = self
@@ -304,7 +322,7 @@ impl Controller {
             Ok(PlayOutcome::Started(s)) => {
                 self.playbacks.started(id, s);
                 self.broadcast_playbacks();
-                ServerEnvelope::ok(rid, Response::Played { playback: Some(id) })
+                Ok(Some(id))
             }
             Ok(PlayOutcome::Toggled(clip)) => {
                 let key = self.playbacks.items.values().find(|i| i.clip == clip);
@@ -313,9 +331,9 @@ impl Controller {
                 {
                     self.broadcast_playbacks();
                 }
-                ServerEnvelope::ok(rid, Response::Played { playback: None })
+                Ok(None)
             }
-            Err(e) => clip_error(rid, e),
+            Err(e) => Err(e),
         }
     }
 

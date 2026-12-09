@@ -224,6 +224,9 @@ pub enum Request {
     ImportToBank {
         path: String,
         bank: String,
+        /// The Soundboard or Player it goes to (the default board when absent). Since 2.2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
     },
 
     /// Copies the file into the library.
@@ -231,6 +234,9 @@ pub enum Request {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The Soundboard or Player it goes to (the default board when absent). Since 2.2.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
     },
     UpdateClip {
         clip: String,
@@ -258,6 +264,12 @@ pub enum Request {
     /// A loaded clip's waveform overview. Since 2.1.
     Waveform {
         clip: String,
+    },
+    /// Controls Player node `player`: what it plays next. Since 2.2.
+    Player {
+        player: String,
+        #[serde(flatten)]
+        action: PlayerAction,
     },
     /// A live change to one playback instance.
     Transport {
@@ -716,6 +728,10 @@ pub enum Event {
     Positions {
         positions: Vec<Position>,
     },
+    /// What each Player plays now (Topic::Voices), after any change. Since 2.2.
+    Players {
+        players: std::collections::BTreeMap<String, PlayerStatus>,
+    },
     /// A clip is being prepared (long files).
     ImportProgress {
         clip: String,
@@ -726,6 +742,33 @@ pub enum Event {
     /// Any event type this client does not know about.
     #[serde(other)]
     Unknown,
+}
+
+/// What a Player is told to do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PlayerAction {
+    /// Plays `clip` (one of its tracks) from the start, or, without one, resumes what is
+    /// paused or starts the first track.
+    Play {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+    },
+    Pause,
+    Stop,
+    Next,
+    /// The start of this track, or the one before when it has barely started.
+    Previous,
+}
+
+/// What a Player plays: its track and that playback instance (see `playbacks` for where it
+/// is), or nothing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PlayerStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<PlaybackId>,
 }
 
 /// A client → daemon line.
@@ -918,6 +961,7 @@ mod tests {
         roundtrip_req(Request::ImportClip {
             path: "/x.wav".into(),
             name: None,
+            board: None,
         });
         roundtrip_req(Request::Subscribe {
             topics: vec![Topic::Meters, Topic::State],
