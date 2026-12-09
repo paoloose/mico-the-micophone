@@ -17,8 +17,21 @@ fn macos() -> bool {
     std::env::var("CARGO_BUILD_TARGET").map_or(cfg!(target_os = "macos"), |t| t.contains("apple"))
 }
 
+/// Whether the build is for Windows.
+fn windows() -> bool {
+    std::env::var("CARGO_BUILD_TARGET").map_or(cfg!(windows), |t| t.contains("windows"))
+}
+
 fn app_binaries() -> &'static [&'static str] {
-    if macos() {
+    if windows() {
+        &[
+            "mico.exe",
+            "mico-gui.exe",
+            "micod.exe",
+            "micod-wasapi.exe",
+            "mico-fx-host.exe",
+        ]
+    } else if macos() {
         &[
             "mico",
             "mico-gui",
@@ -38,6 +51,11 @@ fn app_binaries() -> &'static [&'static str] {
 }
 
 fn library(stem: &str) -> String {
+    if windows() {
+        // Windows libraries have no "lib" prefix
+        let stem = stem.strip_prefix("lib").unwrap_or(stem);
+        return format!("{stem}.dll");
+    }
     format!("{stem}.{}", if macos() { "dylib" } else { "so" })
 }
 
@@ -104,6 +122,26 @@ pub fn run(kind: &OsStr, output: &Path, release: bool) -> anyhow::Result<()> {
             )?;
             files.push(name);
         }
+    }
+    if cfg!(windows) {
+        // no sha256sum: PowerShell's Get-FileHash, written in sha256sum's format
+        let list: Vec<String> = files.iter().map(|f| format!("'{}'", f.display())).collect();
+        let script = format!(
+            "Get-FileHash -Algorithm SHA256 {} | ForEach-Object {{ \"$($_.Hash.ToLower())  $(Resolve-Path -Relative $_.Path)\" }}",
+            list.join(",")
+        );
+        let sums = Command::new("powershell")
+            .current_dir(output)
+            .args(["-NoProfile", "-Command", &script])
+            .output()?;
+        anyhow::ensure!(sums.status.success(), "could not hash build artifacts");
+        let text = String::from_utf8_lossy(&sums.stdout)
+            .replace(".\\", "")
+            .replace('\\', "/")
+            .replace("\r\n", "\n");
+        std::fs::write(output.join("SHA256SUMS"), text)?;
+        println!("Mico build artifacts are in {}", output.display());
+        return Ok(());
     }
     let mut hash = if cfg!(target_os = "macos") {
         let mut c = Command::new("shasum");

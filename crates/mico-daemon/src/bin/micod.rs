@@ -3,6 +3,9 @@
 //! `micod-wasapi` on Windows, where it starts the variant and waits for it). It links no audio
 //! library, so it runs even where one of them is missing.
 
+// no console window when it starts at sign-in (output still reaches a parent that reads it)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};

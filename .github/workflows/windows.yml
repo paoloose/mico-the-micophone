@@ -102,3 +102,47 @@ jobs:
           Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-30) } -MaxEvents 80 |
             Where-Object { $_.ProviderName -match 'usbip|Kernel-PnP|UserPnp|Audio|CodeIntegrity|DriverFrameworks' } |
             Format-List TimeCreated, ProviderName, Id, Message
+
+  # the installer: built, installed silently on the runner, and the installed Mico run
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the installer
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mico-windows-x86_64
+          path: dist/
+      - name: Start the Windows Audio service
+        shell: pwsh
+        run: |
+          Set-Service AudioEndpointBuilder -StartupType Automatic
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service AudioEndpointBuilder, Audiosrv
+      - name: Install silently and run the installed Mico
+        shell: pwsh
+        run: |
+          $p = Start-Process -Wait -PassThru dist\mico-windows-x86_64-setup.exe `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', '/LOG=install.log'
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "setup exited with $($p.ExitCode)" }
+          $mico = 'C:\Program Files\Mico\mico.exe'
+          & $mico --version
+          if (-not (Test-Path 'C:\Program Files\USBip\usbip.exe')) { throw 'usbip-win2 was not installed' }
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Mico
+          & $mico daemon start
+          & $mico status
+          if ($LASTEXITCODE -ne 0) { throw 'mico status failed' }
+          & $mico daemon stop
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          $u = Get-ChildItem 'C:\Program Files\Mico\unins*.exe' | Select-Object -First 1
+          $p = Start-Process -Wait -PassThru $u.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
+          if (Test-Path 'C:\Program Files\Mico\mico.exe') { throw 'Mico is still installed' }
