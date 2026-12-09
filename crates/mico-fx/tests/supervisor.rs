@@ -43,17 +43,16 @@ fn env() -> &'static Env {
         let dir = std::env::temp_dir().join(format!("mico-fx-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lib = |name: &str| {
-            let ext = if cfg!(target_os = "macos") {
-                "dylib"
-            } else {
-                "so"
-            };
-            target.join(format!("debug/lib{name}.{ext}"))
+            use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+            target.join(format!("debug/{DLL_PREFIX}{name}{DLL_SUFFIX}"))
         };
         std::fs::copy(lib("mico_fx_testplugins"), dir.join("mico-tests.clap")).unwrap();
         std::fs::copy(lib("mico_delay"), dir.join("mico-delay.clap")).unwrap();
         Env {
-            exe: target.join("debug/mico-fx-host"),
+            exe: target.join(format!(
+                "debug/mico-fx-host{}",
+                std::env::consts::EXE_SUFFIX
+            )),
             dir,
         }
     })

@@ -31,7 +31,7 @@ jobs:
       - name: Lints
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   # attaches Mico's USB device to the runner: the proof, then the real daemon
   devices:
