@@ -30,6 +30,13 @@ fn lv2_gain_with_atom_port() {
     .unwrap();
     // SAFETY: set before any thread of this test binary uses lilv.
     unsafe { std::env::set_var("LV2_PATH", dir.path()) };
+    // lilv's C runtime on Windows keeps the environment it started with and never sees
+    // LV2_PATH set now: give the folder as one of Mico's own, loaded bundle by bundle
+    #[cfg(windows)]
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("MICO_PLUGIN_PATH", dir.path())
+    };
     if let Err(e) = lv2::available() {
         eprintln!("skipping: {e}");
         return;
