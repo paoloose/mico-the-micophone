@@ -6,15 +6,20 @@ name: Windows
 
 on:
   push:
+    branches: ['**']
     paths:
+      - 'Cargo.toml'
       - 'crates/**'
       - 'plugins/**'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/**'
       - 'packaging/**'
       - 'xtask/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -63,24 +68,9 @@ jobs:
         run: |
           Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber, WindowsEditionId | Format-List
 
-      - name: Start the Windows Audio service
+      - name: Prepare Windows audio on the runner
         shell: pwsh
-        run: |
-          Set-Service AudioEndpointBuilder -StartupType Automatic
-          Set-Service Audiosrv -StartupType Automatic
-          Start-Service AudioEndpointBuilder
-          Start-Service Audiosrv
-          Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize
-
-      - name: Let desktop apps use microphones
-        # Windows' privacy switch; off on the runners, so recording is "access denied"
-        shell: pwsh
-        run: |
-          $store = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
-          foreach ($key in "HKLM:\$store", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
-            New-Item -Path $key -Force | Out-Null
-            Set-ItemProperty -Path $key -Name Value -Value Allow
-          }
+        run: ./scripts/windows/setup-ci-audio.ps1
 
       - name: Install usbip-win2
         shell: pwsh
@@ -128,18 +118,13 @@ jobs:
           persist-credentials: false
       - name: Build the installer
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Out dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mico-windows-x86_64
-          path: dist/
-      - name: Start the Windows Audio service
-        shell: pwsh
         run: |
-          Set-Service AudioEndpointBuilder -StartupType Automatic
-          Set-Service Audiosrv -StartupType Automatic
-          Start-Service AudioEndpointBuilder, Audiosrv
-      - name: Install silently and run the installed Mico
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:RELEASE_TAG = $env:GITHUB_REF_NAME }
+          ./scripts/package-windows.ps1 -Out dist
+      - name: Prepare Windows audio on the runner
+        shell: pwsh
+        run: ./scripts/windows/setup-ci-audio.ps1
+      - name: Install silently
         shell: pwsh
         run: |
           $p = Start-Process -Wait -PassThru dist\mico-windows-x86_64-setup.exe `
@@ -147,12 +132,14 @@ jobs:
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "setup exited with $($p.ExitCode)" }
           $mico = 'C:\Program Files\Mico\mico.exe'
           & $mico --version
+          if ($LASTEXITCODE -ne 0) { throw 'mico --version failed' }
           if (-not (Test-Path 'C:\Program Files\USBip\usbip.exe')) { throw 'usbip-win2 was not installed' }
           Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Mico
-          & $mico daemon start
-          & $mico status
-          if ($LASTEXITCODE -ne 0) { throw 'mico status failed' }
-          & $mico daemon stop
+      - name: Record a clip from the installed Mico Mic
+        env:
+          MICO_WINDOWS_E2E: '1'
+          MICO_BIN_DIR: 'C:\Program Files\Mico'
+        run: cargo test --locked -p mico-daemon --test windows a_clip_reaches_an_app_recording_mico_mic -- --exact --nocapture
       - name: Uninstall
         shell: pwsh
         run: |
@@ -160,3 +147,10 @@ jobs:
           $p = Start-Process -Wait -PassThru $u.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
           if ($p.ExitCode -ne 0) { throw "uninstall exited with $($p.ExitCode)" }
           if (Test-Path 'C:\Program Files\Mico\mico.exe') { throw 'Mico is still installed' }
+          $startup = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+          if ($startup.Mico) { throw 'Mico is still configured to start at sign-in' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mico-windows-x86_64
+          path: dist/
+          if-no-files-found: error

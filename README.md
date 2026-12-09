@@ -26,8 +26,10 @@ Published binaries are built on Debian 12 (glibc 2.36). The portable directory a
 the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
-**Windows (preview, Windows 10 2004 or later, x64)**: run `mico-windows-x86_64-setup.exe`
-from the release. It installs Mico and, if needed, the free
+**Windows (preview, Windows 11 on an x64 PC)**: run `mico-windows-x86_64-setup.exe`
+from a release that lists the Windows installer. For preview testing, use the
+`mico-windows-x86_64` artifact from a passing [Windows CI run](https://github.com/paoloose/mico-the-micophone/actions/workflows/windows.yml).
+It installs Mico and, if needed, the free
 [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver package, which Microsoft signed:
 Mico Mic appears as a USB microphone, with no driver of Mico's own and nothing to turn off in
 Windows' security settings. Installing needs an administrator once, and USB devices pause for
@@ -163,10 +165,10 @@ On macOS (14.2 or later) Mico records apps through Core Audio process taps; the 
 macOS asks to allow Mico to record **System Audio** (Privacy & Security). An app counts with
 its helpers (a browser's tabs play from helper processes), and is listed while it plays.
 
-On Windows Mico records apps with process loopback (Windows 10 build 20348 or later; Windows
-11). An app counts with its helper processes. **Only to Mico** sends the app to **Speakers
-(Mico)**, a speaker that plays nothing, through the same per-app setting as Windows' Volume
-mixer; unchecked, or when Mico stops, the app goes back to where it played before.
+On Windows Mico records apps and their helper processes with process loopback (Windows build
+20348 or later). **Only to Mico** sends an app to **Speakers (Mico)** while capture is running.
+Mico restores the app's Windows Volume Mixer settings when capture stops or you uncheck the
+option. After a crash, Mico retries restoration when it next sees the app.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.

@@ -17,10 +17,11 @@ DefaultGroupName=Mico
 DisableProgramGroupPage=yes
 ; Program Files and the usbip-win2 driver need an administrator, once
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
-; process loopback (application capture) needs Windows 10 2004 or later
-MinVersion=10.0.19041
+; The installer includes a native x64 driver.
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+; Application capture requires the build 20348 process loopback API.
+MinVersion=10.0.20348
 LicenseFile={#Stage}\Mico\LICENSE
 OutputDir={#Out}
 OutputBaseFilename=mico-windows-x86_64-setup

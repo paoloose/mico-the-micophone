@@ -38,8 +38,8 @@ touches the code), on Windows Server 2025 runners:
 | Job | What |
 |---|---|
 | `check` | clippy and every test of the workspace on Windows |
-| `devices` | installs usbip-win2, turns on the Windows Audio service and microphone access, then: the `mico-usbip-mic` proof (Mico Mic and Speakers (Mico) appear, a tone records exactly, the sink takes audio) and `crates/mico-daemon/tests/windows.rs` (the real daemon: a clip reaches an app recording Mico Mic; a PowerShell player is captured, moved Only to Mico and back) |
-| `package` | builds the installer, installs it silently, runs the installed Mico, uninstalls it |
+| `devices` | runs the USB device proof, records a clip from Mico Mic, checks the player's actual Windows output overrides before and after Only to Mico, and verifies that Mico reports and recovers a detached endpoint |
+| `package` | installs Mico and usbip-win2 silently, records a clip from the installed Mico Mic, verifies uninstall removes the sign-in entry, and uploads the tested installer and checksum |
 
 The runners have no microphone or speakers, so a real mic, headphones, plugin windows and the
 installer's screens are checked by hand on a PC. `MICO_WINDOWS_E2E=1` runs the end-to-end
@@ -189,8 +189,8 @@ beside Mico's own effects. It signs ad hoc unless `MICO_SIGN_IDENTITY` /
 `MICO_INSTALLER_IDENTITY` name Developer ID identities, notarizes with `MICO_NOTARY_PROFILE`,
 then unpacks the installer from the image, runs the CLI and scans the bundled plugins.
 
-GitHub Actions runs the Linux packaging script on Debian 12 and the macOS one on a macOS 15
-runner. A manual dispatch on a branch
+GitHub Actions packages Linux on Debian 12, macOS on a macOS 15 runner and Windows on
+a Windows Server 2025 runner. A manual dispatch on a branch
 produces downloadable CI artifacts. Pushing a version tag matching the workspace version
 (for example `v0.1.0`) publishes the tested files together in a GitHub Release after
 the gallery checks pass. Stable filenames keep the website's latest-release links intact.

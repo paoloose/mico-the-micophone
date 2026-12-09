@@ -73,9 +73,13 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  windows:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/windows.yml
+
   release:
     name: Publish downloads
-    needs: [gallery, binaries, macos]
+    needs: [gallery, binaries, macos, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -91,14 +95,19 @@ jobs:
         with:
           name: mico-macos
           path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mico-windows-x86_64
+          path: dist
       - name: Verify and publish the tagged release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
+          sha256sum -c SHA256SUMS-windows
           for f in mico-macos-*.dmg.sha256; do sha256sum -c "$f"; done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Mico $GITHUB_REF_NAME" --generate-notes --latest \
             mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS \
-            mico-macos-*.dmg mico-macos-*.dmg.sha256
+            mico-macos-*.dmg mico-macos-*.dmg.sha256 +            mico-windows-x86_64-setup.exe SHA256SUMS-windows
