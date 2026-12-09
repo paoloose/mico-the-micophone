@@ -15,11 +15,10 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
     AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateActive,
-    DEVICE_STATE_ACTIVE, IActivateAudioInterfaceAsyncOperation,
-    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
-    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-    eRender,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioClient, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -34,6 +33,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, Interface, PWSTR, implement};
 
+use crate::plan::{Endpoint, Flow};
 use crate::streams::{BUFFER_100NS, Event, Stream, capture_with, format};
 
 /// A process with an audio session.
@@ -178,17 +178,17 @@ fn description(exe: &Path) -> Option<String> {
 /// out). Names are cached by path.
 pub fn processes(
     e: &IMMDeviceEnumerator,
+    endpoints: &[Endpoint],
     names: &mut HashMap<PathBuf, String>,
 ) -> Vec<SessionProcess> {
     let own = std::process::id();
     let mut found: HashMap<u32, bool> = HashMap::new();
     // SAFETY: COM calls on live objects; every result is checked.
     unsafe {
-        let Ok(all) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
-            return Vec::new();
-        };
-        for i in 0..all.GetCount().unwrap_or(0) {
-            let Ok(device) = all.Item(i) else { continue };
+        for endpoint in endpoints.iter().filter(|d| d.flow == Flow::Render) {
+            let Ok(device) = e.GetDevice(&HSTRING::from(endpoint.id.as_str())) else {
+                continue;
+            };
             let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                 continue;
             };

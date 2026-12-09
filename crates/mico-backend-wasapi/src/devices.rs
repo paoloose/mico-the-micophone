@@ -1,17 +1,21 @@
 //! Reads the active audio endpoints, the defaults, and how many apps record Mico Mic.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName,
 };
 use windows::Win32::Devices::Properties::DEVPKEY_Device_EnumeratorName;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDevice, IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator, eAll, eCapture, eConsole,
-    eRender,
+    AudioSessionStateActive, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eAll, eCapture,
+    eConsole, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, Interface, PCWSTR, implement};
 
 use crate::plan::{Endpoint, Flow, Snapshot};
 
@@ -19,6 +23,78 @@ use crate::plan::{Endpoint, Flow, Snapshot};
 pub fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     // SAFETY: COM is initialised on this thread by the caller.
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+}
+
+#[implement(IMMNotificationClient)]
+struct EndpointChanged(Arc<AtomicBool>);
+
+impl EndpointChanged_Impl {
+    fn notify(&self) -> windows::core::Result<()> {
+        // Windows can call this on a COM worker. Keep it nonblocking and coalesce bursts.
+        self.0.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl IMMNotificationClient_Impl for EndpointChanged_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        self.notify()
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.notify()
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        self.notify()
+    }
+    fn OnDefaultDeviceChanged(
+        &self,
+        _: EDataFlow,
+        _: ERole,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        self.notify()
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        self.notify()
+    }
+}
+
+pub struct DeviceChanges {
+    enumerator: IMMDeviceEnumerator,
+    callback: IMMNotificationClient,
+    changed: Arc<AtomicBool>,
+}
+
+impl DeviceChanges {
+    pub fn register(enumerator: &IMMDeviceEnumerator) -> windows::core::Result<Self> {
+        let changed = Arc::new(AtomicBool::new(true));
+        let callback: IMMNotificationClient = EndpointChanged(changed.clone()).into();
+        // SAFETY: we keep the callback alive until it is unregistered on the backend COM thread.
+        unsafe { enumerator.RegisterEndpointNotificationCallback(&callback)? };
+        Ok(Self {
+            enumerator: enumerator.clone(),
+            callback,
+            changed,
+        })
+    }
+
+    pub fn refresh(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+
+    pub fn take(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for DeviceChanges {
+    fn drop(&mut self) {
+        // SAFETY: matches register on the backend thread, while the callback is still alive.
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.callback)
+        };
+    }
 }
 
 fn id_of(d: &IMMDevice) -> Option<String> {
@@ -64,7 +140,7 @@ fn endpoint(d: &IMMDevice) -> Option<Endpoint> {
 }
 
 /// Apps recording endpoint `id` now (this process left out).
-fn recording(e: &IMMDeviceEnumerator, id: &str) -> u32 {
+pub fn recording(e: &IMMDeviceEnumerator, id: &str) -> u32 {
     let own = std::process::id();
     // SAFETY: COM calls on live objects; every result is checked.
     unsafe {
@@ -116,14 +192,10 @@ pub fn snapshot(e: &IMMDeviceEnumerator) -> Snapshot {
             .as_ref()
             .and_then(id_of)
     };
-    let mut snap = Snapshot {
+    Snapshot {
         endpoints,
         default_capture: default(eCapture),
         default_render: default(eRender),
         consumers: 0,
-    };
-    if let Some(mic) = snap.own(Flow::Capture).map(|m| m.id.clone()) {
-        snap.consumers = recording(e, &mic);
     }
-    snap
 }
