@@ -108,8 +108,8 @@ counted. See `docs/development.md` for checking it on a Mac.
 
 ## 7. Windows
 
-Written on Linux (every step passes `scripts/check-windows.sh`) and run on GitHub's Windows
-Server 2025 runners (`.github/workflows/windows.yml`); not yet on a PC. Mico Mic is a USB
+Written on Linux and run on GitHub's native Windows Server 2025 x64 and Windows 11 ARM64
+runners (`.github/workflows/windows.yml`). A physical PC test pass is pending. Mico Mic is a USB
 audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
 ([ADR 0003](adr/0003-windows-virtual-mic.md)): no driver of Mico's own, no signing.
 
@@ -122,7 +122,7 @@ audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
       exactly).
 - [x] WASAPI backend (`micod-wasapi`): the engine on its own clock, the mic and headphones as
       event-driven streams with drift correction (`mico_backend::drift`), the mic open while an
-      app records Mico Mic, hot-plug by polling.
+      app records Mico Mic, and automatic reconnection after the USB device detaches.
 - [x] Application capture through process loopback, sharing `mico_backend::apps` with macOS;
       Only to Mico through the per-app output setting, undone on stop and after a crash.
 - [x] Plugins: Windows folders for VST3, CLAP, LV2, LADSPA; VST3 modules; CLAP editors in a
@@ -140,7 +140,8 @@ audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
 - [x] `mico debug record` uses raw WASAPI to measure Mico Mic before Windows stream effects.
 - [x] Device changes by notification (`IMMNotificationClient`), with polling as a fallback
       if Windows cannot register the callback. Application sessions still need polling.
-- [ ] Windows on ARM64.
+- [x] Native Windows on ARM64, including USB reattachment, raw recording, LV2, and the
+      installer. The physical PC test pass still applies.
 
 ## 8. Housekeeping
 

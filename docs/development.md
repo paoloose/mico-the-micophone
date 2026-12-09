@@ -39,7 +39,7 @@ touches the code), on x64 Windows Server 2025 and native ARM64 Windows 11 runner
 |---|---|
 | `check` | clippy and every test of the workspace on Windows |
 | `devices` | runs the USB device proof, records a clip from Mico Mic, checks the player's actual Windows output overrides before and after Only to Mico, and verifies that Mico reports and recovers a detached endpoint |
-| `package` | installs Mico and usbip-win2 silently, records a clip from the installed Mico Mic, verifies uninstall removes the sign-in entry, and uploads the tested installer and checksum |
+| `package` | installs Mico and usbip-win2 silently, records a clip from the installed Mico Mic under a temporary standard account, verifies uninstall removes the sign-in entry, and uploads the tested installer and checksum |
 
 The runners have no microphone or speakers, so a real mic, headphones, plugin windows and the
 installer's screens are checked by hand on a PC. `MICO_WINDOWS_E2E=1` runs the end-to-end
