@@ -149,6 +149,7 @@ fn validate_download(pick: &PluginPick, d: &mico_ipc::fx::PluginDownload) -> Res
     let layout_ok = match (pick.reference.split(':').next(), ext) {
         (Some("clap"), Some("clap")) => d.files.is_empty(),
         (Some("ladspa"), Some("so")) => !macos && d.files.is_empty(),
+        (Some("ladspa"), Some("dll")) => d.platform == "windows-x86_64" && d.files.is_empty(),
         (Some("ladspa"), Some("dylib")) => macos && d.files.is_empty(),
         (Some("lv2"), Some("lv2")) => {
             let mut names = HashSet::new();

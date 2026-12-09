@@ -171,13 +171,16 @@ pub struct PluginDownload {
 }
 
 impl PluginDownload {
-    /// Platforms a download can be for: x86-64 Linux, and macOS (universal binaries).
-    pub const PLATFORMS: [&str; 2] = ["linux-x86_64", "macos"];
+    /// Platforms a download can be for: x86-64 Linux, macOS (universal binaries) and x86-64
+    /// Windows.
+    pub const PLATFORMS: [&str; 3] = ["linux-x86_64", "macos", "windows-x86_64"];
     /// The platform this build runs on ("other" matches no download).
     pub const THIS_PLATFORM: &str = if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         "linux-x86_64"
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        "windows-x86_64"
     } else {
         "other"
     };

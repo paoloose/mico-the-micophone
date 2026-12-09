@@ -60,6 +60,13 @@ sha256 = "a402f08819a48d2406656b502af918ab9d86469e0214bb04f79e58958df3ffc9"
 path = "macos-rnnoise/rnnoise_mono.lv2"
 files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
 
+[[picks.downloads]]
+platform = "windows-x86_64"
+url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/win-rnnoise.zip"
+sha256 = "7fc1a031438c27cb5731bdd4b627cc890387752c26436fd7e7b29a9c67cc708e"
+path = "win-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "rnnoise_mono.dll"]
+
 [[picks]]
 id = "rnnoise-ladspa"
 reference = "ladspa:9354877"
