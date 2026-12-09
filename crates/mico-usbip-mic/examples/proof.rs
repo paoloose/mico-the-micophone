@@ -233,25 +233,40 @@ mod win {
             }
         }
 
-        let (samples, latency) = record(&mic, 3.0)?;
-        let settled = &samples[samples.len().min(48_000)..]; // skip the first half second
-        let (rms, hz) = measure(settled);
-        let expected = TONE_AMPLITUDE / 2f32.sqrt();
-        println!(
-            "Mico Mic: {} frames, rms {rms:.4} (sent {expected:.4}), {hz:.1} Hz (sent {TONE_HZ}), \
-             stream latency {latency:?}, {} packets per URB, {} URBs queued, {} packets sent",
-            samples.len() / 2,
-            status.mic_urb_packets.load(Ordering::Relaxed),
-            status.mic_urbs_queued.load(Ordering::Relaxed),
-            status.mic_packets.load(Ordering::Relaxed),
-        );
-        let mic_ok = rms > expected * 0.5 && (hz - TONE_HZ).abs() < TONE_HZ * 0.02;
+        let mic_ok = match record(&mic, 3.0) {
+            Ok((samples, latency)) => {
+                let settled = &samples[samples.len().min(48_000)..]; // skip the first half second
+                let (rms, hz) = measure(settled);
+                let expected = TONE_AMPLITUDE / 2f32.sqrt();
+                println!(
+                    "Mico Mic: {} frames, rms {rms:.4} (sent {expected:.4}), {hz:.1} Hz (sent \
+                     {TONE_HZ}), stream latency {latency:?}, {} packets per URB, {} URBs queued, \
+                     {} packets sent",
+                    samples.len() / 2,
+                    status.mic_urb_packets.load(Ordering::Relaxed),
+                    status.mic_urbs_queued.load(Ordering::Relaxed),
+                    status.mic_packets.load(Ordering::Relaxed),
+                );
+                rms > expected * 0.5 && (hz - TONE_HZ).abs() < TONE_HZ * 0.02
+            }
+            Err(e) => {
+                println!("Mico Mic: recording failed: {e}");
+                false
+            }
+        };
 
         let before = status.sink_bytes.load(Ordering::Relaxed);
-        play(&sink, 2.0)?;
-        let sink_bytes = status.sink_bytes.load(Ordering::Relaxed) - before;
-        println!("Mico App Sink: took {sink_bytes} bytes in 2 s (about 384000 expected)");
-        let sink_ok = sink_bytes > 200_000;
+        let sink_ok = match play(&sink, 2.0) {
+            Ok(()) => {
+                let sink_bytes = status.sink_bytes.load(Ordering::Relaxed) - before;
+                println!("Mico App Sink: took {sink_bytes} bytes in 2 s (about 384000 expected)");
+                sink_bytes > 200_000
+            }
+            Err(e) => {
+                println!("Mico App Sink: playing failed: {e}");
+                false
+            }
+        };
 
         let _ = usbip(&["detach", "--all"]);
         println!("Mico Mic: {}", if mic_ok { "PASS" } else { "FAIL" });

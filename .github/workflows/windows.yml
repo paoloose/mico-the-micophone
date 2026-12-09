@@ -41,6 +41,16 @@ jobs:
           Start-Service Audiosrv
           Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize
 
+      - name: Let desktop apps use microphones
+        # Windows' privacy switch; off on the runners, so recording is "access denied"
+        shell: pwsh
+        run: |
+          $store = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+          foreach ($key in "HKLM:\$store", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
+            New-Item -Path $key -Force | Out-Null
+            Set-ItemProperty -Path $key -Name Value -Value Allow
+          }
+
       - name: Install usbip-win2
         shell: pwsh
         run: |
