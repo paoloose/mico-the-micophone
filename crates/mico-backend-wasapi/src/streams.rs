@@ -15,8 +15,9 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-    IAudioCaptureClient, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    WAVEFORMATEX,
+    AUDCLNT_STREAMOPTIONS, AUDCLNT_STREAMOPTIONS_NONE, AUDCLNT_STREAMOPTIONS_RAW,
+    AudioCategory_Other, AudioClientProperties, IAudioCaptureClient, IAudioClient, IAudioClient2,
+    IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -25,7 +26,7 @@ use windows::Win32::System::Threading::{
     AVRT_PRIORITY_HIGH, AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
     AvSetMmThreadPriority, CreateEventW, WaitForSingleObject,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, Interface, w};
 
 /// The stream buffer asked of Windows: 20 ms.
 pub const BUFFER_100NS: i64 = 200_000;
@@ -141,7 +142,11 @@ pub fn format(channels: usize) -> WAVEFORMATEX {
 }
 
 /// Opens endpoint `id` for a shared, event-driven stream of `channels` float channels.
-fn open(id: &str, channels: usize) -> windows::core::Result<(IAudioClient, Event)> {
+fn open(
+    id: &str,
+    channels: usize,
+    options: AUDCLNT_STREAMOPTIONS,
+) -> windows::core::Result<(IAudioClient, Event)> {
     let fmt = format(channels);
     // SAFETY: COM calls on this thread's apartment; the format outlives Initialize.
     unsafe {
@@ -149,6 +154,15 @@ fn open(id: &str, channels: usize) -> windows::core::Result<(IAudioClient, Event
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDevice(&HSTRING::from(id))?;
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        if options != AUDCLNT_STREAMOPTIONS_NONE {
+            let client2 = client.cast::<IAudioClient2>()?;
+            client2.SetClientProperties(&AudioClientProperties {
+                cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+                bIsOffload: false.into(),
+                eCategory: AudioCategory_Other,
+                Options: options,
+            })?;
+        }
         client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK
@@ -254,14 +268,14 @@ pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
     capture_with(
         "mico-mic",
         "microphone",
-        move || open(&id, channels),
+        move || open(&id, channels, AUDCLNT_STREAMOPTIONS_NONE),
         channels,
         side,
     )
 }
 
-/// Records the virtual endpoint through WASAPI, as an ordinary application would hear it.
-/// The callback receives stereo f32 at the engine rate without Mico's input drift correction.
+/// Records the virtual endpoint through raw WASAPI. The callback receives stereo f32 at
+/// the engine rate, before Windows applies stream-level voice processing.
 pub fn record_mico_mic(
     duration: std::time::Duration,
     mut write: impl FnMut(&[f32]) -> std::io::Result<()>,
@@ -279,7 +293,8 @@ pub fn record_mico_mic(
     let device = snapshot
         .own(crate::plan::Flow::Capture)
         .ok_or("Mico Mic is unavailable. Start Mico and check Windows Sound settings.")?;
-    let (client, event) = open(&device.id, CHANNELS).map_err(|e| e.to_string())?;
+    let (client, event) = open(&device.id, CHANNELS, AUDCLNT_STREAMOPTIONS_RAW)
+        .map_err(|e| format!("cannot open raw Mico Mic capture: {e}"))?;
     // SAFETY: the shared-mode client was initialized on this COM thread by `open`.
     let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| e.to_string())?;
     let buffer_size = unsafe { client.GetBufferSize() }.map_err(|e| e.to_string())?;
@@ -408,7 +423,7 @@ pub fn render(id: &str, side: MonitorSide) -> Result<Stream, String> {
             Ok(c) => c,
             Err(e) => return drop(started.send(Err(e))),
         };
-        let opened = open(&id, 2).and_then(|(client, event)| {
+        let opened = open(&id, 2, AUDCLNT_STREAMOPTIONS_NONE).and_then(|(client, event)| {
             // SAFETY: the client was initialised above.
             let render: IAudioRenderClient = unsafe { client.GetService()? };
             // SAFETY: as above.

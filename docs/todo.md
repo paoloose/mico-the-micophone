@@ -137,7 +137,7 @@ audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
 - [x] VST3 plugin windows: the view attached to the same Win32 window as CLAP's (written;
       plugin windows are checked in the PC test pass, the runners cannot show them).
 - [ ] A pid.codes product id for the device (it uses the test id `1209:0001`).
-- [x] `mico debug record` uses WASAPI to record Mico Mic on Windows.
+- [x] `mico debug record` uses raw WASAPI to measure Mico Mic before Windows stream effects.
 - [x] Device changes by notification (`IMMNotificationClient`), with polling as a fallback
       if Windows cannot register the callback. Application sessions still need polling.
 - [ ] Windows on ARM64.
