@@ -2,7 +2,7 @@
 source: crates/mico-ipc/src/lib.rs
 expression: lines.concat()
 ---
-{"v":1,"id":1,"req":{"type":"hello","proto":{"major":2,"minor":1},"client":"mico-cli/0.1.0"}}
+{"v":1,"id":1,"req":{"type":"hello","proto":{"major":2,"minor":2},"client":"mico-cli/0.1.0"}}
 {"v":1,"id":2,"req":{"type":"play","clip":"airhorn"}}
 {"v":1,"id":3,"req":{"type":"set_level","target":"clips_to_mic","db":-6.0}}
 {"v":1,"id":4,"req":{"type":"update_clip","clip":"a","patch":{"hotkey":null}}}
