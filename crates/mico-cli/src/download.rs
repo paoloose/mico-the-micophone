@@ -58,7 +58,29 @@ fn install_verified(
     archive: &Path,
     d: &PluginDownload,
 ) -> Result<PathBuf> {
-    // macOS has no sha256sum; its shasum prints the same line
+    // macOS has no sha256sum; its shasum prints the same line; Windows has certutil, which
+    // prints the hash on the line after a heading
+    if cfg!(windows) {
+        let out = Command::new("certutil")
+            .arg("-hashfile")
+            .arg(archive)
+            .arg("SHA256")
+            .output()
+            .context("run certutil to verify the plugin")?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let hash: String = stdout
+            .lines()
+            .nth(1)
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        ensure!(
+            out.status.success() && hash.eq_ignore_ascii_case(&d.sha256),
+            "plugin archive SHA-256 mismatch"
+        );
+        return unpack(root, staging, archive, d);
+    }
     let mut hasher = if cfg!(target_os = "macos") {
         let mut c = Command::new("shasum");
         c.args(["-a", "256"]);
@@ -79,7 +101,11 @@ fn install_verified(
                 .is_some_and(|hash| hash.eq_ignore_ascii_case(&d.sha256)),
         "plugin archive SHA-256 mismatch"
     );
+    unpack(root, staging, archive, d)
+}
 
+/// Extracts the verified artifact and installs it.
+fn unpack(root: &Path, staging: &Path, archive: &Path, d: &PluginDownload) -> Result<PathBuf> {
     let name = Path::new(&d.path)
         .file_name()
         .context("empty artifact path")?;
@@ -98,6 +124,18 @@ fn install_verified(
 
 fn extract(archive: &Path, member: &str, destination: &Path) -> Result<()> {
     // Stream one explicit member to a new regular file. The archiver never creates paths.
+    // Windows' tar (bsdtar) reads zip archives.
+    if cfg!(windows) {
+        let status = Command::new("tar")
+            .arg("-xOf")
+            .arg(archive)
+            .arg(member)
+            .stdout(File::create_new(destination)?)
+            .status()
+            .context("run tar to read the plugin archive")?;
+        ensure!(status.success(), "could not extract {member} ({status})");
+        return Ok(());
+    }
     let status = Command::new("unzip")
         .env_remove("UNZIP")
         .env_remove("UNZIPOPT")
