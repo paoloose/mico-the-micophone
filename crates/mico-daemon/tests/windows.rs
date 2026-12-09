@@ -1,0 +1,234 @@
+//! End to end on Windows: the real `micod` (launcher, then `micod-wasapi`) serves Mico Mic
+//! through usbip-win2, a clip played through the socket reaches an app recording Mico Mic, the
+//! recording is counted, and the daemon shuts down cleanly.
+//!
+//! Needs usbip-win2 and the Windows Audio service; runs only with `MICO_WINDOWS_E2E=1` (the
+//! Windows CI job sets it), since it attaches a device to the machine.
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use mico_ipc::{Client, Request, Response};
+use mico_testkit::signal::{glitches, sine, tone_db, tone_span};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Media::Audio::{
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, IAudioCaptureClient,
+    IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ,
+};
+
+const CLIP_HZ: f32 = 880.0;
+const CLIP_DB: f32 = -12.0;
+
+fn enabled() -> bool {
+    if std::env::var_os("MICO_WINDOWS_E2E").is_some() {
+        return true;
+    }
+    eprintln!("skipped: set MICO_WINDOWS_E2E=1 (needs usbip-win2 and Windows Audio)");
+    false
+}
+
+/// The daemon, killed if the test fails before it shuts it down.
+struct Daemon {
+    child: Child,
+    log: PathBuf,
+}
+
+impl Daemon {
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        eprintln!("----- micod log -----\n{}", self.log());
+    }
+}
+
+fn mico_mic() -> IMMDevice {
+    // SAFETY: COM calls on this thread's apartment; results checked.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let e: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+        let all = e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).unwrap();
+        for i in 0..all.GetCount().unwrap() {
+            let d = all.Item(i).unwrap();
+            let name = d
+                .OpenPropertyStore(STGM_READ)
+                .unwrap()
+                .GetValue(&PKEY_Device_FriendlyName)
+                .unwrap()
+                .to_string();
+            if name.contains("Mico Mic") {
+                return d;
+            }
+        }
+        panic!("no Mico Mic endpoint");
+    }
+}
+
+/// Records Mico Mic as an app would, for `secs`; `during` runs once the stream started.
+/// Returns the left channel.
+fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
+    let d = mico_mic();
+    let fmt = WAVEFORMATEX {
+        wFormatTag: 3,
+        nChannels: 2,
+        nSamplesPerSec: 48_000,
+        nAvgBytesPerSec: 48_000 * 8,
+        nBlockAlign: 8,
+        wBitsPerSample: 32,
+        cbSize: 0,
+    };
+    let mut left = Vec::new();
+    // SAFETY: COM calls; the buffer is read only between GetBuffer and ReleaseBuffer.
+    unsafe {
+        let c: IAudioClient = d.Activate(CLSCTX_ALL, None).unwrap();
+        c.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            1_000_000,
+            0,
+            &fmt,
+            None,
+        )
+        .unwrap();
+        let cap: IAudioCaptureClient = c.GetService().unwrap();
+        c.Start().unwrap();
+        let mut during = Some(during);
+        let end = Instant::now() + Duration::from_secs_f32(secs);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+            if let Some(f) = during.take() {
+                f();
+            }
+            while cap.GetNextPacketSize().unwrap() > 0 {
+                let mut data = std::ptr::null_mut();
+                let (mut frames, mut flags) = (0u32, 0u32);
+                cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                    .unwrap();
+                let n = frames as usize;
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    left.extend(std::iter::repeat_n(0.0, n));
+                } else {
+                    let s = std::slice::from_raw_parts(data as *const f32, 2 * n);
+                    left.extend(s.iter().step_by(2));
+                }
+                cap.ReleaseBuffer(frames).unwrap();
+            }
+        }
+        c.Stop().unwrap();
+    }
+    left
+}
+
+fn connect(socket: &Path, deadline: Duration) -> Client {
+    let end = Instant::now() + deadline;
+    loop {
+        match Client::connect(socket, "itest") {
+            Ok(c) => return c,
+            Err(e) if Instant::now() > end => panic!("cannot connect to micod: {e:?}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+fn status(c: &mut Client) -> mico_ipc::Status {
+    match c.request(Request::Status).unwrap() {
+        Response::Status(s) => s,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_clip_reaches_an_app_recording_mico_mic() {
+    if !enabled() {
+        return;
+    }
+    let bin = mico_testkit::bins::mico_bin_dir();
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("micod-stdio.log");
+    let child = Command::new(bin.join("micod.exe"))
+        .env("MICO_HOME", home.path())
+        .env("RUST_LOG", "info")
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(home.path().join("micod-stderr.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let daemon = Daemon {
+        child,
+        log: home.path().join("state/micod.log"),
+    };
+    let socket = home.path().join("run/micod.sock");
+    let mut c = connect(&socket, Duration::from_secs(120));
+    let s = status(&mut c);
+    assert_eq!(s.backend, "wasapi", "{s:?}");
+
+    let clip = home.path().join("beep.wav");
+    mico_testkit::wav::write_mono(&clip, &sine(CLIP_HZ, CLIP_DB, 48_000)).unwrap();
+    c.set_timeout(Some(Duration::from_secs(30))).unwrap();
+    match c.request(Request::ImportClip {
+        path: clip.display().to_string(),
+        name: Some("beep".into()),
+        board: None,
+    }) {
+        Ok(Response::Clip(info)) => assert!(info.loaded, "{info:?}"),
+        other => panic!("import failed: {other:?}"),
+    }
+
+    let mut consumers_seen = 0;
+    let audio = record(4.0, || {
+        std::thread::sleep(Duration::from_millis(1000));
+        consumers_seen = status(&mut c).consumers;
+        let played = c
+            .request(Request::Play {
+                clip: "beep".into(),
+                gain_db: None,
+                board: None,
+            })
+            .unwrap();
+        assert!(
+            matches!(played, Response::Played { playback: Some(_) }),
+            "{played:?}"
+        );
+    });
+    assert!(consumers_seen >= 1, "the recording was not counted");
+
+    let (start, end) = tone_span(&audio, CLIP_HZ, -30.0).unwrap_or_else(|| {
+        panic!(
+            "the clip did not reach Mico Mic ({} frames recorded)",
+            audio.len()
+        )
+    });
+    let dur = (end - start) as f32 / 48_000.0;
+    let body = &audio[start + 4800..end - 4800];
+    let level = tone_db(body, CLIP_HZ);
+    let breaks = glitches(body, CLIP_HZ, 0.01);
+    eprintln!("clip in Mico Mic: {dur:.3} s at {level:.2} dBFS, {breaks} glitches");
+    assert!((dur - 1.0).abs() < 0.05, "clip lasted {dur:.3} s");
+    assert!((level - CLIP_DB).abs() < 0.5, "clip at {level:.2} dBFS");
+    assert_eq!(breaks, 0, "the clip was not clean");
+
+    let _ = c.request(Request::Shutdown);
+    let mut daemon = daemon;
+    let end = Instant::now() + Duration::from_secs(15);
+    while matches!(daemon.child.try_wait(), Ok(None)) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        matches!(daemon.child.try_wait(), Ok(Some(_))),
+        "micod did not shut down"
+    );
+}
