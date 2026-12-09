@@ -1420,8 +1420,8 @@ fn record_to_file(file: &Path, duration: Duration) -> Res<()> {
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut writer =
-        hound::WavWriter::new(partial.as_file_mut(), spec).map_err(|e| save_error(&e))?;
+    let buffered = std::io::BufWriter::with_capacity(64 * 1024, partial.as_file_mut());
+    let mut writer = hound::WavWriter::new(buffered, spec).map_err(|e| save_error(&e))?;
     mico_backend_wasapi::record_mico_mic(duration, |samples| {
         for sample in samples {
             writer
