@@ -1,5 +1,8 @@
 //! `micod` variant using the WASAPI backend (Windows). Normally started by `micod`.
 
+// no console window when it starts at sign-in (output still reaches a parent that reads it)
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(feature = "rt-check")]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
