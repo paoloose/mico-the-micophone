@@ -7,13 +7,15 @@
 //! per app, so what an app had before is recorded in a file and put back when Only to Mico is
 //! turned off, the source goes, or (after a crash) the next daemon sees the app.
 
-use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::io;
 
+use windows::Win32::Foundation::{E_INVALIDARG, ERROR_NOT_FOUND};
 use windows::Win32::Media::Audio::{EDataFlow, ERole, eConsole, eMultimedia, eRender};
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 use windows::core::{GUID, HRESULT, HSTRING, IInspectable, Interface};
+
+use crate::ledger::OutputOverrides;
 
 /// The interface's id since Windows 10 21H2, and before.
 const IIDS: [GUID; 2] = [
@@ -74,25 +76,34 @@ impl Policy {
         }
     }
 
-    /// Where process `pid`'s app plays (an endpoint id), when it has its own setting.
-    pub fn get(&self, pid: u32) -> Option<String> {
+    fn get_role(&self, pid: u32, role: ERole) -> windows::core::Result<Option<String>> {
         let get: GetFn = self.slot(GET_SLOT);
         let mut out = std::ptr::null_mut();
         // SAFETY: the method's own signature; the returned HSTRING is taken over and freed.
         unsafe {
-            get(self.this, pid, eRender, eMultimedia, &mut out)
-                .ok()
-                .ok()?;
-            if out.is_null() {
-                return None;
+            let result = get(self.this, pid, eRender, role, &mut out);
+            if result == HRESULT::from_win32(ERROR_NOT_FOUND.0) {
+                return Ok(None);
             }
+            result.ok()?;
             let s: HSTRING = std::mem::transmute(out);
+            if s.is_empty() {
+                return Ok(None);
+            }
             endpoint_of(&s.to_string_lossy())
+                .map(Some)
+                .ok_or_else(|| windows::core::Error::new(E_INVALIDARG, "invalid render endpoint"))
         }
     }
 
-    /// Sends process `pid`'s app to endpoint `id`, or back to the default output (None).
-    pub fn set(&self, pid: u32, endpoint: Option<&str>) -> windows::core::Result<()> {
+    pub fn get(&self, pid: u32) -> windows::core::Result<OutputOverrides> {
+        Ok(OutputOverrides {
+            multimedia: self.get_role(pid, eMultimedia)?,
+            console: self.get_role(pid, eConsole)?,
+        })
+    }
+
+    fn set_role(&self, pid: u32, role: ERole, endpoint: Option<&str>) -> windows::core::Result<()> {
         let set: SetFn = self.slot(SET_SLOT);
         let id = endpoint.map(|e| HSTRING::from(interface_id(e)));
         // the HSTRING handle itself, by value (as_ptr would be its characters); none: back to
@@ -101,11 +112,14 @@ impl Policy {
             // SAFETY: an HSTRING is one pointer-sized handle; it stays owned by `id`.
             unsafe { std::mem::transmute_copy::<HSTRING, *mut c_void>(h) }
         });
-        for role in [eMultimedia, eConsole] {
-            // SAFETY: the method's own signature; the HSTRING outlives the call.
-            unsafe { set(self.this, pid, eRender, role, raw).ok()? };
-        }
-        Ok(())
+        // SAFETY: the method's own signature; the HSTRING outlives the call.
+        unsafe { set(self.this, pid, eRender, role, raw).ok() }
+    }
+
+    pub fn set(&self, pid: u32, outputs: &OutputOverrides) -> io::Result<()> {
+        let multimedia = self.set_role(pid, eMultimedia, outputs.multimedia.as_deref());
+        let console = self.set_role(pid, eConsole, outputs.console.as_deref());
+        multimedia.and(console).map_err(io::Error::other)
     }
 }
 
@@ -113,72 +127,6 @@ impl Drop for Policy {
     fn drop(&mut self) {
         // SAFETY: releases the reference `open` got.
         unsafe { drop(windows::core::IUnknown::from_raw(self.this)) };
-    }
-}
-
-/// Apps Mico moved, and where they played before (empty: the default output), kept in a file
-/// so a daemon that did not end cleanly is undone by the next one.
-#[derive(Debug, Default)]
-pub struct Ledger {
-    path: Option<PathBuf>,
-    moved: BTreeMap<PathBuf, String>,
-}
-
-impl Ledger {
-    pub fn load(path: PathBuf) -> Ledger {
-        let moved = std::fs::read_to_string(&path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| {
-                let (exe, before) = l.split_once('\t')?;
-                Some((PathBuf::from(exe), before.to_string()))
-            })
-            .collect();
-        Ledger {
-            path: Some(path),
-            moved,
-        }
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let text: String = self
-            .moved
-            .iter()
-            .map(|(exe, before)| format!("{}\t{before}\n", exe.display()))
-            .collect();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(path, text) {
-            tracing::warn!(error = %e, "cannot record the apps Mico moved");
-        }
-    }
-
-    pub fn contains(&self, exe: &Path) -> bool {
-        self.moved.contains_key(exe)
-    }
-
-    /// Records that `exe` was moved, and where it played before (once: a second move keeps
-    /// the first "before").
-    pub fn moved(&mut self, exe: &Path, before: Option<String>) {
-        if !self.moved.contains_key(exe) {
-            self.moved
-                .insert(exe.to_path_buf(), before.unwrap_or_default());
-            self.save();
-        }
-    }
-
-    /// Where `exe` played before, forgetting it (None when Mico never moved it; Some(None):
-    /// back to the default output).
-    pub fn restore(&mut self, exe: &Path) -> Option<Option<String>> {
-        let before = self.moved.remove(exe)?;
-        self.save();
-        Some((!before.is_empty()).then_some(before))
-    }
-
-    pub fn moved_apps(&self) -> impl Iterator<Item = &Path> {
-        self.moved.keys().map(PathBuf::as_path)
     }
 }
 
@@ -191,21 +139,5 @@ mod tests {
         let e = "{0.0.0.00000000}.{0b8b0d1a-1111-2222-3333-444455556666}";
         assert_eq!(endpoint_of(&interface_id(e)).as_deref(), Some(e));
         assert_eq!(endpoint_of("nonsense"), None);
-    }
-
-    #[test]
-    fn the_ledger_survives_a_restart_and_keeps_the_first_before() {
-        let d = std::env::temp_dir().join(format!("mico-ledger-{}", std::process::id()));
-        let path = d.join("moved.tsv");
-        let chrome = Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
-        let mut l = Ledger::load(path.clone());
-        l.moved(chrome, Some("{headset}".into()));
-        l.moved(chrome, Some("{mico-sink}".into()));
-        let mut again = Ledger::load(path.clone());
-        assert!(again.contains(chrome));
-        assert_eq!(again.restore(chrome), Some(Some("{headset}".into())));
-        assert_eq!(again.restore(chrome), None);
-        assert!(!Ledger::load(path).contains(chrome));
-        let _ = std::fs::remove_dir_all(d);
     }
 }

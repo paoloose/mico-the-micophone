@@ -18,8 +18,9 @@ use std::path::PathBuf;
 
 use crate::apps::SessionProcess;
 use crate::clock::Clock;
+use crate::ledger::{Ledger, OutputOverrides};
 use crate::plan::{Plan, decide};
-use crate::policy::{Ledger, Policy};
+use crate::policy::Policy;
 use crate::streams::{Com, Stream};
 use crate::usb::MicoDevice;
 
@@ -137,10 +138,7 @@ struct State {
     names: HashMap<PathBuf, String>,
     /// Mico App Sink's endpoint id, once Windows made it.
     app_sink: Option<String>,
-    policy: Option<Policy>,
-    ledger: Ledger,
-    /// Processes moved to Mico App Sink by this daemon.
-    moved: BTreeSet<u32>,
+    routing_policy: Option<(Policy, Ledger)>,
 }
 
 impl State {
@@ -348,57 +346,78 @@ impl State {
                 }
             }
         }
-        let only: BTreeSet<&str> = wanted
-            .values()
-            .filter(|w| w.2)
-            .map(|w| w.1.as_str())
+        let only: BTreeSet<u32> = wanted
+            .iter()
+            .filter_map(|(key, (root, _, exclusive))| {
+                (*exclusive
+                    && self.captures.get(key).is_some_and(|capture| {
+                        capture.root == *root && !capture.stream.is_finished()
+                    }))
+                .then_some(*root)
+            })
             .collect();
         self.route(&procs, &only);
     }
 
-    /// Moves the processes of `only` apps to Mico App Sink; puts the others Mico moved back.
-    fn route(&mut self, procs: &[SessionProcess], only: &BTreeSet<&str>) {
-        if (only.is_empty() && self.moved.is_empty() && self.ledger.moved_apps().next().is_none())
-            || self.policy.is_none()
-        {
-            if !only.is_empty() && self.policy.is_none() {
-                tracing::warn!("Only to Mico is unavailable: no audio policy interface");
+    /// Changes the persisted policy once per executable. A second process tree using the
+    /// same executable must also be captured before silencing its normal output.
+    fn route(&mut self, procs: &[SessionProcess], only: &BTreeSet<u32>) {
+        let Some((policy, ledger)) = &mut self.routing_policy else {
+            if !only.is_empty() {
+                tracing::warn!("Only to Mico is unavailable: no audio policy or recovery file");
             }
             return;
+        };
+        if only.is_empty() && ledger.is_empty() {
+            return;
         }
-        let Some(policy) = &self.policy else { return };
+        let mut by_exe = BTreeMap::new();
         for p in procs {
-            let move_it = only.contains(p.app.as_str()) && self.app_sink.is_some();
-            if move_it {
-                if self.moved.contains(&p.pid) {
+            let captured = only.contains(&p.root);
+            by_exe
+                .entry(&p.exe)
+                .and_modify(|(_, all_captured): &mut (&SessionProcess, bool)| {
+                    *all_captured &= captured
+                })
+                .or_insert((p, captured));
+        }
+        for (exe, (p, all_captured)) in by_exe {
+            let sink = self.app_sink.as_deref().filter(|_| all_captured);
+            if let Some(sink) = sink {
+                let target = OutputOverrides::both(sink);
+                let before = match policy.get(p.pid) {
+                    Ok(before) => before,
+                    Err(e) => {
+                        tracing::warn!(error = %e, app = %p.app, "cannot read the app's output settings");
+                        continue;
+                    }
+                };
+                if before == target {
                     continue;
                 }
-                let before = policy.get(p.pid);
-                if before.as_deref() == self.app_sink.as_deref() {
-                    self.moved.insert(p.pid);
+                if let Err(e) = ledger.remember(exe, before) {
+                    tracing::warn!(error = %e, app = %p.app, "cannot save the app's output settings");
                     continue;
                 }
-                self.ledger.moved(&p.exe, before);
-                match policy.set(p.pid, self.app_sink.as_deref()) {
+                match policy.set(p.pid, &target) {
                     Ok(()) => {
                         tracing::info!(app = %p.app, pid = p.pid, "playing only to Mico");
-                        self.moved.insert(p.pid);
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, app = %p.app, "cannot move the app to Mico App Sink")
+                        tracing::warn!(error = %e, app = %p.app, "cannot move the app to Mico App Sink");
+                        if let Err(e) = ledger.restore(exe, |before| policy.set(p.pid, before)) {
+                            tracing::warn!(error = %e, app = %p.app, "cannot undo a partial move");
+                        }
                     }
                 }
-            } else if self.ledger.contains(&p.exe) {
-                let before = self.ledger.restore(&p.exe).flatten();
-                match policy.set(p.pid, before.as_deref()) {
-                    Ok(()) => {
+            } else {
+                match ledger.restore(exe, |before| policy.set(p.pid, before)) {
+                    Ok(true) => {
                         tracing::info!(app = %p.app, "the app plays to its usual output again")
                     }
+                    Ok(false) => {}
                     Err(e) => tracing::warn!(error = %e, app = %p.app, "cannot move the app back"),
                 }
-                let exe = &p.exe;
-                self.moved
-                    .retain(|pid| !procs.iter().any(|q| q.pid == *pid && &q.exe == exe));
             }
         }
     }
@@ -409,7 +428,11 @@ impl State {
             drop(c.stream);
             self.tick_ctl.clear_application_feed(c.slot);
         }
-        if self.ledger.moved_apps().next().is_some() {
+        if self
+            .routing_policy
+            .as_ref()
+            .is_some_and(|(_, ledger)| !ledger.is_empty())
+        {
             let procs = crate::apps::processes(&self.enumerator, &mut self.names);
             self.route(&procs, &BTreeSet::new());
         }
@@ -459,6 +482,19 @@ fn run(
         Ok(d) => d,
         Err(e) => return fail(&ready, e),
     };
+    let ledger_path = std::env::var_os("MICO_HOME")
+        .map_or_else(
+            || std::env::temp_dir().join("mico"),
+            |home| PathBuf::from(home).join("state"),
+        )
+        .join("moved-apps.tsv");
+    let routing_policy = Policy::open().and_then(|policy| match Ledger::load(ledger_path) {
+        Ok(ledger) => Some((policy, ledger)),
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the app output recovery file");
+            None
+        }
+    });
     let mut state = State {
         cfg,
         events,
@@ -473,9 +509,7 @@ fn run(
         reported_apps: None,
         names: HashMap::new(),
         app_sink: None,
-        policy: Policy::open(),
-        ledger: Ledger::load(std::env::temp_dir().join("mico").join("moved-apps.tsv")),
-        moved: BTreeSet::new(),
+        routing_policy,
     };
     // Windows makes the endpoints a moment after attaching (longer the first time)
     let deadline = Instant::now() + ENDPOINTS_WAIT;

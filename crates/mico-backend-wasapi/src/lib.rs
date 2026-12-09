@@ -21,6 +21,8 @@ mod backend;
 mod clock;
 #[cfg(windows)]
 mod devices;
+#[cfg(any(windows, test))]
+mod ledger;
 #[cfg(windows)]
 mod policy;
 #[cfg(windows)]
