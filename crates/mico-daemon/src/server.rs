@@ -1,12 +1,11 @@
 //! The control socket: accepts clients and shuttles lines to/from the controller.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
+use mico_ipc::local::{UnixListener, UnixStream};
 use mico_ipc::{ErrorCode, MAX_LINE, RequestEnvelope, ServerEnvelope, decode, encode};
 
 use crate::controller::Msg;
@@ -23,7 +22,11 @@ pub fn bind(path: &Path) -> std::io::Result<UnixListener> {
         Err(e) => return Err(e),
     }
     let l = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(l)
 }
 
@@ -72,7 +75,14 @@ fn same_user(s: &UnixStream) -> bool {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows reports no peer for a Unix socket; the socket lives in the user's own
+/// `%LOCALAPPDATA%`, which other users cannot open.
+#[cfg(windows)]
+fn same_user(_: &UnixStream) -> bool {
+    true
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn same_user(s: &UnixStream) -> bool {
     use std::os::fd::AsRawFd;
     #[allow(unsafe_code)]

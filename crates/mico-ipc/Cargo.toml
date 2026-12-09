@@ -15,6 +15,10 @@ thiserror.workspace = true
 url.workspace = true
 mico-graph.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Unix sockets on Windows (10 1803+), with the same API as std's
+uds_windows = "1.2.1"
+
 [dev-dependencies]
 insta.workspace = true
 proptest.workspace = true

@@ -1,6 +1,7 @@
 //! Where Mico keeps its files: the XDG base directories on Linux; on macOS
 //! `~/Library/Application Support`, `~/Library/Caches` and `$TMPDIR` unless XDG variables are
-//! set.
+//! set; on Windows `%APPDATA%` (settings), `%LOCALAPPDATA%` (everything else) and `%TEMP%`
+//! (the socket).
 
 use std::path::{Path, PathBuf};
 
@@ -34,10 +35,12 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
+#[cfg(unix)]
 fn home() -> PathBuf {
     env_dir("HOME").unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: getuid has no preconditions.
     #[allow(unsafe_code)]
@@ -57,6 +60,20 @@ struct Defaults {
 }
 
 impl Defaults {
+    /// Windows: settings roam with the user (`%APPDATA%`), the rest stays on this machine
+    /// (`%LOCALAPPDATA%`), and the socket goes in the user's private temporary folder.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn for_windows(appdata: &Path, local: &Path, temp: &Path) -> Defaults {
+        Defaults {
+            config: appdata.to_path_buf(),
+            data: local.to_path_buf(),
+            cache: local.to_path_buf(),
+            state: local.to_path_buf(),
+            runtime: temp.to_path_buf(),
+        }
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
     fn for_os(macos: bool, home: &Path, tmpdir: Option<PathBuf>, uid: u32) -> Defaults {
         if macos {
             let support = home.join("Library/Application Support");
@@ -96,9 +113,19 @@ impl Paths {
                 runtime_dir: root.join("run"),
             };
         }
-        let h = home();
         let base = |var: &str, default: PathBuf| env_dir(var).unwrap_or(default);
-        let d = Defaults::for_os(cfg!(target_os = "macos"), &h, env_dir("TMPDIR"), uid());
+        #[cfg(unix)]
+        let d = Defaults::for_os(cfg!(target_os = "macos"), &home(), env_dir("TMPDIR"), uid());
+        #[cfg(windows)]
+        let d = {
+            let profile = env_dir("USERPROFILE").unwrap_or_else(|| PathBuf::from(r"C:\"));
+            let local = env_dir("LOCALAPPDATA").unwrap_or_else(|| profile.join(r"AppData\Local"));
+            Defaults::for_windows(
+                &env_dir("APPDATA").unwrap_or_else(|| profile.join(r"AppData\Roaming")),
+                &local,
+                &std::env::temp_dir(),
+            )
+        };
         Self::under(
             &base("XDG_CONFIG_HOME", d.config),
             &base("XDG_DATA_HOME", d.data),
@@ -157,7 +184,15 @@ impl Paths {
         }
     }
 
+    /// Creates the runtime directory (inside the user's own temporary folder, which only
+    /// they can open).
+    #[cfg(windows)]
+    pub fn ensure_runtime_dir(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.runtime_dir)
+    }
+
     /// Creates the runtime directory with mode 0700.
+    #[cfg(unix)]
     pub fn ensure_runtime_dir(&self) -> std::io::Result<()> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         std::fs::DirBuilder::new()
@@ -171,6 +206,31 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_keeps_settings_in_appdata_and_the_socket_in_temp() {
+        let d = Defaults::for_windows(
+            Path::new("/C/Users/me/AppData/Roaming"),
+            Path::new("/C/Users/me/AppData/Local"),
+            Path::new("/C/Users/me/AppData/Local/Temp"),
+        );
+        let p = Paths::under(&d.config, &d.data, &d.cache, &d.state, &d.runtime);
+        assert_eq!(
+            p.config_file,
+            Path::new("/C/Users/me/AppData/Roaming/mico/config.toml")
+        );
+        assert_eq!(
+            p.library_file,
+            Path::new("/C/Users/me/AppData/Local/mico/library.toml")
+        );
+        assert_eq!(p.cache_dir, Path::new("/C/Users/me/AppData/Local/mico/pcm"));
+        assert_eq!(
+            p.socket(),
+            Path::new("/C/Users/me/AppData/Local/Temp/mico/micod.sock")
+        );
+        // a Unix socket path on Windows must stay under 108 bytes
+        assert!(p.socket().as_os_str().len() < 108);
+    }
 
     #[test]
     fn macos_keeps_files_in_library_and_the_socket_in_tmpdir() {
@@ -210,6 +270,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn runtime_dir_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();

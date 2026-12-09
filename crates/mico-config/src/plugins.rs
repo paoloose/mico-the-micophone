@@ -1,8 +1,11 @@
 //! Local plugin files. The manager copies only explicitly supplied artifacts.
 
-use std::ffi::{CString, OsStr};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,6 +18,8 @@ fn bundle(name: &OsStr) -> io::Result<bool> {
     match Path::new(name).extension().and_then(OsStr::to_str) {
         // .dylib: LADSPA on macOS
         Some("clap" | "so" | "dylib") => Ok(false),
+        // .dll: LADSPA on Windows
+        Some("dll") if cfg!(windows) => Ok(false),
         Some("lv2") => Ok(true),
         _ => Err(invalid(
             "expected a .clap file, .so or .dylib file, or .lv2 bundle",
@@ -92,6 +97,17 @@ pub fn install(root: &Path, source: &Path) -> io::Result<PathBuf> {
     let complete = staging.path().join(name);
     copy(source, &complete)?;
     let destination = root.join(name);
+    #[cfg(windows)]
+    {
+        // Windows cannot exchange two names: the old bundle moves aside first, so for a moment
+        // neither is installed (a scan then simply does not list it).
+        if is_bundle && destination.exists() {
+            let aside = stage(root)?;
+            fs::rename(&destination, aside.path().join(name))?;
+        }
+        fs::rename(&complete, &destination)?;
+    }
+    #[cfg(unix)]
     match fs::rename(&complete, &destination) {
         Err(err)
             if is_bundle && matches!(err.raw_os_error(), Some(libc::ENOTEMPTY | libc::EEXIST)) =>

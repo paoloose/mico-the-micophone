@@ -2,8 +2,8 @@
 //! socket: `mico` names it instead of saying Mico is not running, and `mico daemon stop`
 //! stops it even though it cannot talk to it otherwise.
 
+use mico_ipc::local::UnixListener;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};

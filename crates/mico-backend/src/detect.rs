@@ -26,6 +26,8 @@ pub struct Probe {
     pub libpulse: bool,
     /// Whether this is macOS, where Core Audio is always the sound server.
     pub core_audio: bool,
+    /// Whether this is Windows, where WASAPI is always the sound server.
+    pub wasapi: bool,
 }
 
 /// Outcome of [`decide`].
@@ -52,6 +54,12 @@ pub fn decide(p: &Probe) -> Result<Decision, String> {
             BackendKind::CoreAudio if !p.core_audio => {
                 Err("Core Audio backend forced, but this is not macOS".into())
             }
+            BackendKind::Wasapi if !p.wasapi => {
+                Err("WASAPI backend forced, but this is not Windows".into())
+            }
+            b if p.wasapi && b != BackendKind::Wasapi => {
+                Err(format!("{b} backend forced, but Windows uses WASAPI"))
+            }
             BackendKind::PipeWire | BackendKind::Pulse if p.core_audio => Err(format!(
                 "{forced} backend forced, but macOS uses Core Audio"
             )),
@@ -73,6 +81,9 @@ pub fn decide(p: &Probe) -> Result<Decision, String> {
             ),
             b => ok(b, "forced by configuration"),
         };
+    }
+    if p.wasapi {
+        return ok(BackendKind::Wasapi, "WASAPI is the sound server (Windows)");
     }
     if p.core_audio {
         return ok(
@@ -131,11 +142,18 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// `$XDG_RUNTIME_DIR`, falling back to `/run/user/<uid>`.
+#[cfg(unix)]
 pub fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         // SAFETY: getuid has no preconditions and cannot fail.
         .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })))
+}
+
+/// Windows has no runtime directory for sound servers: the temporary directory stands in.
+#[cfg(windows)]
+pub fn runtime_dir() -> PathBuf {
+    std::env::temp_dir()
 }
 
 /// Path of the PulseAudio native socket (honours `PULSE_SERVER=unix:...`).
@@ -166,10 +184,35 @@ pub fn probe_system(forced: Option<BackendKind>) -> Probe {
         libpipewire: sys::libpipewire_version(),
         libpulse: sys::can_load(c"libpulse.so.0"),
         core_audio: cfg!(target_os = "macos"),
+        wasapi: cfg!(windows),
+    }
+}
+
+/// On Windows there is no PipeWire or PulseAudio to look for.
+#[cfg(windows)]
+mod sys {
+    use std::ffi::CStr;
+    use std::path::Path;
+
+    pub fn is_socket(_: &Path) -> bool {
+        false
+    }
+
+    pub fn socket_peer_comm(_: &Path) -> Option<String> {
+        None
+    }
+
+    pub fn can_load(_: &CStr) -> bool {
+        false
+    }
+
+    pub fn libpipewire_version() -> Option<(u32, u32, u32)> {
+        None
     }
 }
 
 /// The few OS calls the probe needs. Kept small and isolated because they use FFI.
+#[cfg(unix)]
 mod sys {
     #![allow(unsafe_code)]
 
@@ -279,6 +322,7 @@ mod tests {
             libpipewire: libpw,
             libpulse,
             core_audio: false,
+            wasapi: false,
         }
     }
 
@@ -366,6 +410,30 @@ mod tests {
         // and Core Audio is refused elsewhere
         let linux = Probe {
             forced: Some(BackendKind::CoreAudio),
+            ..probe(Some("pipewire-pulse"), true, NEW, true)
+        };
+        assert!(decide(&linux).is_err());
+    }
+
+    #[test]
+    fn windows_always_uses_wasapi() {
+        let win = Probe {
+            wasapi: true,
+            ..Probe::default()
+        };
+        assert_eq!(decide(&win).unwrap().backend, BackendKind::Wasapi);
+        let forced = |b| Probe {
+            forced: Some(b),
+            ..win.clone()
+        };
+        assert_eq!(
+            decide(&forced(BackendKind::Wasapi)).unwrap().backend,
+            BackendKind::Wasapi
+        );
+        assert!(decide(&forced(BackendKind::PipeWire)).is_err());
+        assert!(decide(&forced(BackendKind::CoreAudio)).is_err());
+        let linux = Probe {
+            forced: Some(BackendKind::Wasapi),
             ..probe(Some("pipewire-pulse"), true, NEW, true)
         };
         assert!(decide(&linux).is_err());

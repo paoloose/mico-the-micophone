@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use crate::local::UnixStream;
 use crate::{
     ENVELOPE_VERSION, ErrorBody, ErrorCode, Event, MAX_SERVER_LINE, PROTO, Request,
     RequestEnvelope, Response, ServerEnvelope, decode, encode,
@@ -377,7 +377,7 @@ impl SharedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use crate::local::UnixListener;
 
     /// A tiny fake daemon answering hello and echoing play requests as errors.
     fn fake_daemon(path: &Path) -> std::thread::JoinHandle<()> {

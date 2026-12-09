@@ -1,7 +1,9 @@
 //! `micod` launcher: detects the sound server and replaces itself with the matching daemon
-//! variant (`micod-pipewire` or `micod-pulse` on Linux, `micod-coreaudio` on macOS). It links
-//! no audio library, so it runs even where one of them is missing.
+//! variant (`micod-pipewire` or `micod-pulse` on Linux, `micod-coreaudio` on macOS,
+//! `micod-wasapi` on Windows, where it starts the variant and waits for it). It links no audio
+//! library, so it runs even where one of them is missing.
 
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +14,7 @@ use mico_daemon::exit;
 const USAGE: &str = "\
 micod — Mico the Micophone audio daemon
 
-USAGE: micod [--backend auto|pipewire|pulse|coreaudio] [--print-backend] [--cleanup-stale] [--version]
+USAGE: micod [--backend auto|pipewire|pulse|coreaudio|wasapi] [--print-backend] [--cleanup-stale] [--version]
 
   --backend X       use a specific sound-server backend (default: auto, or $MICO_BACKEND)
   --print-backend   print which backend would be used and why, then exit
@@ -26,8 +28,9 @@ fn parse_backend(s: &str) -> Result<Option<BackendKind>, String> {
         "pipewire" | "pw" => Ok(Some(BackendKind::PipeWire)),
         "pulse" | "pulseaudio" => Ok(Some(BackendKind::Pulse)),
         "coreaudio" => Ok(Some(BackendKind::CoreAudio)),
+        "wasapi" => Ok(Some(BackendKind::Wasapi)),
         o => Err(format!(
-            "unknown backend '{o}' (use auto, pipewire, pulse or coreaudio)"
+            "unknown backend '{o}' (use auto, pipewire, pulse, coreaudio or wasapi)"
         )),
     }
 }
@@ -57,6 +60,12 @@ fn find_variant(name: &str) -> Option<PathBuf> {
         .find(|p| is_executable(p))
 }
 
+#[cfg(windows)]
+fn is_executable(p: &Path) -> bool {
+    p.is_file()
+}
+
+#[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -125,6 +134,7 @@ fn main() {
         BackendKind::PipeWire => "micod-pipewire",
         BackendKind::Pulse => "micod-pulse",
         BackendKind::CoreAudio => "micod-coreaudio",
+        BackendKind::Wasapi => "micod-wasapi.exe",
     };
     let Some(path) = find_variant(name) else {
         eprintln!(
@@ -143,7 +153,20 @@ fn main() {
     if cleanup {
         cmd.arg("--cleanup-stale");
     }
-    let err = cmd.env("MICO_BACKEND_REASON", &decision.reason).exec();
-    eprintln!("micod: cannot start {}: {err}", path.display());
-    std::process::exit(exit::FAILURE);
+    cmd.env("MICO_BACKEND_REASON", &decision.reason);
+    // Windows cannot replace a process: run the variant and end as it ends
+    #[cfg(windows)]
+    match cmd.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(exit::FAILURE)),
+        Err(err) => {
+            eprintln!("micod: cannot start {}: {err}", path.display());
+            std::process::exit(exit::FAILURE);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let err = cmd.exec();
+        eprintln!("micod: cannot start {}: {err}", path.display());
+        std::process::exit(exit::FAILURE);
+    }
 }

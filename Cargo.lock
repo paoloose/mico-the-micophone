@@ -2206,6 +2206,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2303,6 +2304,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2327,6 +2329,7 @@ dependencies = [
  "toml",
  "tracing",
  "ulid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2347,6 +2350,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vst3",
+ "windows-sys 0.61.2",
  "x11-dl",
 ]
 
@@ -2402,6 +2406,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "uds_windows",
  "url",
 ]
 
