@@ -1,6 +1,6 @@
 ; Mico the Micophone for Windows: one installer with Mico and the usbip-win2 driver package
 ; that attaches Mico Mic (see docs/adr/0003-windows-virtual-mic.md).
-; Built by scripts/package-windows.ps1, which defines Version, Stage and Out.
+; Built by scripts/package-windows.ps1, which defines Version, Stage, Out, InstallArch and OutputStem.
 
 #ifndef Version
   #error Version is not defined: build with scripts/package-windows.ps1
@@ -12,19 +12,22 @@ AppName=Mico the Micophone
 AppVersion={#Version}
 AppPublisher=Mico the Micophone
 AppPublisherURL=https://github.com/paoloose/mico-the-micophone
+VersionInfoProductName=Mico the Micophone
+VersionInfoCompany=Mico the Micophone
+VersionInfoDescription=Mico the Micophone Setup
 DefaultDirName={autopf}\Mico
 DefaultGroupName=Mico
 DisableProgramGroupPage=yes
 ; Program Files and the usbip-win2 driver need an administrator, once
 PrivilegesRequired=admin
-; The installer includes a native x64 driver.
-ArchitecturesAllowed=x64os
-ArchitecturesInstallIn64BitMode=x64os
+; The bundled driver and application must match the native OS architecture.
+ArchitecturesAllowed={#InstallArch}
+ArchitecturesInstallIn64BitMode={#InstallArch}
 ; Application capture requires the build 20348 process loopback API.
 MinVersion=10.0.20348
 LicenseFile={#Stage}\Mico\LICENSE
 OutputDir={#Out}
-OutputBaseFilename=mico-windows-x86_64-setup
+OutputBaseFilename={#OutputStem}
 UninstallDisplayIcon={app}\mico-gui.exe
 Compression=lzma2
 SolidCompression=yes

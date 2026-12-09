@@ -4,13 +4,16 @@
 # (found with vswhere) and 7-Zip (for .tar.xz). Prints the DLL's path.
 #
 #   powershell scripts/windows/build-lilv.ps1 <out-dir>
-param([Parameter(Mandatory)][string]$Out)
+param(
+    [Parameter(Mandatory)][string]$Out,
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64'
+)
 $ErrorActionPreference = 'Stop'
 
 $lilv = '0.24.26'; $serd = '0.32.4'; $sord = '0.16.18'; $sratom = '0.6.18'; $zix = '0.6.2'; $lv2 = '1.18.10'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
-$key = Join-Path $Out "lilv-$lilv-x64"
+$key = Join-Path $Out "lilv-$lilv-$Architecture"
 $dll = Join-Path $key 'lilv-0.dll'
 $versions = [ordered]@{ lilv = $lilv; serd = $serd; sord = $sord; sratom = $sratom; zix = $zix; lv2 = $lv2 }
 $missingNotices = $versions.Keys | Where-Object { -not (Test-Path (Join-Path $key "$_-COPYING")) }
@@ -64,16 +67,16 @@ try {
     }
     $linkRsp = Join-Path $work 'link.rsp'
     $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-    $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+    $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
     if (-not (Test-Path $vcvars)) { throw 'Visual Studio C++ tools not found' }
     # the compiler's messages to the console: the output is only the DLL's path
-    cmd /c "`"$vcvars`" >nul && $($steps -join ' && ')" | Out-Host
+    cmd /c "`"$vcvars`" $Architecture >nul && $($steps -join ' && ')" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'compiling lilv failed' }
     # the objects exist now: list them for the linker
     (@('/nologo', '/DLL', "/OUT:`"$work\lilv-0.dll`"") +
         @(Get-ChildItem "$work\obj" -Recurse -Filter *.obj | ForEach-Object { "`"$($_.FullName)`"" })) |
         Set-Content -Encoding ascii $linkRsp
-    cmd /c "`"$vcvars`" >nul && link @`"$linkRsp`"" | Out-Host
+    cmd /c "`"$vcvars`" $Architecture >nul && link @`"$linkRsp`"" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'linking lilv failed' }
     New-Item -ItemType Directory -Force $key | Out-Null
     Copy-Item "$work\lilv-0.dll" $dll

@@ -17,4 +17,7 @@ if rustup target list --installed 2>/dev/null | grep -q x86_64-pc-windows-msvc; 
 else
     echo "skipping the Windows check: rustup target add x86_64-pc-windows-msvc"
 fi
+if rustup target list --installed 2>/dev/null | grep -q aarch64-pc-windows-msvc; then
+    sh scripts/check-windows.sh aarch64-pc-windows-msvc
+fi
 echo "all checks passed"
