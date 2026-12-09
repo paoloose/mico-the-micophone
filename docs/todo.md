@@ -129,7 +129,9 @@ audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
       Win32 window; Mico Picks for `windows-x86_64` (RNNoise LV2).
 - [x] Installer (Inno Setup): Mico, usbip-win2 when missing, Start menu, start at sign-in.
 - [ ] A test pass on a real PC: microphone, headphones, latency, plugin windows, the
-      installer's screens, SmartScreen.
+      installer's screens, SmartScreen, and an app's level through process loopback with a
+      player of known level (on the runners PowerShell's player arrives at -34 dBFS from a
+      -18 dBFS file, through Windows' old sound API).
 - [ ] LV2 on Windows: build lilv (meson, MSVC) and ship `lilv-0.dll` next to the host.
 - [ ] VST3 plugin windows (an HWND frame, as the CLAP window).
 - [ ] A pid.codes product id for the device (it uses the test id `1209:0001`).
