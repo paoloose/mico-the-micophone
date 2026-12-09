@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use mico_backend_wasapi::{AppOutputPolicy, OutputOverrides};
 use mico_graph::{CALL, Graph, Link, Node, NodeKind};
 use mico_ipc::{Client, GraphInfo, Request, Response};
-use mico_testkit::signal::{glitches, sine, tone_db, tone_span};
+use mico_testkit::signal::{db, glitches, rms, sine, tone_db, tone_span};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, EDataFlow, IAudioCaptureClient,
@@ -149,6 +150,51 @@ fn mico_sink_id() -> Option<String> {
         let value = id.to_string().ok();
         CoTaskMemFree(Some(id.0.cast()));
         value
+    }
+}
+
+/// Windows can apply a different default input gain on each runner. Calibrate just the
+/// temporary Mico endpoint for the exact-level test and restore its previous settings.
+struct RecordingLevel {
+    volume: IAudioEndpointVolume,
+    gain: f32,
+    muted: bool,
+}
+
+impl RecordingLevel {
+    fn unity() -> Self {
+        let device = endpoint(eCapture, "Mico Mic").expect("Mico Mic endpoint");
+        // SAFETY: COM is initialized by `start`. This is the endpoint created by this test.
+        unsafe {
+            let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).unwrap();
+            let gain = volume.GetMasterVolumeLevel().unwrap();
+            let muted = volume.GetMute().unwrap().as_bool();
+            let restore = Self {
+                volume,
+                gain,
+                muted,
+            };
+            eprintln!("Windows input level was {gain:.2} dB, muted: {muted}");
+            restore
+                .volume
+                .SetMasterVolumeLevel(0.0, std::ptr::null())
+                .unwrap();
+            restore.volume.SetMute(false, std::ptr::null()).unwrap();
+            assert!(restore.volume.GetMasterVolumeLevel().unwrap().abs() < 0.1);
+            restore
+        }
+    }
+}
+
+impl Drop for RecordingLevel {
+    fn drop(&mut self) {
+        // SAFETY: the test thread still owns the COM apartment and the endpoint.
+        unsafe {
+            let _ = self.volume.SetMute(self.muted, std::ptr::null());
+            let _ = self
+                .volume
+                .SetMasterVolumeLevel(self.gain, std::ptr::null());
+        }
     }
 }
 
@@ -313,6 +359,7 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
     }
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (daemon, mut c) = start();
+    let recording_level = RecordingLevel::unity();
     let home = daemon.home.path().to_path_buf();
 
     let clip = home.join("beep.wav");
@@ -372,11 +419,15 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
     let body = &audio[start + 4800..end - 4800];
     let level = tone_db(body, CLIP_HZ);
     let breaks = glitches(body, CLIP_HZ, 0.01);
-    eprintln!("clip in Mico Mic: {dur:.3} s at {level:.2} dBFS, {breaks} glitches");
+    eprintln!(
+        "clip in Mico Mic: {dur:.3} s at {level:.2} dBFS, {breaks} glitches (RMS {:.2} dBFS)",
+        db(rms(body))
+    );
     assert!((dur - 1.0).abs() < 0.05, "clip lasted {dur:.3} s");
     assert!((level - CLIP_DB).abs() < 0.5, "clip at {level:.2} dBFS");
     assert_eq!(breaks, 0, "the clip was not clean");
 
+    drop(recording_level);
     shut_down(daemon, c);
 }
 

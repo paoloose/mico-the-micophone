@@ -282,16 +282,17 @@ pub fn record_mico_mic(
     let (client, event) = open(&device.id, CHANNELS).map_err(|e| e.to_string())?;
     // SAFETY: the shared-mode client was initialized on this COM thread by `open`.
     let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(|e| e.to_string())?;
+    let buffer_size = unsafe { client.GetBufferSize() }.map_err(|e| e.to_string())?;
     unsafe { client.Start() }.map_err(|e| e.to_string())?;
     let deadline = std::time::Instant::now() + duration + std::time::Duration::from_secs(5);
-    let mut silence = Vec::new();
+    let mut packet = Vec::with_capacity(buffer_size as usize * CHANNELS);
     let result = (|| {
         while remaining > 0 {
             if std::time::Instant::now() >= deadline {
                 return Err("Mico Mic stopped delivering audio".into());
             }
-            // SAFETY: one client and one capture thread. Release the complete packet even
-            // when the requested recording ends partway through it or writing fails.
+            // SAFETY: one client and one capture thread. Copy the samples before releasing the
+            // complete packet so a slow WAV write cannot hold the WASAPI buffer.
             unsafe {
                 if capture.GetNextPacketSize().map_err(|e| e.to_string())? == 0 {
                     event.wait(100);
@@ -304,18 +305,17 @@ pub fn record_mico_mic(
                     .map_err(|e| e.to_string())?;
                 let count = remaining.min(frames as usize);
                 let samples = count * CHANNELS;
-                let written = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null()
-                {
-                    silence.resize(samples, 0.0);
-                    write(&silence)
+                packet.clear();
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    packet.resize(samples, 0.0);
                 } else {
-                    write(std::slice::from_raw_parts(data.cast::<f32>(), samples))
-                };
-                let released = capture.ReleaseBuffer(frames).map_err(|e| e.to_string());
-                written.map_err(|e| e.to_string())?;
-                released?;
+                    packet
+                        .extend_from_slice(std::slice::from_raw_parts(data.cast::<f32>(), samples));
+                }
+                capture.ReleaseBuffer(frames).map_err(|e| e.to_string())?;
                 remaining -= count;
             }
+            write(&packet).map_err(|e| e.to_string())?;
         }
         Ok(())
     })();
