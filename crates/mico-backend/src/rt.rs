@@ -370,6 +370,11 @@ impl CaptureSide {
         }
     }
 
+    /// Frames waiting for the engine (for drift correction).
+    pub fn buffered_frames(&self) -> usize {
+        self.tx.buffered()
+    }
+
     /// Pushes interleaved f32 samples with `channels` channels. Real-time safe.
     pub fn push_interleaved(&mut self, data: &[f32], channels: usize) {
         if channels <= 1 {
@@ -406,6 +411,11 @@ impl std::fmt::Debug for MonitorSide {
 }
 
 impl MonitorSide {
+    /// Frames the engine produced that are not yet played (for drift correction).
+    pub fn buffered_frames(&self) -> usize {
+        self.rx.available() / 2
+    }
+
     /// Fills interleaved stereo output. Real-time safe.
     pub fn pull_interleaved(&mut self, out: &mut [f32]) -> Pull {
         let n = out.len() / 2 * 2;

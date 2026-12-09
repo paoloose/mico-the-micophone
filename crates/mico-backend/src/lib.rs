@@ -14,6 +14,7 @@
 
 pub mod apps;
 pub mod detect;
+pub mod drift;
 pub mod jitter;
 pub mod rt;
 

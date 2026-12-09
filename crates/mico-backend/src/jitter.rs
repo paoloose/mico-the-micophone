@@ -82,6 +82,11 @@ impl FeedProducer {
         &self.stats
     }
 
+    /// Samples written and not yet taken (for drift correction).
+    pub fn buffered(&self) -> usize {
+        self.tx.buffer().capacity() - self.tx.slots()
+    }
+
     /// Whether the consumer half still exists.
     pub fn is_abandoned(&self) -> bool {
         self.tx.is_abandoned()
