@@ -660,7 +660,10 @@ fn favorites_are_starred_on_pads_and_played_from_the_module() {
         r,
         Request::Play { clip, .. } if clip == "A1"
     )));
-    assert!(h.query_by_label("bruh").is_none(), "only favorites are in the module");
+    assert!(
+        h.query_by_label("bruh").is_none(),
+        "only favorites are in the module"
+    );
     // a pad's star marks it
     tab(&mut h, "Soundboard");
     h.get_by_label("Favorite bruh").click_accesskit();

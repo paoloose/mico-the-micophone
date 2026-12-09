@@ -396,7 +396,7 @@ fn gain_pan_and_disabled_nodes_shape_the_signal() {
         Node::new("pan", NodeKind::Pan { pan: 1.0 }),
     )
     .unwrap();
-    let meter = g.add_node(NodeKind::Meter);
+    let meter = g.add_node(NodeKind::meter());
     g.connect(&Endpoint::new("level", "out"), &Endpoint::new(&meter, "in"));
     let slots = Slots::for_graph(&g);
     let mut h = harness();
@@ -627,4 +627,23 @@ fn every_summed_input_is_aligned_even_with_two_lanes() {
         200 + LAT,
         "the clip waits for the voice"
     );
+}
+
+#[test]
+fn a_meter_keeps_its_latest_samples_for_its_views() {
+    let mut g = unity();
+    let meter = g.add_node(NodeKind::meter());
+    g.connect(&Endpoint::new(MIC, "out"), &Endpoint::new(&meter, "in"));
+    let mut h = harness();
+    h.ctl.set_graph(compile_with(&g, &[])).unwrap();
+    let ramp: Vec<f32> = (0..4800).map(|i| i as f32 / 4800.0).collect();
+    h.run(&ramp, 256);
+    let scopes: Vec<_> = h.ctl.scopes().map(|(id, _)| id.to_owned()).collect();
+    assert_eq!(scopes, std::slice::from_ref(&meter));
+    let (_, scope) = h.ctl.scopes().next().unwrap();
+    let (mut l, mut r) = (vec![0.0; 4], vec![0.0; 4]);
+    assert_eq!(scope.latest(&mut l, &mut r), 4);
+    // the newest input frames, the mono mic on both sides
+    assert!((l[3] - 4799.0 / 4800.0).abs() < 1e-6, "{l:?}");
+    assert_eq!(l, r);
 }

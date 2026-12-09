@@ -294,7 +294,7 @@ fn outputs_sum_and_fan_out_and_most_nodes_are_optional() {
     );
     let fx = g.add_node(NodeKind::plugin("clap:test.fx"));
     let gain = g.add_node(NodeKind::gain());
-    let meter = g.add_node(NodeKind::Meter);
+    let meter = g.add_node(NodeKind::meter());
     g.add_node(NodeKind::Note {
         text: "hello".into(),
     });

@@ -559,6 +559,27 @@ pub struct Meters {
     /// Each running LFO and Envelope Follower, keyed by node ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub modulators: std::collections::BTreeMap<String, ModulatorMeter>,
+    /// What each Meter node set to a view other than levels shows, keyed by node ID. Since
+    /// 2.2.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub views: std::collections::BTreeMap<String, MeterViewData>,
+}
+
+/// The data of a Meter's view ([`mico_graph::MeterView`]). Levels in dBFS, -120 for silence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum MeterViewData {
+    /// The waveform (mono, -1..1), oldest first, starting on a rising zero crossing.
+    Scope { wave: Vec<f32> },
+    /// Level per log-spaced band from 20 Hz to 20 kHz.
+    Spectrum { bands: Vec<f32> },
+    /// (side, mid) points for a vectorscope, the correlation of left and right (-1..1) and
+    /// each side's RMS level.
+    Stereo {
+        points: Vec<[f32; 2]>,
+        correlation: f32,
+        rms_db: [f32; 2],
+    },
 }
 
 /// What a modulator does now.

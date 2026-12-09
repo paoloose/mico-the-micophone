@@ -29,7 +29,7 @@ pub(crate) fn resizable(kind: &NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Plugin { .. }
-            | NodeKind::Meter
+            | NodeKind::Meter { .. }
             | NodeKind::Note { .. }
             | NodeKind::Vocoder { .. }
     )
@@ -72,7 +72,7 @@ pub(crate) fn module_width(kind: &NodeKind) -> f32 {
         NodeKind::Soundboard { .. } => 260.0,
         NodeKind::Note { .. } => 200.0,
         NodeKind::Gain { .. } | NodeKind::Pan { .. } => 170.0,
-        NodeKind::Meter => 260.0,
+        NodeKind::Meter { .. } => 260.0,
         NodeKind::Lfo { .. } | NodeKind::Follower { .. } => 250.0,
         _ => 200.0,
     }
@@ -689,7 +689,7 @@ mod tests {
         // a second edit while the first is on its way: queued
         assert!(
             p.edit(|g| {
-                g.add_node(NodeKind::Meter);
+                g.add_node(NodeKind::meter());
             })
             .is_none()
         );
@@ -724,7 +724,7 @@ mod tests {
             graph
                 .nodes
                 .iter()
-                .any(|n| matches!(n.kind, NodeKind::Meter))
+                .any(|n| matches!(n.kind, NodeKind::Meter { .. }))
         );
         assert_eq!(
             graph
@@ -873,7 +873,7 @@ mod tests {
     fn duplicating_copies_inner_cables_and_skips_singletons() {
         let mut g = mico_graph::default_graph();
         let a = g.add_node(NodeKind::gain());
-        let b = g.add_node(NodeKind::Meter);
+        let b = g.add_node(NodeKind::meter());
         g.connect(&Endpoint::new(&a, "out"), &Endpoint::new(&b, "in"));
         let ids: BTreeSet<String> = [a.clone(), b.clone(), "call".into()].into();
         let map = duplicate(&mut g, &ids);

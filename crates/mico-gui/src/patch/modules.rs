@@ -684,20 +684,64 @@ impl MicoApp {
                     self.patch.end_gesture();
                 }
             }
-            NodeKind::Meter => {
+            NodeKind::Meter { view } => {
+                let view = *view;
+                let title = self.title(node);
+                // what it shows: a live setting
+                ui.horizontal(|ui| {
+                    for v in mico_graph::MeterView::ALL {
+                        let r = ui.selectable_label(view == v, v.label());
+                        if r.clicked() && v != view {
+                            let id = node.id.clone();
+                            let req = self.patch.edit(|g| {
+                                if let Some(n) = g.node_mut(&id) {
+                                    n.kind = NodeKind::Meter { view: v };
+                                }
+                            });
+                            self.send(req);
+                        }
+                    }
+                });
                 let level = self
                     .port_level(graph, &Endpoint::new(&node.id, "in"), false)
                     .unwrap_or_default();
-                meter(
-                    ui,
-                    level.peak,
-                    level.rms,
-                    &format!("{} level", self.title(node)),
-                    14.0,
-                );
-                let empty = Default::default();
-                let history = self.meter_history.get(&node.id).unwrap_or(&empty);
-                crate::widgets::level_history(ui, history, Category::Utilities.color());
+                meter(ui, level.peak, level.rms, &format!("{title} level"), 14.0);
+                let color = Category::Utilities.color();
+                let data = self.meters.views.get(&node.id);
+                use mico_ipc::MeterViewData as D;
+                match view {
+                    mico_graph::MeterView::Levels => {
+                        let empty = Default::default();
+                        let history = self.meter_history.get(&node.id).unwrap_or(&empty);
+                        crate::widgets::level_history(ui, history, color);
+                    }
+                    mico_graph::MeterView::Scope => {
+                        let wave = match data {
+                            Some(D::Scope { wave }) => Some(wave.as_slice()),
+                            _ => None,
+                        };
+                        crate::meter_views::scope(ui, wave, color, &title);
+                    }
+                    mico_graph::MeterView::Spectrum => {
+                        let bands = match data {
+                            Some(D::Spectrum { bands }) => Some(bands.as_slice()),
+                            _ => None,
+                        };
+                        let peaks = self.spectrum_peaks.get(&node.id).map(Vec::as_slice);
+                        crate::meter_views::spectrum(ui, bands, peaks, color, &title);
+                    }
+                    mico_graph::MeterView::Stereo => {
+                        let stereo = match data {
+                            Some(D::Stereo {
+                                points,
+                                correlation,
+                                rms_db,
+                            }) => Some((points.as_slice(), *correlation, *rms_db)),
+                            _ => None,
+                        };
+                        crate::meter_views::stereo(ui, stereo, color, &title);
+                    }
+                }
                 ui.label(
                     RichText::new(if level.rms.is_finite() {
                         format!("{:.1} dB RMS · {:.1} dB peak", level.rms, level.peak)
