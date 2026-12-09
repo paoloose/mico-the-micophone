@@ -83,6 +83,30 @@ impl NowPlaying {
             .reduce(f32::max)
     }
 
+    /// The queue of `board` as dense rows, for its module on the Patch: emoji, name, state,
+    /// times and gain on one line, then a waveform to seek on; pause, loop and stop.
+    pub fn compact(&mut self, ui: &mut Ui, clips: &[ClipInfo], board: &str) -> Vec<Request> {
+        let mut requests = Vec::new();
+        for (&id, row) in &mut self.rows {
+            if row.info.board != board {
+                continue;
+            }
+            let clip = clips.iter().find(|c| c.id == row.info.clip);
+            if !self.waveforms.contains_key(&row.info.clip)
+                && self.asked.insert(row.info.clip.clone())
+            {
+                requests.push(Request::Waveform {
+                    clip: row.info.clip.clone(),
+                });
+            }
+            let peaks = self.waveforms.get(&row.info.clip).map(Vec::as_slice);
+            ui.push_id(("compact", id), |ui| {
+                compact_row(ui, id, row, clip, peaks, &mut requests)
+            });
+        }
+        requests
+    }
+
     /// The deck: a card per instance playing out of `board`.
     pub fn draw(
         &mut self,
@@ -115,6 +139,118 @@ impl NowPlaying {
             ui.label(RichText::new("Nothing playing. Click a pad to play it.").color(theme::DIM));
         }
         requests
+    }
+}
+
+fn compact_row(
+    ui: &mut Ui,
+    id: PlaybackId,
+    row: &mut Row,
+    clip: Option<&ClipInfo>,
+    peaks: Option<&[u8]>,
+    requests: &mut Vec<Request>,
+) {
+    let mut send = |action| {
+        requests.push(Request::Transport {
+            playback: id,
+            action,
+        })
+    };
+    let name = clip.map_or("Clip", |c| c.name.as_str());
+    let color = clip_color(clip);
+    let duration = row.info.duration_secs.max(0.0);
+    let position = predict(&row.info, row.sampled.elapsed());
+    let shown = row.seek.unwrap_or(position);
+    let state = row.info.state;
+    ui.spacing_mut().item_spacing = Vec2::new(3.0, 1.0);
+    let mut tail = format!("{}/{}", stamp(shown), stamp(duration));
+    match state {
+        PlaybackState::Paused => tail.insert_str(0, "paused "),
+        PlaybackState::Buffering => tail.insert_str(0, "buffering "),
+        _ => {}
+    }
+    if row.info.gain_db.abs() > 0.05 {
+        tail.push_str(&format!(" {:+.0}dB", row.info.gain_db));
+    }
+    if row.info.underruns > 0 {
+        tail.push_str(&format!(" {}×underrun", row.info.underruns));
+    }
+    ui.add_enabled_ui(state != PlaybackState::Stopping, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_height(18.0);
+            if let Some(e) = clip.and_then(|c| c.emoji.as_deref()) {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                crate::emoji::glyph(ui, rect, e);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Icon::Stop
+                    .mini(ui, &format!("Stop {name}"), theme::TEXT)
+                    .clicked()
+                {
+                    send(Transport::Stop);
+                }
+                let paused = state == PlaybackState::Paused;
+                let (icon, what) = if paused {
+                    (Icon::Play, "Resume")
+                } else {
+                    (Icon::Pause, "Pause")
+                };
+                if icon
+                    .mini(ui, &format!("{what} {name}"), theme::TEXT)
+                    .clicked()
+                {
+                    send(if paused {
+                        Transport::Resume
+                    } else {
+                        Transport::Pause
+                    });
+                }
+                let looping = row.info.looping;
+                if Icon::Repeat
+                    .mini(
+                        ui,
+                        &format!("Loop {name}"),
+                        if looping { theme::ACCENT } else { theme::DIM },
+                    )
+                    .clicked()
+                {
+                    send(Transport::Loop { on: !looping });
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(name).size(11.0)).truncate())
+                        .on_hover_text(name);
+                });
+            });
+        });
+        let mut seek = shown;
+        let w = waveform(ui, name, peaks, color, &mut seek, duration, 16.0);
+        // the times on the waveform, so the name keeps the line above
+        let font = egui::FontId::monospace(10.0);
+        let galley = ui.painter().layout_no_wrap(tail.clone(), font, theme::TEXT);
+        let at = w.rect.right_center() - Vec2::new(galley.size().x + 3.0, galley.size().y / 2.0);
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                at - Vec2::new(2.0, 0.0),
+                galley.size() + Vec2::new(4.0, 0.0),
+            ),
+            2.0,
+            Color32::from_black_alpha(170),
+        );
+        ui.painter().galley(at, galley, theme::TEXT);
+        let w = w.on_hover_text(format!("{name}: {tail}"));
+        if w.dragged() {
+            row.seek = Some(seek);
+        }
+        if w.drag_stopped() || (w.changed() && !w.dragged()) {
+            send(Transport::Seek { secs: seek });
+            row.info.position_secs = seek;
+            row.sampled = Instant::now();
+            row.seek = None;
+        }
+    });
+    ui.add_space(3.0);
+    if state == PlaybackState::Playing {
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
     }
 }
 
@@ -191,7 +327,7 @@ fn card(
                 }
                 let shown = row.seek.unwrap_or(position);
                 let mut seek = shown;
-                let w = waveform(ui, name, peaks, color, &mut seek, duration);
+                let w = waveform(ui, name, peaks, color, &mut seek, duration, 40.0);
                 if w.dragged() {
                     row.seek = Some(seek);
                 }
@@ -290,8 +426,9 @@ fn waveform(
     color: Color32,
     secs: &mut f64,
     duration: f64,
+    height: f32,
 ) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), 40.0);
+    let size = Vec2::new(ui.available_width(), height);
     let (rect, mut r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let before = *secs;
     if (r.dragged() || r.clicked())
@@ -325,7 +462,7 @@ fn waveform(
     };
     let x_play = rect.left() + rect.width() * played;
     let mid = rect.center().y;
-    let half = rect.height() / 2.0 - 2.0;
+    let half = (rect.height() / 2.0 - 2.0).max(1.0);
     match peaks.filter(|p| !p.is_empty()) {
         Some(peaks) => {
             let n = peaks.len();

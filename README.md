@@ -112,6 +112,12 @@ active bank with **Add clips…** or by dropping them onto the window. Repeated 
 independent instances by default; set **Pressing again** in the pad editor to restart or
 toggle instead.
 
+The **star** in a pad's corner (shown on hover, and always once set) makes it a favorite. The
+Soundboard module on the Patch lists everything playing out of that board, one compact row
+each (name, times, level, pause, loop, stop, and a waveform to click or drag to seek), and its
+favorites as emoji tiles: click one to play it, drag it to reorder (the tiles show the order
+they would end in while you drag).
+
 The strip at the top sets the board's **Level** (the same as its module on the Patch), a
 **Next play** level added to the pads you play next, and the **Fade time** used by **Fade**
 and **Fade all**. **Now playing** on the left has a card per instance: click or drag on its

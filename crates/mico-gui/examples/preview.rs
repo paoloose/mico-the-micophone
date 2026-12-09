@@ -63,7 +63,13 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
         playing,
         preparing: None,
         streamed: false,
-        favorite: None,
+        // airhorn, drumroll and bruh are favorites, in that order
+        favorite: match id {
+            "1" => Some(0),
+            "5" => Some(1),
+            "2" => Some(2),
+            _ => None,
+        },
     }
 }
 
@@ -421,17 +427,30 @@ impl DaemonLink for Fake {
                 names: vec!["Cues".into(), "Music".into()],
             }));
             out.push(Incoming::Event(Event::Playbacks {
-                playbacks: vec![mico_ipc::PlaybackInfo {
-                    id: 1,
-                    clip: "3".into(),
-                    state: mico_ipc::PlaybackState::Playing,
-                    position_secs: 32.0,
-                    duration_secs: 125.0,
-                    looping: false,
-                    gain_db: -3.0,
-                    board: "board".into(),
-                    underruns: 0,
-                }],
+                playbacks: vec![
+                    mico_ipc::PlaybackInfo {
+                        id: 1,
+                        clip: "3".into(),
+                        state: mico_ipc::PlaybackState::Playing,
+                        position_secs: 32.0,
+                        duration_secs: 125.0,
+                        looping: false,
+                        gain_db: -3.0,
+                        board: "board".into(),
+                        underruns: 0,
+                    },
+                    mico_ipc::PlaybackInfo {
+                        id: 2,
+                        clip: "1".into(),
+                        state: mico_ipc::PlaybackState::Paused,
+                        position_secs: 0.9,
+                        duration_secs: 2.4,
+                        looping: true,
+                        gain_db: 0.0,
+                        board: "board".into(),
+                        underruns: 0,
+                    },
+                ],
             }));
             if !self.has("nofx") {
                 out.push(Incoming::Event(Event::Effects { effects: effects() }));

@@ -43,6 +43,18 @@ impl Icon {
         egui::Image::new((texture.id(), Vec2::splat(size))).tint(tint)
     }
 
+    /// A small frameless icon button, for dense rows.
+    pub(crate) fn mini(self, ui: &mut Ui, label: &str, tint: Color32) -> Response {
+        let image = self.image(ui, tint, 12.0);
+        let response = ui.add_sized(
+            Vec2::splat(18.0),
+            Button::image(image).frame_when_inactive(false),
+        );
+        let name = label.to_string();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        response.on_hover_text(label)
+    }
+
     pub(crate) fn button(self, ui: &mut Ui, label: &str) -> Response {
         self.toggle(ui, label, false, crate::theme::TEXT)
     }
