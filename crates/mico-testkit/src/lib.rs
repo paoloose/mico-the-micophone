@@ -11,7 +11,9 @@
 pub mod bins;
 pub mod fixtures;
 pub mod signal;
+#[cfg(unix)]
 pub mod stack;
 pub mod wav;
 
+#[cfg(unix)]
 pub use stack::{AudioStack, FakeMic, Micod, StackKind, StackOptions};

@@ -49,7 +49,18 @@ pub fn helper_dirs() -> Vec<std::path::PathBuf> {
     v
 }
 
+/// Finds a helper executable by name (`name.exe` on Windows).
+#[cfg(windows)]
+pub fn find_helper(name: &str) -> Option<std::path::PathBuf> {
+    let file = format!("{name}.exe");
+    helper_dirs()
+        .into_iter()
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
 /// Finds a helper executable by name.
+#[cfg(unix)]
 pub fn find_helper(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     helper_dirs().into_iter().map(|d| d.join(name)).find(|p| {

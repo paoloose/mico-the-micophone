@@ -23,8 +23,15 @@ mod settings;
 mod soundboard;
 mod widgets;
 
-/// Opens a link or file with the desktop's default app: `open` on macOS, `xdg-open` elsewhere.
+/// Opens a link or file with the desktop's default app: `open` on macOS, the shell's handler
+/// on Windows, `xdg-open` elsewhere.
 pub(crate) fn open_external(target: &str) -> std::io::Result<()> {
+    if cfg!(windows) {
+        return std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
+            .spawn()
+            .map(drop);
+    }
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {

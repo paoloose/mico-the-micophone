@@ -49,12 +49,18 @@ fn fmt_db(db: f32) -> String {
 fn micod_path() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("micod")))
+        .and_then(|p| {
+            p.parent()
+                .map(|d| d.join(format!("micod{}", std::env::consts::EXE_SUFFIX)))
+        })
         .filter(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from("micod"))
 }
 
 fn has_user_unit() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     std::process::Command::new("systemctl")
         .args(["--user", "cat", "mico.service"])
         .stdout(std::process::Stdio::null())
@@ -75,12 +81,21 @@ fn start_daemon(socket: &Path) -> Res<()> {
             ));
         }
     } else {
-        use std::os::unix::process::CommandExt;
         let mut cmd = std::process::Command::new(micod_path());
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .process_group(0);
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        // detached, without a console window
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+        }
         cmd.spawn()
             .map_err(|e| Failure::Unreachable(format!("cannot start micod: {e}")))?;
     }
@@ -1381,7 +1396,12 @@ fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
     std::thread::sleep(Duration::from_secs_f32(secs.max(0.5)));
     // stop our own recorder politely so it finishes the WAV header
     // SAFETY: kill(2) on the PID of the child we just spawned.
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT)
+    };
+    #[cfg(windows)]
+    let _ = child.kill();
     let _ = child.wait();
     let mut r = hound::WavReader::open(&file)
         .map_err(|e| Failure::Daemon(format!("recording failed ({e}); is Mico running?")))?;

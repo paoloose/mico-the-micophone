@@ -6,6 +6,7 @@
 //!
 //! Skipped when the PipeWire tools are missing. The LSP part needs
 //! `sh scripts/fetch-test-plugins.sh`.
+#![cfg(unix)]
 
 use std::path::Path;
 use std::time::{Duration, Instant};

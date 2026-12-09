@@ -258,7 +258,28 @@ impl DaemonLink for SocketLink {
     }
 }
 
+/// Starts the daemon next to the window's executable, detached and without a console window.
+#[cfg(windows)]
+pub fn start_daemon() {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let micod = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("micod.exe")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("micod.exe"));
+    let _ = std::process::Command::new(micod)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        .spawn();
+}
+
 /// Starts the daemon: via its systemd user unit when installed, otherwise directly.
+#[cfg(unix)]
 pub fn start_daemon() {
     let unit = std::process::Command::new("systemctl")
         .args(["--user", "start", "mico.service"])
@@ -291,9 +312,36 @@ set out to out & POSIX path of f & linefeed
 end repeat
 return out"#;
 
-/// Opens a native file chooser: the system one on macOS, zenity/kdialog/qarma elsewhere when
-/// available. Returns None when no chooser exists (the window then explains drag and drop).
+/// The PowerShell that asks for audio files on Windows (the system's open dialog) and prints
+/// one path per line, in UTF-8.
+const WINDOWS_CHOOSER: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+Add-Type -AssemblyName System.Windows.Forms; \
+$d = New-Object System.Windows.Forms.OpenFileDialog; \
+$d.Title = 'Add clips'; $d.Multiselect = $true; \
+$d.Filter = 'Audio|*.wav;*.mp3;*.ogg;*.oga;*.flac'; \
+if ($d.ShowDialog() -eq 'OK') { $d.FileNames }";
+
+/// Opens a native file chooser: the system one on macOS and Windows, zenity/kdialog/qarma
+/// elsewhere when available. Returns None when no chooser exists (the window then explains
+/// drag and drop).
 pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
+    if cfg!(windows) {
+        #[cfg(windows)]
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-STA", "-Command", WINDOWS_CHOOSER]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // no console window
+        let o = cmd.output().ok()?;
+        return Some(
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+        );
+    }
     if cfg!(target_os = "macos") {
         // cancelling makes osascript fail with nothing on stdout: no files
         let o = std::process::Command::new("osascript")
