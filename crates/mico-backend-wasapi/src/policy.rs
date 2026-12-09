@@ -95,9 +95,12 @@ impl Policy {
     pub fn set(&self, pid: u32, endpoint: Option<&str>) -> windows::core::Result<()> {
         let set: SetFn = self.slot(SET_SLOT);
         let id = endpoint.map(|e| HSTRING::from(interface_id(e)));
-        let raw = id
-            .as_ref()
-            .map_or(std::ptr::null_mut(), |h| h.as_ptr() as *mut c_void);
+        // the HSTRING handle itself, by value (as_ptr would be its characters); none: back to
+        // the default output
+        let raw = id.as_ref().map_or(std::ptr::null_mut(), |h| {
+            // SAFETY: an HSTRING is one pointer-sized handle; it stays owned by `id`.
+            unsafe { std::mem::transmute_copy::<HSTRING, *mut c_void>(h) }
+        });
         for role in [eMultimedia, eConsole] {
             // SAFETY: the method's own signature; the HSTRING outlives the call.
             unsafe { set(self.this, pid, eRender, role, raw).ok()? };
