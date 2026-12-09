@@ -154,11 +154,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'mico --version failed' }
           if (-not (Test-Path 'C:\Program Files\USBip\usbip.exe')) { throw 'usbip-win2 was not installed' }
           Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Mico
-      - name: Record a clip from the installed Mico Mic
-        env:
-          MICO_WINDOWS_E2E: '1'
-          MICO_BIN_DIR: 'C:\Program Files\Mico'
-        run: cargo test --locked -p mico-daemon --test windows a_clip_reaches_an_app_recording_mico_mic -- --exact --nocapture
+      - name: Record from the installed Mico Mic as a standard user
+        shell: pwsh
+        run: ./scripts/windows/test-installed-as-user.ps1
       - name: Uninstall
         shell: pwsh
         run: |
