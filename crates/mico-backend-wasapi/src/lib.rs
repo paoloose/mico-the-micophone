@@ -38,3 +38,5 @@ pub use ledger::OutputOverrides;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use policy::Policy as AppOutputPolicy;
+#[cfg(windows)]
+pub use streams::record_mico_mic;

@@ -1362,9 +1362,8 @@ fn db(x: f64) -> f64 {
     }
 }
 
-/// Records Mico Mic with pw-record (or parecord) and prints levels and dropouts.
-fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
-    let file = file.unwrap_or_else(|| PathBuf::from(format!("mico-mic-{}.wav", now_secs())));
+#[cfg(not(windows))]
+fn record_to_file(file: &Path, duration: Duration) -> Res<()> {
     let mut child = std::process::Command::new("pw-record")
         .args([
             "--target",
@@ -1376,7 +1375,7 @@ fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
             "--format",
             "f32",
         ])
-        .arg(&file)
+        .arg(file)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -1389,24 +1388,68 @@ fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
                     "--format=float32le",
                     "--file-format=wav",
                 ])
-                .arg(&file)
+                .arg(file)
                 .stderr(std::process::Stdio::piped())
                 .spawn()
         })
         .map_err(|e| Failure::Daemon(format!("need pw-record or parecord: {e}")))?;
-    if !json {
-        eprintln!("Recording Mico Mic for {secs} s…");
-    }
-    std::thread::sleep(Duration::from_secs_f32(secs.max(0.5)));
+    std::thread::sleep(duration);
     // stop our own recorder politely so it finishes the WAV header
     // SAFETY: kill(2) on the PID of the child we just spawned.
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGINT)
-    };
-    #[cfg(windows)]
-    let _ = child.kill();
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let _ = child.wait();
+    Ok(())
+}
+
+#[cfg(windows)]
+fn record_to_file(file: &Path, duration: Duration) -> Res<()> {
+    let save_error = |e: &dyn std::fmt::Display| {
+        Failure::Daemon(format!(
+            "could not save recording to {}: {e}",
+            file.display()
+        ))
+    };
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut partial = tempfile::NamedTempFile::new_in(parent).map_err(|e| save_error(&e))?;
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer =
+        hound::WavWriter::new(partial.as_file_mut(), spec).map_err(|e| save_error(&e))?;
+    mico_backend_wasapi::record_mico_mic(duration, |samples| {
+        for sample in samples {
+            writer
+                .write_sample(*sample)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    })
+    .map_err(Failure::Daemon)?;
+    writer.finalize().map_err(|e| save_error(&e))?;
+    partial.persist(file).map_err(|e| save_error(&e))?;
+    Ok(())
+}
+
+/// Records Mico Mic and prints levels and dropouts.
+fn record(secs: f32, file: Option<PathBuf>, json: bool) -> Res<()> {
+    if !secs.is_finite() || secs < 0.0 {
+        return Err(Failure::Daemon(
+            "recording duration must be finite and nonnegative".into(),
+        ));
+    }
+    let duration = Duration::try_from_secs_f32(secs.max(0.5))
+        .map_err(|e| Failure::Daemon(format!("invalid recording duration: {e}")))?;
+    let file = file.unwrap_or_else(|| PathBuf::from(format!("mico-mic-{}.wav", now_secs())));
+    if !json {
+        eprintln!("Recording Mico Mic for {} s…", duration.as_secs_f32());
+    }
+    record_to_file(&file, duration)?;
     let mut r = hound::WavReader::open(&file)
         .map_err(|e| Failure::Daemon(format!("recording failed ({e}); is Mico running?")))?;
     let spec = r.spec();
