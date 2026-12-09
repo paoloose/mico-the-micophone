@@ -26,10 +26,10 @@ pub struct Status {
 
 impl Status {
     pub(crate) fn reset(&self) {
-        self.connected.store(false, Ordering::Relaxed);
         self.mic_open.store(false, Ordering::Relaxed);
         self.sink_open.store(false, Ordering::Relaxed);
         self.mic_urbs_queued.store(0, Ordering::Relaxed);
+        self.connected.store(false, Ordering::Release);
     }
 }
 
