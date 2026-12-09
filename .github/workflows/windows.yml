@@ -10,6 +10,9 @@ on:
       - 'crates/**'
       - 'plugins/**'
       - 'Cargo.lock'
+      - 'scripts/**'
+      - 'packaging/**'
+      - 'xtask/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
