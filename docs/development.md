@@ -146,8 +146,7 @@ reference from `mico plugins --json`, publisher, tested version, and an HTTPS pa
 upstream release page. Presets are optional and use stable keys and native numeric values
 from `mico fx --json`. Include the compatibility test result for the exact build reviewed.
 
-`cargo xtask picks check` validates the metadata without running plugins. The Astro gallery
-exports the same reviewed catalog embedded in Mico and reads it from SQLite at request time.
+`cargo xtask picks check` validates the metadata without running plugins.
 Give each pick a unique lowercase ID. Each downloadable ZIP needs a `[[picks.downloads]]`
 block: its `platform` (`linux-x86_64`, or `macos` for universal binaries), the publisher's
 HTTPS URL, a reviewed SHA-256, and the exact artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
@@ -155,15 +154,11 @@ RNNoise entries in `plugins/picks.toml`. The CLI pins these instructions at rele
 Keep builds that depend on distro-specific libraries as package links. Run compatibility
 checks on an isolated test machine or runner.
 
-### Local builds and gallery
+### Local builds
 
 ```sh
 cargo xtask build plugins target/mico-plugins
 cargo xtask build app target/mico-build --release
-npm --prefix web ci
-npm --prefix web run build
-npm --prefix web run test:ssr
-npm --prefix web start
 ```
 
 Omit `--release` for debug binaries. The `app` build puts the CLI, GUI, daemon, and host
@@ -193,14 +188,8 @@ GitHub Actions packages Linux on Debian 12, macOS on a macOS 15 runner and Windo
 a Windows Server 2025 runner. A manual dispatch on a branch
 produces downloadable CI artifacts. Pushing a version tag matching the workspace version
 (for example `v0.1.0`) publishes the tested files together in a GitHub Release after
-the gallery checks pass. Windows builds remain CI artifacts while the USB device uses the
+the catalog checks pass. Windows builds remain CI artifacts while the USB device uses the
 shared test product ID. Stable filenames keep the website's latest-release links intact.
-
-The gallery needs Node.js 24 or newer. Deploy the Node SSR entry point, client assets, and
-locked dependencies, with a writable working directory or `MICO_DATABASE_URL` pointing
-to a SQLite file on a persistent volume. Set `HOST` and `PORT` for the host environment.
-The web repository layer uses Drizzle with libSQL. Its SQLite file defaults to
-`web/.data/picks.sqlite` when started via npm. The manifest is at `/api/manifest.json`.
 
 ## Debugging
 
