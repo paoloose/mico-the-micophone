@@ -44,6 +44,7 @@ fn enabled() -> bool {
 struct Daemon {
     child: Child,
     log: PathBuf,
+    socket: PathBuf,
 }
 
 impl Daemon {
@@ -55,10 +56,22 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
+            // politely first, so the daemon writes its log out
+            let _ = mico_ipc::client::shutdown(&self.socket);
+            let end = Instant::now() + Duration::from_secs(10);
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
         eprintln!("----- micod log -----\n{}", self.log());
+        let usbip = Command::new(r"C:\Program Files\USBip\usbip.exe")
+            .arg("port")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        eprintln!("----- usbip port -----\n{usbip}");
     }
 }
 
@@ -88,6 +101,11 @@ fn mico_mic() -> IMMDevice {
 /// Records Mico Mic as an app would, for `secs`; `during` runs once the stream started.
 /// Returns the left channel.
 fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
+    try_record(secs, during).unwrap()
+}
+
+/// [`record`], or why recording stopped (the endpoint went away).
+fn try_record(secs: f32, during: impl FnOnce()) -> windows::core::Result<Vec<f32>> {
     let d = mico_mic();
     let fmt = WAVEFORMATEX {
         wFormatTag: 3,
@@ -101,7 +119,7 @@ fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
     let mut left = Vec::new();
     // SAFETY: COM calls; the buffer is read only between GetBuffer and ReleaseBuffer.
     unsafe {
-        let c: IAudioClient = d.Activate(CLSCTX_ALL, None).unwrap();
+        let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         c.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
@@ -109,10 +127,9 @@ fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
             0,
             &fmt,
             None,
-        )
-        .unwrap();
-        let cap: IAudioCaptureClient = c.GetService().unwrap();
-        c.Start().unwrap();
+        )?;
+        let cap: IAudioCaptureClient = c.GetService()?;
+        c.Start()?;
         let mut during = Some(during);
         let end = Instant::now() + Duration::from_secs_f32(secs);
         while Instant::now() < end {
@@ -120,11 +137,10 @@ fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
             if let Some(f) = during.take() {
                 f();
             }
-            while cap.GetNextPacketSize().unwrap() > 0 {
+            while cap.GetNextPacketSize()? > 0 {
                 let mut data = std::ptr::null_mut();
                 let (mut frames, mut flags) = (0u32, 0u32);
-                cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None)
-                    .unwrap();
+                cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
                 let n = frames as usize;
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     left.extend(std::iter::repeat_n(0.0, n));
@@ -132,12 +148,12 @@ fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
                     let s = std::slice::from_raw_parts(data as *const f32, 2 * n);
                     left.extend(s.iter().step_by(2));
                 }
-                cap.ReleaseBuffer(frames).unwrap();
+                cap.ReleaseBuffer(frames)?;
             }
         }
-        c.Stop().unwrap();
+        c.Stop()?;
     }
-    left
+    Ok(left)
 }
 
 fn connect(socket: &Path, deadline: Duration) -> Client {
@@ -180,6 +196,7 @@ fn start() -> (Daemon, Client, tempfile::TempDir) {
     let daemon = Daemon {
         child,
         log: home.path().join("state/micod.log"),
+        socket: home.path().join("run/micod.sock"),
     };
     let mut c = connect(
         &home.path().join("run/micod.sock"),
@@ -347,9 +364,16 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
         .push(Link::new("player-call", ("player", "out"), (CALL, "in")));
     let graph = apply(&mut c, graph);
 
+    // a recording that loses its endpoint (it was made again) is tried again on the new one
     let heard = || {
-        let audio = record(2.5, || {});
-        tone_db(&audio[48_000..], APP_HZ)
+        for attempt in 1..=3 {
+            match try_record(2.5, || {}) {
+                Ok(audio) => return tone_db(&audio[48_000..], APP_HZ),
+                Err(e) => eprintln!("recording attempt {attempt} failed: {e}"),
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        f32::NEG_INFINITY
     };
     let mut level = f32::NEG_INFINITY;
     assert!(
