@@ -24,7 +24,11 @@ pub fn testplugins() -> PathBuf {
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("target"));
-        let p = target.join("debug/libmico_fx_testplugins.so");
+        let p = target.join(format!(
+            "debug/{}mico_fx_testplugins{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ));
         assert!(p.exists(), "{} missing", p.display());
         p
     })
