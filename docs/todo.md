@@ -132,8 +132,10 @@ audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
       installer's screens, SmartScreen, and an app's level through process loopback with a
       player of known level (on the runners PowerShell's player arrives at -34 dBFS from a
       -18 dBFS file, through Windows' old sound API).
-- [ ] LV2 on Windows: build lilv (meson, MSVC) and ship `lilv-0.dll` next to the host.
-- [ ] VST3 plugin windows (an HWND frame, as the CLAP window).
+- [x] LV2 on Windows: lilv built with Visual C++ (`scripts/windows/build-lilv.ps1`) and
+      shipped as `lilv-0.dll` next to the host; the Windows CI runs the LV2 tests with it.
+- [x] VST3 plugin windows: the view attached to the same Win32 window as CLAP's (written;
+      plugin windows are checked in the PC test pass, the runners cannot show them).
 - [ ] A pid.codes product id for the device (it uses the test id `1209:0001`).
 - [ ] `mico record` on Windows (it uses `pw-record`).
 - [ ] Device changes by notification (`IMMNotificationClient`) instead of polling.
