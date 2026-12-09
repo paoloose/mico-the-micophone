@@ -33,7 +33,7 @@ loopback only carries audio when the daemon is not running. `e2e.sh` prints both
 the voice-processing one going quiet is this problem coming back.
 
 **Windows** is checked by GitHub Actions (`.github/workflows/windows.yml`, on every push that
-touches the code), on Windows Server 2025 runners:
+touches the code), on x64 Windows Server 2025 and native ARM64 Windows 11 runners:
 
 | Job | What |
 |---|---|
@@ -193,7 +193,8 @@ GitHub Actions packages Linux on Debian 12, macOS on a macOS 15 runner and Windo
 a Windows Server 2025 runner. A manual dispatch on a branch
 produces downloadable CI artifacts. Pushing a version tag matching the workspace version
 (for example `v0.1.0`) publishes the tested files together in a GitHub Release after
-the gallery checks pass. Stable filenames keep the website's latest-release links intact.
+the gallery checks pass. Windows builds remain CI artifacts while the USB device uses the
+shared test product ID. Stable filenames keep the website's latest-release links intact.
 
 The gallery needs Node.js 24 or newer. Deploy the Node SSR entry point, client assets, and
 locked dependencies, with a writable working directory or `MICO_DATABASE_URL` pointing

@@ -26,15 +26,16 @@ Published binaries are built on Debian 12 (glibc 2.36). The portable directory a
 the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
-**Windows (preview, Windows 11 on an x64 PC)**: run `mico-windows-x86_64-setup.exe`
-from a release that lists the Windows installer. For preview testing, use the
-`mico-windows-x86_64` artifact from a passing [Windows CI run](https://github.com/paoloose/mico-the-micophone/actions/workflows/windows.yml).
+**Windows (preview, Windows 11)**: for testing, download the `mico-windows-x86_64` or
+`mico-windows-arm64` artifact for your PC from a passing
+[Windows CI run](https://github.com/paoloose/mico-the-micophone/actions/workflows/windows.yml),
+then run the setup executable in it.
 It installs Mico and, if needed, the free
 [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver package, which Microsoft signed:
 Mico Mic appears as a USB microphone, with no driver of Mico's own and nothing to turn off in
 Windows' security settings. Installing needs an administrator once, and USB devices pause for
-a moment while the driver installs. The installer is not signed, so Windows SmartScreen may ask
-once: **More info ▸ Run anyway**.
+a moment while the driver installs. Windows may warn about or block the unsigned preview
+installer, depending on the PC's security settings.
 
 Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
 microphone.
