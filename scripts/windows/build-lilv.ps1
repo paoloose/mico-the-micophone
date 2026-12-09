@@ -45,7 +45,7 @@ try {
         sratom = @(Get-Item "$r\src\sratom.c")
         lilv = @(Get-ChildItem "$l\src\*.c")
     }
-    $common = @('/nologo', '/c', '/O2', '/std:c11', '/w', '/MD',
+    $common = @('/nologo', '/c', '/O2', '/w', '/MD',
         '/DZIX_STATIC', '/DSERD_STATIC', '/DSORD_STATIC', '/DSRATOM_STATIC', '/DLILV_INTERNAL',
         '/D_CRT_SECURE_NO_WARNINGS') +
         @("$z\include", "$z\src", "$s\include", "$s\src", "$o\include", "$o\src", "$r\include",
