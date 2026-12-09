@@ -64,13 +64,14 @@ try {
     $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
     $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
     if (-not (Test-Path $vcvars)) { throw 'Visual Studio C++ tools not found' }
-    cmd /c "`"$vcvars`" >nul && $($steps -join ' && ')"
+    # the compiler's messages to the console: the output is only the DLL's path
+    cmd /c "`"$vcvars`" >nul && $($steps -join ' && ')" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'compiling lilv failed' }
     # the objects exist now: list them for the linker
     (@('/nologo', '/DLL', "/OUT:`"$work\lilv-0.dll`"") +
         @(Get-ChildItem "$work\obj" -Recurse -Filter *.obj | ForEach-Object { "`"$($_.FullName)`"" })) |
         Set-Content -Encoding ascii $linkRsp
-    cmd /c "`"$vcvars`" >nul && link @`"$linkRsp`""
+    cmd /c "`"$vcvars`" >nul && link @`"$linkRsp`"" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'linking lilv failed' }
     New-Item -ItemType Directory -Force $key | Out-Null
     Copy-Item "$work\lilv-0.dll" $dll
