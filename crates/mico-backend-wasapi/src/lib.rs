@@ -14,11 +14,15 @@
 pub mod plan;
 
 #[cfg(windows)]
+mod apps;
+#[cfg(windows)]
 mod backend;
 #[cfg(windows)]
 mod clock;
 #[cfg(windows)]
 mod devices;
+#[cfg(windows)]
+mod policy;
 #[cfg(windows)]
 mod streams;
 #[cfg(windows)]

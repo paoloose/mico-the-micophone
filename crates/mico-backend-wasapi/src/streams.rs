@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use mico_backend::drift::{Drift, Resampler};
+use mico_backend::jitter::FeedProducer;
 use mico_backend::rt::{CaptureSide, MonitorSide};
 use mico_core::ENGINE_RATE;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -27,7 +28,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{HSTRING, w};
 
 /// The stream buffer asked of Windows: 20 ms.
-const BUFFER_100NS: i64 = 200_000;
+pub const BUFFER_100NS: i64 = 200_000;
 /// How full the feeds between a device and the engine are kept: 15 ms (the engine takes
 /// 5 ms at a time, devices give or take about 10 ms).
 const TARGET_FILL: usize = (ENGINE_RATE / 1000 * 15) as usize;
@@ -100,12 +101,16 @@ impl Drop for Com {
 }
 
 /// A WASAPI event, closed on drop.
-struct Event(HANDLE);
+pub struct Event(HANDLE);
 
 impl Event {
-    fn new() -> windows::core::Result<Event> {
+    pub fn new() -> windows::core::Result<Event> {
         // SAFETY: an unnamed auto-reset event.
         Ok(Event(unsafe { CreateEventW(None, false, false, None)? }))
+    }
+
+    pub fn handle(&self) -> HANDLE {
+        self.0
     }
 
     /// Waits up to `ms`; true when signalled.
@@ -122,7 +127,7 @@ impl Drop for Event {
     }
 }
 
-fn format(channels: usize) -> WAVEFORMATEX {
+pub fn format(channels: usize) -> WAVEFORMATEX {
     let block = (channels * 4) as u16;
     WAVEFORMATEX {
         wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
@@ -212,17 +217,64 @@ impl Drop for Stream {
     }
 }
 
+/// Where a capture stream's audio goes: a feed to the engine, whose fill drives the drift
+/// correction.
+pub trait Sink: Send + 'static {
+    /// Frames waiting for the engine.
+    fn buffered_frames(&self) -> usize;
+    /// Pushes interleaved samples. Real-time safe.
+    fn push(&mut self, data: &[f32], channels: usize);
+}
+
+impl Sink for CaptureSide {
+    fn buffered_frames(&self) -> usize {
+        CaptureSide::buffered_frames(self)
+    }
+
+    fn push(&mut self, data: &[f32], channels: usize) {
+        self.push_interleaved(data, channels);
+    }
+}
+
+/// An application's stereo feed.
+impl Sink for FeedProducer {
+    fn buffered_frames(&self) -> usize {
+        self.buffered() / 2
+    }
+
+    fn push(&mut self, data: &[f32], _channels: usize) {
+        FeedProducer::push(self, data);
+    }
+}
+
 /// Records microphone `id` into the engine's mic feed.
 pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
     let id = id.to_string();
-    Stream::spawn("mico-mic", move |stop, started| {
+    let channels = side.wanted_channels();
+    capture_with(
+        "mico-mic",
+        "microphone",
+        move || open(&id, channels),
+        channels,
+        side,
+    )
+}
+
+/// Runs a capture stream `open` makes (on the stream's thread, with COM up) into `sink`.
+pub fn capture_with<S: Sink>(
+    name: &str,
+    what: &'static str,
+    open: impl FnOnce() -> windows::core::Result<(IAudioClient, Event)> + Send + 'static,
+    channels: usize,
+    sink: S,
+) -> Result<Stream, String> {
+    Stream::spawn(name, move |stop, started| {
         let _com = match Com::init() {
             Ok(c) => c,
             Err(e) => return drop(started.send(Err(e))),
         };
-        let channels = side.wanted_channels();
-        let opened = open(&id, channels).and_then(|(client, event)| {
-            // SAFETY: the client was initialised above.
+        let opened = open().and_then(|(client, event)| {
+            // SAFETY: the client was initialised by `open`.
             let cap: IAudioCaptureClient = unsafe { client.GetService()? };
             // SAFETY: as above.
             unsafe { client.Start()? };
@@ -230,11 +282,11 @@ pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
         });
         let (client, event, cap) = match opened {
             Ok(o) => o,
-            Err(e) => return drop(started.send(Err(format!("cannot open the microphone: {e}")))),
+            Err(e) => return drop(started.send(Err(format!("cannot open the {what}: {e}")))),
         };
         let _ = started.send(Ok(()));
         let _priority = ProAudio::enter();
-        let mut side = side;
+        let mut sink = sink;
         let mut drift = Drift::new(TARGET_FILL);
         let mut resampler = Resampler::new(channels);
         let zeros = vec![0.0f32; MAX_PACKET * channels];
@@ -262,10 +314,10 @@ pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
                             std::slice::from_raw_parts(data as *const f32, n * channels)
                         };
                     let mut push = || {
-                        let ratio = drift.update(side.buffered_frames(), n, ENGINE_RATE);
+                        let ratio = drift.update(sink.buffered_frames(), n, ENGINE_RATE);
                         out.clear();
                         resampler.process(input, ratio, |f| out.extend_from_slice(f));
-                        side.push_interleaved(&out, channels);
+                        sink.push(&out, channels);
                     };
                     #[cfg(feature = "rt-check")]
                     assert_no_alloc::assert_no_alloc(push);
@@ -275,7 +327,7 @@ pub fn capture(id: &str, side: CaptureSide) -> Result<Stream, String> {
                 }
             })();
             if let Err(e) = result {
-                tracing::warn!(error = %e, "the microphone stream stopped");
+                tracing::warn!(error = %e, "the {what} stream stopped");
                 break;
             }
         }
