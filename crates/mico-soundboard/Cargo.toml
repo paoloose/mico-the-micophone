@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+mico-graph.workspace = true
 mico-core.workspace = true
 mico-clip.workspace = true
 mico-config.workspace = true

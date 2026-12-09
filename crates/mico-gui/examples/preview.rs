@@ -1,19 +1,20 @@
 //! The window with made-up data and no daemon, for working on the look:
 //! `cargo run -p mico-gui --example preview [-- MODE]`.
 //!
-//! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `picker` (plugin
-//! picker open), `session` (Session details), `inspector` (the first
-//! plugin in its own window), `routing` (Routing view, with an application source), `detached` (Routing in its own window),
-//! `editor` (pad editor). Combine them with commas, e.g. `live,picker,inspector`. The fixtures: two microphones' worth of devices, five clips (one
-//! playing), two Input Sensitivity instances with different thresholds (the second
-//! bypassed). The layout is kept in memory only. Nothing here touches the sound server.
+//! Modes: `live` (two apps on air), `muted`, `off`, `nofx` (no effects), `apps` (an
+//! application source on the Patch), `meter` (a Meter module on the microphone), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `spawn` (the add menu open), `board` (the Soundboard
+//! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
+//! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
+//! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
+//! instances with different thresholds (the second bypassed). Edits on the Patch apply to a
+//! fake daemon in memory; nothing here touches the sound server.
 
 use std::time::Instant;
 
 use mico_gui::{DaemonLink, Incoming, LinkState, MicoApp};
 use mico_ipc::{
     ClipInfo, Device, EffectInfo, EffectMeters, EffectStatus, Event, Level, MeterPair, Meters,
-    ParamInfo, ParamKind, Request, Response, RetriggerName, RouteName, Status, Target, Widget,
+    ParamInfo, ParamKind, Request, Response, RetriggerName, Status, Target, Widget,
 };
 
 struct Fake {
@@ -22,6 +23,8 @@ struct Fake {
     sent_initial: bool,
     on: bool,
     replies: Vec<Incoming>,
+    /// The patch as edited in this preview.
+    patch: Option<mico_ipc::GraphInfo>,
 }
 
 fn dev(name: &str, desc: &str, class: &str, api: &str) -> Device {
@@ -51,7 +54,7 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
         file: format!("{id}.wav"),
         gain_db: 0.0,
         retrigger: RetriggerName::Overlap,
-        route: RouteName::Both,
+        board: "board".into(),
         hotkey: None,
         color: color.map(Into::into),
         duration_secs: secs,
@@ -64,21 +67,21 @@ fn clip(id: &str, name: &str, secs: f64, color: Option<&str>, playing: bool) -> 
 }
 
 impl Fake {
+    fn current(&mut self) -> mico_ipc::GraphInfo {
+        if self.patch.is_none() {
+            self.patch = Some(self.graph());
+        }
+        self.patch.clone().expect("just set")
+    }
+
     fn graph(&self) -> mico_ipc::GraphInfo {
         let mut graph = mico_graph::default_graph();
         if !self.has("nofx") {
             for (index, effect) in effects().into_iter().enumerate() {
-                let node = mico_graph::Node::new(
-                    effect.id,
-                    mico_graph::NodeKind::Plugin {
-                        plugin: effect.plugin,
-                        source: None,
-                        sidechain: false,
-                        enabled: effect.enabled,
-                        params: Default::default(),
-                    },
-                )
-                .labelled(&effect.name);
+                let mut node =
+                    mico_graph::Node::new(effect.id, mico_graph::NodeKind::plugin(effect.plugin))
+                        .labelled(&effect.name);
+                node.enabled = effect.enabled;
                 mico_graph::chain_insert(&mut graph, index, node).unwrap();
             }
         }
@@ -87,7 +90,7 @@ impl Fake {
             name: "Browser".into(),
             title: Some("Music tab".into()),
         }];
-        if self.has("routing") || self.has("detached") {
+        if self.has("apps") {
             graph.nodes.push(mico_graph::Node::new(
                 "browser",
                 mico_graph::NodeKind::Application {
@@ -97,7 +100,47 @@ impl Fake {
             graph.links.push(mico_graph::Link::new(
                 "browser-call",
                 ("browser", "out"),
-                (mico_graph::CALL_MIX, "in"),
+                (mico_graph::CALL, "in"),
+            ));
+        }
+        if self.has("lfo") {
+            graph.nodes.push(mico_graph::Node::new(
+                "lfo-1",
+                mico_graph::NodeKind::Lfo {
+                    target: mico_graph::ModTarget {
+                        target_node: Some("B".into()),
+                        target_param: Some("0".into()),
+                        min: -60.0,
+                        max: -30.0,
+                    },
+                    rate_hz: 0.5,
+                    shape: mico_graph::LfoShape::Triangle,
+                },
+            ));
+        }
+        if self.has("keys") {
+            graph.nodes.push(mico_graph::Node::new(
+                "keys-1",
+                mico_graph::NodeKind::Keyboard,
+            ));
+        }
+        if self.has("adder") {
+            // the Soundboard and the microphone grouped by an Adder on the way to Mico Mic
+            let sum = mico_graph::Node::new("sum", mico_graph::NodeKind::Add);
+            mico_graph::insert_on_link(&mut graph, "board-call", sum).unwrap();
+            graph.connect(
+                &mico_graph::Endpoint::new(mico_graph::MIC, "out"),
+                &mico_graph::Endpoint::new("sum", "in"),
+            );
+        }
+        if self.has("meter") {
+            graph
+                .nodes
+                .push(mico_graph::Node::new("meter", mico_graph::NodeKind::Meter));
+            graph.links.push(mico_graph::Link::new(
+                "mic-meter",
+                (mico_graph::MIC, "out"),
+                ("meter", "in"),
             ));
         }
         mico_ipc::GraphInfo {
@@ -147,6 +190,7 @@ impl Fake {
 
 fn param(key: &str, name: &str, min: f32, max: f32, unit: &str, kind: ParamKind) -> ParamInfo {
     ParamInfo {
+        slider_max: None,
         key: key.into(),
         name: name.into(),
         min,
@@ -217,6 +261,18 @@ fn plugin_list() -> mico_ipc::PluginList {
                 None,
             ),
         ],
+        folders: [
+            (
+                "clap",
+                vec!["~/.clap", "/usr/lib/clap", "/usr/local/lib/clap"],
+            ),
+            ("lv2", vec!["~/.lv2", "/usr/local/lib/lv2", "/usr/lib/lv2"]),
+            ("vst3", vec!["~/.vst3", "/usr/lib/vst3"]),
+            ("ladspa", vec!["~/.ladspa", "/usr/lib/ladspa"]),
+        ]
+        .into_iter()
+        .map(|(f, d)| (f.to_string(), d.into_iter().map(String::from).collect()))
+        .collect(),
         ..Default::default()
     }
 }
@@ -267,9 +323,66 @@ impl DaemonLink for Fake {
             Request::ListPlugins => self
                 .replies
                 .push(Incoming::Reply(Response::Plugins(plugin_list()))),
-            Request::GetGraph => self
-                .replies
-                .push(Incoming::Reply(Response::Graph(self.graph()))),
+            Request::GetSettings | Request::SetSettings { .. } => {
+                let mut settings = mico_ipc::Settings {
+                    mic_open: "on-demand".into(),
+                    mic_channel_mode: "mono-mix".into(),
+                    log_level: "info".into(),
+                    config_file: "~/.config/mico/config.toml".into(),
+                    log_file: Some("~/.local/state/mico/micod.log".into()),
+                    tempo_bpm: 120.0,
+                    beats_per_bar: 4,
+                    beat_unit: 4,
+                };
+                if let Request::SetSettings { patch } = req {
+                    settings.mic_open = patch.mic_open.unwrap_or(settings.mic_open);
+                    settings.mic_channel_mode =
+                        patch.mic_channel_mode.unwrap_or(settings.mic_channel_mode);
+                    settings.tempo_bpm = patch.tempo_bpm.unwrap_or(settings.tempo_bpm);
+                }
+                self.replies
+                    .push(Incoming::Reply(Response::Settings(settings)))
+            }
+            Request::Waveform { clip } => {
+                // a made-up shape: a swell with some texture
+                let peaks = (0..256)
+                    .map(|i| {
+                        let t = i as f32 / 255.0;
+                        let swell = (t * std::f32::consts::PI).sin();
+                        let grain = ((i * 37 % 23) as f32 / 23.0) * 0.35 + 0.65;
+                        (swell * grain * 230.0) as u8 + 12
+                    })
+                    .collect();
+                self.replies
+                    .push(Incoming::Reply(Response::Waveform { clip, peaks }))
+            }
+            Request::GetGraph => {
+                let g = self.current();
+                self.replies.push(Incoming::Reply(Response::Graph(g)))
+            }
+            Request::ApplyGraph { mut graph, .. } => {
+                let mut info = self.current();
+                graph.revision = info.graph.revision + 1;
+                info.graph = graph;
+                self.patch = Some(info.clone());
+                self.replies.push(Incoming::GraphApplied(Ok(info)));
+            }
+            Request::SetNode { node, patch } => {
+                let mut info = self.current();
+                if let Some(n) = info.graph.node_mut(&node) {
+                    if let Some(on) = patch.enabled {
+                        n.enabled = on;
+                    }
+                    if let Some(db) = patch.gain_db {
+                        n.kind.set_gain_db(db);
+                    }
+                    if let Some(label) = patch.label {
+                        n.label = label;
+                    }
+                }
+                self.patch = Some(info.clone());
+                self.replies.push(Incoming::Reply(Response::Graph(info)));
+            }
             Request::Doctor => self
                 .replies
                 .push(Incoming::Reply(Response::Doctor { report: doctor() })),
@@ -299,7 +412,7 @@ impl DaemonLink for Fake {
                     clip("5", "drumroll", 4.2, Some("#c47be8"), false),
                 ],
             }));
-            out.push(Incoming::Event(Event::Graph(self.graph())));
+            out.push(Incoming::Event(Event::Graph(self.current())));
             out.push(Incoming::Event(Event::Banks {
                 names: vec!["Cues".into(), "Music".into()],
             }));
@@ -312,7 +425,7 @@ impl DaemonLink for Fake {
                     duration_secs: 125.0,
                     looping: false,
                     gain_db: -3.0,
-                    route: RouteName::Monitor,
+                    board: "board".into(),
                     underruns: 0,
                 }],
             }));
@@ -347,6 +460,11 @@ impl DaemonLink for Fake {
                 ),
                 ((mico_graph::CALL, "in"), mic + 1.0),
                 ((mico_graph::HEADPHONES, "in"), mic - 2.0),
+                // speech-like: syllables over a slow phrase
+                (
+                    ("meter", "in"),
+                    -30.0 + 12.0 * (t * 7.0).sin().abs() * (t * 0.9).sin().max(0.2),
+                ),
             ]
             .map(|((node, port), rms)| {
                 (
@@ -360,14 +478,21 @@ impl DaemonLink for Fake {
             .into(),
             mixes: [
                 (
-                    mico_graph::CALL_MIX.into(),
+                    "sum".into(),
+                    MeterPair {
+                        peak: mic + 5.0,
+                        rms: mic,
+                    },
+                ),
+                (
+                    mico_graph::CALL.into(),
                     MeterPair {
                         peak: mic + 7.0,
                         rms: mic + 1.0,
                     },
                 ),
                 (
-                    mico_graph::HEADPHONES_MIX.into(),
+                    mico_graph::HEADPHONES.into(),
                     MeterPair {
                         peak: mic + 4.0,
                         rms: mic - 2.0,
@@ -395,13 +520,6 @@ impl DaemonLink for Fake {
                     MeterPair {
                         peak: -25.0,
                         rms: -29.0 + 3.0 * (t * 2.3).sin(),
-                    },
-                ),
-                (
-                    mico_graph::HEAR_MYSELF.into(),
-                    MeterPair {
-                        peak: mic,
-                        rms: mic - 6.0,
                     },
                 ),
             ]
@@ -482,22 +600,20 @@ fn main() -> eframe::Result {
                 started: Instant::now(),
                 sent_initial: false,
                 replies: vec![],
+                patch: None,
             }));
             for mode in &modes {
                 match mode.as_str() {
-                    "picker" => {
-                        app.fx.picker_open = true;
+                    "spawn" => {
                         app.fx.plugins = Some(plugin_list());
+                        app.open_add_menu(egui::pos2(520.0, 160.0));
                     }
                     "session" => app.session_open = true,
                     "inspector" => {
                         app.fx.inspectors.insert("B".into());
                     }
-                    "routing" => app.view = mico_gui::shell::View::Routing,
-                    "detached" => {
-                        app.view = mico_gui::shell::View::Routing;
-                        app.routing_detached = true;
-                    }
+                    "board" => app.view = mico_gui::shell::View::Board("board".into()),
+                    "settings" => app.view = mico_gui::shell::View::Settings,
                     _ => {}
                 }
             }

@@ -8,7 +8,7 @@
 //! Needs Node.js, `npm install` in `e2e/browser`, and a browser (`MICO_BROWSER`, default
 //! `chrome`). Skipped otherwise.
 
-#![cfg(feature = "pipewire")]
+#![cfg(all(feature = "pipewire", target_os = "linux"))]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ fn chromium_playback_reaches_mico_mic_through_a_mix() {
     info.graph.links.push(mico_graph::Link::new(
         "chromium-call",
         ("chromium", "out"),
-        (mico_graph::CALL_MIX, "in"),
+        (mico_graph::CALL, "in"),
     ));
     let applied = client
         .request(Request::ApplyGraph {
@@ -256,7 +256,7 @@ fn browser_captures_mico_mic_like_a_video_call() {
                     c.request(Request::Play {
                         clip: "beep".into(),
                         gain_db: None,
-                        route: None
+                        board: None
                     })
                     .unwrap(),
                     Response::Played { playback: Some(_) }

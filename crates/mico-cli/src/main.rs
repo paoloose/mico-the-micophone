@@ -92,7 +92,7 @@ fn start_daemon(socket: &Path) -> Res<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Err(Failure::Unreachable(
-        "micod did not start within 5 s (see `journalctl --user -u mico` or run `micod`)".into(),
+        "micod did not start within 5 s (see `mico logs`, or run `micod` to watch it start)".into(),
     ))
 }
 
@@ -103,8 +103,42 @@ fn connect(paths: &Paths, autostart: bool) -> Res<Client> {
             start_daemon(&paths.socket())?;
             Ok(Client::connect(&paths.socket(), CLIENT)?)
         }
+        Err(ClientError::Incompatible(why)) if autostart => {
+            replace_daemon(&paths.socket(), &why)?;
+            Ok(Client::connect(&paths.socket(), CLIENT)?)
+        }
         Err(e) => Err(e.into()),
     }
+}
+
+/// Stops a daemon of another version (it cannot serve this client) and starts this one.
+fn replace_daemon(socket: &Path, why: &str) -> Res<()> {
+    eprintln!("mico: replacing the running Mico daemon of another version ({why})");
+    stop_any_daemon(socket)?;
+    start_daemon(socket)
+}
+
+/// Asks any daemon on `socket` to stop, whatever its version, and waits until it is gone.
+/// Returns whether one was running.
+fn stop_any_daemon(socket: &Path) -> Res<bool> {
+    match mico_ipc::client::shutdown(socket) {
+        Ok(()) => {}
+        Err(ClientError::NotRunning(_)) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if matches!(
+            Client::connect(socket, CLIENT),
+            Err(ClientError::NotRunning(_))
+        ) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(Failure::Unreachable(
+        "the running daemon did not stop within 5 s; see `mico logs`".into(),
+    ))
 }
 
 fn fmt_value(p: &mico_ipc::ParamInfo, v: f32) -> String {
@@ -217,7 +251,7 @@ fn print_picks(list: &PluginList, query: Option<&str>) {
             pick.reference, pick.tested_version
         );
         if installed.is_none() && !list.scanning {
-            if pick.download.is_some() {
+            if pick.download().is_some() {
                 println!("  mico plugin get {}", pick.id);
             }
             for source in &pick.sources {
@@ -274,7 +308,7 @@ fn print_clips(clips: &[ClipInfo]) {
             c.name,
             c.duration_secs,
             fmt_db(c.gain_db),
-            format!("{:?}", c.route).to_lowercase(),
+            c.board,
             format!("{:?}", c.retrigger).to_lowercase(),
             c.hotkey.as_deref().unwrap_or("-"),
             state,
@@ -342,13 +376,13 @@ fn run(cli: Cli) -> Res<()> {
     let mut c = connect(&paths, autostart)?;
     let req = |c: &mut Client, r: Request| -> Res<Response> { Ok(c.request(r)?) };
     match cli.cmd {
-        Cmd::Play { clip, gain, route } => {
+        Cmd::Play { clip, gain, board } => {
             let reply = req(
                 &mut c,
                 Request::Play {
                     clip,
                     gain_db: gain,
-                    route: route.map(Into::into),
+                    board,
                 },
             )?;
             if json {
@@ -417,7 +451,7 @@ fn run(cli: Cli) -> Res<()> {
             clip,
             name,
             gain,
-            route,
+            board,
             retrigger,
             hotkey,
             color,
@@ -426,7 +460,7 @@ fn run(cli: Cli) -> Res<()> {
             let patch = ClipPatch {
                 name,
                 gain_db: gain,
-                route: route.map(Into::into),
+                board,
                 retrigger: retrigger.map(Into::into),
                 hotkey: opt(hotkey),
                 color: opt(color),
@@ -537,6 +571,60 @@ fn run(cli: Cli) -> Res<()> {
                     print_json(&s)
                 } else {
                     print_status(&s)
+                }
+            }
+        }
+        Cmd::Settings {
+            mic_open,
+            mic_channel,
+            tempo,
+            meter,
+        } => {
+            let meter = match meter.as_deref().map(|m| {
+                m.split_once('/').and_then(|(a, b)| {
+                    Some((a.trim().parse::<u8>().ok()?, b.trim().parse::<u8>().ok()?))
+                })
+            }) {
+                Some(None) => {
+                    return Err(Failure::Usage(
+                        "the meter is beats/unit, e.g. 4/4, 3/4 or 6/8".into(),
+                    ));
+                }
+                Some(Some(m)) => Some(m),
+                None => None,
+            };
+            let request = if mic_open.is_none()
+                && mic_channel.is_none()
+                && tempo.is_none()
+                && meter.is_none()
+            {
+                Request::GetSettings
+            } else {
+                Request::SetSettings {
+                    patch: mico_ipc::SettingsPatch {
+                        mic_open,
+                        mic_channel_mode: mic_channel,
+                        tempo_bpm: tempo,
+                        beats_per_bar: meter.map(|m| m.0),
+                        beat_unit: meter.map(|m| m.1),
+                    },
+                }
+            };
+            if let Response::Settings(s) = req(&mut c, request)? {
+                if json {
+                    print_json(&s)
+                } else {
+                    println!("mic open:      {}", s.mic_open);
+                    println!("mic channel:   {}", s.mic_channel_mode);
+                    println!(
+                        "tempo:         {} BPM, {}/{}",
+                        s.tempo_bpm, s.beats_per_bar, s.beat_unit
+                    );
+                    println!("log level:     {}", s.log_level);
+                    println!("config file:   {}", s.config_file);
+                    if let Some(log) = &s.log_file {
+                        println!("log file:      {log}");
+                    }
                 }
             }
         }
@@ -701,6 +789,7 @@ fn run(cli: Cli) -> Res<()> {
             }
         }
         Cmd::Route { action } => route(&mut c, action, json)?,
+        Cmd::Node { action } => node(&mut c, action, json)?,
         Cmd::Debug {
             action: DebugCmd::Level { filter },
         } => {
@@ -752,10 +841,17 @@ fn print_graph(info: &mico_ipc::GraphInfo) {
     let w = g.nodes.iter().map(|n| n.id.len()).max().unwrap_or(4).max(4);
     for n in &g.nodes {
         let what = match &n.kind {
-            mico_graph::NodeKind::Plugin {
-                plugin, enabled, ..
-            } => format!("Plugin {plugin} [{}]", if *enabled { "on" } else { "off" }),
-            k => k.label().to_string(),
+            mico_graph::NodeKind::Plugin { plugin, .. } => format!("Plugin {plugin}"),
+            mico_graph::NodeKind::Pan { pan } => format!("Pan {pan:+.2}"),
+            k => match k.gain_db() {
+                Some(db) => format!("{} {}", k.label(), fmt_db(db)),
+                None => k.label().to_string(),
+            },
+        };
+        let what = if n.enabled {
+            what
+        } else {
+            format!("{what} [off]")
         };
         let label = n
             .label
@@ -772,11 +868,7 @@ fn print_graph(info: &mico_ipc::GraphInfo) {
         } else {
             format!("  {}", fmt_db(l.gain_db))
         };
-        let level = match l.level {
-            Some(mico_graph::LinkLevel::MicToMonitor) => "  (hear-myself level)",
-            None => "",
-        };
-        println!("  {:w$}  {} → {}{gain}{level}", l.id, l.from, l.to);
+        println!("  {:w$}  {} → {}{gain}", l.id, l.from, l.to);
     }
     print_problems(&info.problems);
 }
@@ -806,6 +898,61 @@ fn resolve_plugin(l: &PluginList, q: &str) -> Res<String> {
             m.len()
         ))),
     }
+}
+
+/// `mico node`: lists the patch's nodes, or changes one node's live settings.
+fn node(c: &mut Client, action: Option<NodeCmd>, json: bool) -> Res<()> {
+    let (node, patch) = match action {
+        None => {
+            let Response::Graph(info) = c.request(Request::GetGraph)? else {
+                return Err(Failure::Daemon("unexpected reply".into()));
+            };
+            if json {
+                print_json(&info.graph.nodes);
+            } else {
+                print_graph(&info);
+            }
+            return Ok(());
+        }
+        Some(NodeCmd::Set {
+            node,
+            gain,
+            pan,
+            name,
+        }) => {
+            if gain.is_none() && pan.is_none() && name.is_none() {
+                return Err(Failure::Usage(
+                    "say what to change: --gain, --pan or --name".into(),
+                ));
+            }
+            let patch = mico_ipc::NodePatch {
+                gain_db: gain,
+                pan,
+                label: name.map(|n| (!n.trim().is_empty()).then_some(n)),
+                ..Default::default()
+            };
+            (node, patch)
+        }
+        Some(NodeCmd::On { node }) => (
+            node,
+            mico_ipc::NodePatch {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        ),
+        Some(NodeCmd::Off { node }) => (
+            node,
+            mico_ipc::NodePatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        ),
+    };
+    let reply = c.request(Request::SetNode { node, patch })?;
+    if json {
+        print_json(&reply);
+    }
+    Ok(())
 }
 
 fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
@@ -877,10 +1024,9 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 mico_fx::new_id(),
                 mico_graph::NodeKind::Plugin {
                     plugin: reference,
-                    source: (metadata.format == mico_ipc::PluginFormat::Vst3)
-                        .then_some(metadata.audio_inputs == 0),
+                    source: Some(metadata.audio_inputs == 0),
                     sidechain: metadata.sidechain_inputs > 0,
-                    enabled: true,
+                    notes: metadata.note_input,
                     params: Default::default(),
                 },
             );
@@ -932,7 +1078,7 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
                 for pick in &catalog.picks {
                     let action = if pick.bundled {
                         "included with Mico".into()
-                    } else if pick.download.is_some() {
+                    } else if pick.download().is_some() {
                         format!("mico plugin get {}", pick.id)
                     } else {
                         pick.sources[0].url.clone()
@@ -971,27 +1117,17 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
 }
 
 fn daemon(paths: &Paths, action: DaemonAction) -> Res<()> {
-    let stop = || -> Res<bool> {
-        match Client::connect(&paths.socket(), CLIENT) {
-            Ok(mut c) => {
-                let _ = c.request(Request::Shutdown);
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while paths.socket().exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Ok(true)
-            }
-            Err(ClientError::NotRunning(_)) => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    };
+    let stop = || stop_any_daemon(&paths.socket());
     match action {
         DaemonAction::Start => {
-            if Client::connect(&paths.socket(), CLIENT).is_ok() {
-                println!("micod is already running");
-                return Ok(());
+            match Client::connect(&paths.socket(), CLIENT) {
+                Ok(_) => {
+                    println!("micod is already running");
+                    return Ok(());
+                }
+                Err(ClientError::Incompatible(why)) => replace_daemon(&paths.socket(), &why)?,
+                Err(_) => start_daemon(&paths.socket())?,
             }
-            start_daemon(&paths.socket())?;
             println!("micod started");
         }
         DaemonAction::Stop => {
@@ -1027,7 +1163,13 @@ fn launcher_backend() -> String {
 }
 
 fn daemon_report(paths: &Paths) -> Option<serde_json::Value> {
-    let mut c = Client::connect(&paths.socket(), CLIENT).ok()?;
+    let mut c = match Client::connect(&paths.socket(), CLIENT) {
+        Ok(c) => c,
+        Err(ClientError::Incompatible(why)) => {
+            return Some(serde_json::json!({ "incompatible": why }));
+        }
+        Err(_) => return None,
+    };
     match c.request(Request::Doctor).ok()? {
         Response::Doctor { report } => Some(report),
         _ => None,
@@ -1117,6 +1259,12 @@ fn doctor(paths: &Paths, json: bool, report_file: Option<Option<PathBuf>>) -> Re
         println!("✗ Daemon: not running (start it with `mico daemon start`; see `mico logs`)");
         return Ok(());
     };
+    if let Some(why) = r["incompatible"].as_str() {
+        println!(
+            "✗ Daemon: another version is running ({why}); replace it with `mico daemon restart`"
+        );
+        return Ok(());
+    }
     println!(
         "✓ Daemon: running, version {}, up {} s",
         r["daemon_version"].as_str().unwrap_or("?"),

@@ -4,7 +4,11 @@
 use std::sync::Arc;
 
 use mico_core::clip::{ClipData, ClipId};
-use mico_core::engine::{Command, EngineController, EngineIo, EngineRt, Event};
+use mico_core::engine::graph::Slots;
+use mico_core::engine::{
+    Command, EngineConfig, EngineController, EngineIo, EngineRt, Event, new_engine,
+};
+use mico_graph::{Endpoint, Graph};
 
 pub const RATE: f32 = 48_000.0;
 
@@ -140,22 +144,55 @@ impl Harness {
     }
 }
 
-/// The default routing graph with plugin node `fx` inserted on cable `on` (None: the default
-/// graph), its lane run in engine lane slot `slot` (None: a wire).
+/// The default patch with every cable at 0 dB: the microphone into Mico Mic, the board into
+/// Mico Mic and the headphones.
+pub fn unity() -> Graph {
+    let mut g = mico_graph::default_graph();
+    for l in &mut g.links {
+        l.gain_db = 0.0;
+    }
+    g
+}
+
+/// [`unity`] plus a second board, `private`, wired only to the headphones.
+pub fn with_private() -> Graph {
+    let mut g = unity();
+    g.nodes.push(mico_graph::Node::new(
+        "private",
+        mico_graph::NodeKind::soundboard(),
+    ));
+    g.connect(
+        &Endpoint::new("private", "out"),
+        &Endpoint::new(mico_graph::HEADPHONES, "in"),
+    );
+    g
+}
+
+/// An engine that starts with `patch`.
+pub fn engine_with(patch: Graph) -> Harness {
+    Harness::new(new_engine(EngineConfig {
+        patch,
+        ..EngineConfig::default()
+    }))
+}
+
+/// The gain slot of node `id` in `patch` (as the engine assigns it for its initial patch).
+pub fn slot(patch: &Graph, id: &str) -> u16 {
+    Slots::for_graph(patch).gain(id).expect("node with a level")
+}
+
+/// The board slot of Soundboard `id` in `patch`.
+pub fn board(patch: &Graph, id: &str) -> u8 {
+    Slots::for_graph(patch).board(id).expect("a soundboard")
+}
+
+/// The unity patch with plugin node `fx` inserted on cable `on` (None: no plugin), its lane
+/// run in engine lane slot `slot` (None: a wire).
 pub fn graph_with(on: Option<&str>, slot: Option<u8>) -> mico_core::engine::graph::CompiledGraph {
     use mico_core::engine::graph::{LanePlan, compile, lanes};
-    let mut g = mico_graph::default_graph();
+    let mut g = unity();
     if let Some(cable) = on {
-        let node = mico_graph::Node::new(
-            "fx",
-            mico_graph::NodeKind::Plugin {
-                plugin: "test:fx".into(),
-                source: None,
-                sidechain: false,
-                enabled: true,
-                params: Default::default(),
-            },
-        );
+        let node = mico_graph::Node::new("fx", mico_graph::NodeKind::plugin("test:fx"));
         mico_graph::insert_on_link(&mut g, cable, node).expect("cable exists");
     }
     let plans: Vec<LanePlan> = lanes(&g)
@@ -166,7 +203,7 @@ pub fn graph_with(on: Option<&str>, slot: Option<u8>) -> mico_core::engine::grap
             max_latency: 1024,
         })
         .collect();
-    compile(&g, &plans).expect("compiles")
+    compile(&g, &plans, &Slots::for_graph(&g)).expect("compiles")
 }
 
 /// Compiles `g` with lane `i` (in [`lanes`] order) in slot `slots[i]`.
@@ -184,5 +221,5 @@ pub fn compile_with(
             max_latency: 1024,
         })
         .collect();
-    compile(g, &plans).expect("compiles")
+    compile(g, &plans, &Slots::for_graph(g)).expect("compiles")
 }

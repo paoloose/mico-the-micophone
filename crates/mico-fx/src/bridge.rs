@@ -13,8 +13,11 @@
 //!   but delayed by the same latency, so every path through the graph stays time-aligned (a
 //!   split-and-merge never comb-filters). Switching is de-clicked, and processed audio fades
 //!   back in once the host delivers again.
-//! - **Idle**: after a second of digital silence (the mic is closed or muted) the host is no
-//!   longer woken; the first non-silent block re-primes.
+//! - **Idle**: once the input has been digitally silent for a second plus the plugins' tail
+//!   (a delay's buffer, a reverb's decay: [`Lane::chain_tail`]) and the processed output has
+//!   been quiet for a second, the host is no longer woken; the first non-silent block
+//!   re-primes. Waiting for the tail and the output lets a delay play out what it holds
+//!   instead of keeping it until the next sound pushes it out.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -36,6 +39,8 @@ pub const MAX_LANE_LATENCY: u32 = (DRY_FRAMES - MAX_BLOCK) as u32;
 const FADE: f32 = 480.0;
 const DECLICK: usize = 64;
 const IDLE_AFTER: u64 = 48_000;
+/// Output below this (-100 dBFS) counts as quiet for going idle.
+const QUIET: f32 = 1e-5;
 
 static DESCRIPTOR: ProcessorDescriptor = ProcessorDescriptor {
     type_id: "mico.bridge",
@@ -83,7 +88,10 @@ pub struct BridgeLane {
     /// Current wet amount (0..1).
     mix: f32,
     last_out: [f32; 2],
+    /// Frames of exactly silent input in a row.
     silent: u64,
+    /// Frames of quiet output in a row.
+    quiet: u64,
     /// The output ring may hold leftovers of an earlier use of this lane.
     fresh: bool,
 }
@@ -110,6 +118,7 @@ impl BridgeLane {
             mix: 0.0,
             last_out: [0.0; 2],
             silent: 0,
+            quiet: 0,
             fresh: true,
         }
     }
@@ -194,6 +203,7 @@ impl Processor for BridgeLane {
         self.state = State::Priming;
         self.mix = 0.0;
         self.silent = 0;
+        self.quiet = 0;
         self.last_out = [0.0; 2];
         for h in &mut self.hist {
             h.fill(0.0);
@@ -227,7 +237,8 @@ impl Processor for BridgeLane {
         self.stats.active.store(true, Ordering::Relaxed);
         let start = self.record([&*l, &*r], n);
 
-        // idle: a second of exact silence means the mic is closed or muted
+        // idle: a second of exact silence (the mic is closed or muted), once what the plugins
+        // still hold has played out
         if !self.stats.source.load(Ordering::Relaxed)
             && l.iter().chain(r.iter()).all(|&x| x == 0.0)
             && ctx
@@ -241,7 +252,11 @@ impl Processor for BridgeLane {
                 self.state = State::Priming;
             }
         }
-        if self.silent >= IDLE_AFTER && self.state != State::Idle {
+        let tail = self.region.lane(self.lane).chain_tail();
+        let played_out = tail != u32::MAX
+            && self.silent >= IDLE_AFTER + u64::from(tail) + self.total_latency() as u64
+            && self.quiet >= IDLE_AFTER;
+        if played_out && self.state != State::Idle {
             self.state = State::Idle;
             self.mix = 0.0;
         }
@@ -305,6 +320,11 @@ impl Processor for BridgeLane {
             self.mix = 0.0;
         }
         self.last_out = [l[n - 1], r[n - 1]];
+        if l.iter().chain(r.iter()).all(|x| x.abs() < QUIET) {
+            self.quiet += n as u64;
+        } else {
+            self.quiet = 0;
+        }
         self.stats
             .latency
             .store(self.cushion as u32, Ordering::Relaxed);

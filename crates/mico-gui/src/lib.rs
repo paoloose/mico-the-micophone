@@ -6,10 +6,8 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod effects;
 pub mod link;
-pub mod sections;
 pub mod shell;
 pub mod theme;
-pub mod workspace;
 
 pub use app::MicoApp;
 pub use link::{DaemonLink, Incoming, LinkState, SocketLink};
@@ -18,4 +16,22 @@ mod board;
 mod emoji;
 mod icons;
 mod now_playing;
-mod patchbay;
+mod patch;
+mod settings;
+mod soundboard;
+mod widgets;
+
+/// Opens a link or file with the desktop's default app: `open` on macOS, `xdg-open` elsewhere.
+pub(crate) fn open_external(target: &str) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(drop)
+}

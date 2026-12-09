@@ -1,0 +1,27 @@
+[package]
+name = "mico-mic-driver"
+description = "Mico Mic: the macOS virtual microphone (an AudioServerPlugIn loopback driver)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+# the cdylib is the driver binary inside Mico Mic.driver (macOS); the rlib shares the
+# protocol constants and lets the tests run anywhere
+crate-type = ["rlib", "cdylib"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "AudioServerPlugIn", "objc2-core-audio-types", "libc"] }
+mach2 = "0.5"
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFString", "CFNumber", "CFUUID", "CFPlugInCOM"] }
+
+[target.'cfg(unix)'.dependencies]
+# the shared ring (`shared`) is built and tested on Linux too
+libc.workspace = true
+
+[lints]
+workspace = true

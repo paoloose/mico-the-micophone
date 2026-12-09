@@ -3,14 +3,20 @@
 //! for the protocol.
 
 pub mod bridge;
+pub mod bundle;
 pub mod chain;
 pub mod clap;
 pub mod effect;
 pub mod ladspa;
 pub mod lv2;
+mod lv2_worker;
 pub mod offline;
+mod realtime;
 pub mod scan;
+mod state_file;
+pub mod transport;
 mod vst3;
+mod x11_window;
 
 /// Writes a one-second stereo diagnostic recording of a VST3 instrument responding to a note.
 pub fn render_vst3_note(

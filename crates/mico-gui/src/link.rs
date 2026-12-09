@@ -27,6 +27,8 @@ pub enum Incoming {
     Event(Event),
     Reply(Response),
     GraphApplied(Result<GraphInfo, String>),
+    /// The `apply_graph` was refused because the patch changed meanwhile.
+    GraphConflict,
     Error(String),
 }
 
@@ -56,6 +58,8 @@ pub struct SocketLink {
     state: LinkState,
     next_attempt: Instant,
     tried_start: bool,
+    /// A daemon of another version was asked to stop (once per window).
+    replaced: bool,
     /// False after the user turned Mico off: no automatic daemon start until turned on.
     wanted: bool,
 }
@@ -85,6 +89,7 @@ impl SocketLink {
             state: LinkState::Connecting,
             next_attempt: Instant::now(),
             tried_start: false,
+            replaced: false,
             wanted: true,
         }
     }
@@ -118,6 +123,15 @@ impl SocketLink {
             Err(ClientError::NotRunning(_)) if !self.wanted => {
                 self.state = LinkState::Off;
                 self.next_attempt = Instant::now() + Duration::from_secs(1);
+                Vec::new()
+            }
+            Err(ClientError::Incompatible(_)) if self.wanted && !self.replaced => {
+                // an older or newer daemon cannot serve this window: stop it once and let
+                // the next attempt start this version's
+                self.replaced = true;
+                let _ = mico_ipc::client::shutdown(&self.socket);
+                self.state = LinkState::Connecting;
+                self.next_attempt = Instant::now() + Duration::from_millis(300);
                 Vec::new()
             }
             Err(ClientError::NotRunning(_)) if !self.tried_start => {
@@ -195,7 +209,11 @@ impl DaemonLink for SocketLink {
                     false
                 }
                 Ok(Err(e)) => {
-                    out.push(if pending.apply_graph {
+                    let conflict = matches!(&e, mico_ipc::ClientError::Daemon(body)
+                        if body.code == mico_ipc::ErrorCode::Conflict);
+                    out.push(if pending.apply_graph && conflict {
+                        Incoming::GraphConflict
+                    } else if pending.apply_graph {
                         Incoming::GraphApplied(Err(e.to_string()))
                     } else {
                         Incoming::Error(e.to_string())
@@ -265,9 +283,32 @@ pub fn start_daemon() {
         .spawn();
 }
 
-/// Opens a native file chooser through zenity/kdialog/qarma when available.
-/// Returns None when no chooser exists (the window then explains drag and drop).
+/// The AppleScript that asks for audio files on macOS and prints one POSIX path per line.
+const MAC_CHOOSER: &str = r#"set picked to choose file with prompt "Add clips" of type {"public.audio"} with multiple selections allowed
+set out to ""
+repeat with f in picked
+set out to out & POSIX path of f & linefeed
+end repeat
+return out"#;
+
+/// Opens a native file chooser: the system one on macOS, zenity/kdialog/qarma elsewhere when
+/// available. Returns None when no chooser exists (the window then explains drag and drop).
 pub fn pick_audio_files() -> Option<Vec<PathBuf>> {
+    if cfg!(target_os = "macos") {
+        // cancelling makes osascript fail with nothing on stdout: no files
+        let o = std::process::Command::new("osascript")
+            .args(["-e", MAC_CHOOSER])
+            .output()
+            .ok()?;
+        return Some(
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+        );
+    }
     let filters = "*.wav *.mp3 *.ogg *.oga *.flac *.WAV *.MP3 *.OGG *.FLAC";
     let tries: [(&str, Vec<String>); 3] = [
         (

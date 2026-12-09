@@ -1,9 +1,14 @@
-//! Minimal `sd_notify` (systemd `Type=notify`) without linking libsystemd.
+//! Minimal `sd_notify` (systemd `Type=notify`) without linking libsystemd. Does nothing
+//! outside Linux.
 
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixDatagram};
+#[cfg(not(target_os = "linux"))]
+fn send(_state: &str) {}
 
+#[cfg(target_os = "linux")]
 fn send(state: &str) {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
     let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
         return;
     };

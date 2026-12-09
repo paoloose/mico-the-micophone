@@ -7,6 +7,10 @@
 //!
 //! The thread exits when asked to or when the server connection breaks; the daemon then
 //! creates a fresh engine and backend (state is replayed from its configuration).
+//!
+//! Linux only: elsewhere the crate is empty.
+
+#![cfg(target_os = "linux")]
 
 mod format;
 mod graph;

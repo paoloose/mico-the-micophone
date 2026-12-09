@@ -1,8 +1,8 @@
 //! Channel vocoder. Speech sets a gain envelope in each band of the stereo carrier.
 
-use crate::ENGINE_RATE;
+use mico_graph::VocoderSettings;
 
-const BANDS: usize = 18;
+use crate::ENGINE_RATE;
 
 #[derive(Default)]
 struct State {
@@ -31,12 +31,13 @@ struct Band {
     voice: State,
     carrier: [State; 2],
     envelope: f32,
+    carrier_gain: f32,
 }
 
 impl Band {
-    fn new(frequency: f32) -> Self {
+    fn new(frequency: f32, q: f32) -> Self {
         let omega = std::f32::consts::TAU * frequency / ENGINE_RATE as f32;
-        let alpha = omega.sin() / (2.0 * 3.7);
+        let alpha = omega.sin() / (2.0 * q);
         Self {
             b: alpha / (1.0 + alpha),
             a1: -2.0 * omega.cos() / (1.0 + alpha),
@@ -44,25 +45,33 @@ impl Band {
             voice: State::default(),
             carrier: std::array::from_fn(|_| State::default()),
             envelope: 0.0,
+            // Compensate some of the downward spectral tilt of a saw-like carrier.
+            // This gives the voice's consonants more carrier energy to work with.
+            carrier_gain: (frequency / 180.0).sqrt().clamp(1.0, 5.6),
         }
     }
 }
 
 pub(crate) struct Vocoder {
-    bands: [Band; BANDS],
+    bands: Vec<Band>,
     attack: f32,
     release: f32,
 }
 
 impl Vocoder {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(settings: VocoderSettings) -> Self {
         let coefficient = |seconds: f32| 1.0 - (-1.0 / (ENGINE_RATE as f32 * seconds)).exp();
+        let low = f32::from(settings.low_hz);
+        let high = f32::from(settings.high_hz);
+        let spacing = (high / low).powf(1.0 / f32::from(settings.bands - 1));
+        // Match the filters to the band spacing so changing the count doesn't leave gaps.
+        let q = (1.0 / (spacing.sqrt() - spacing.sqrt().recip())).clamp(0.5, 16.0);
         Self {
-            bands: std::array::from_fn(|index| {
-                Band::new(140.0 * (7200.0_f32 / 140.0).powf(index as f32 / (BANDS - 1) as f32))
-            }),
+            bands: (0..settings.bands)
+                .map(|index| Band::new(low * spacing.powi(i32::from(index)), q))
+                .collect(),
             attack: coefficient(0.004),
-            release: coefficient(0.038),
+            release: coefficient(0.028),
         }
     }
 
@@ -76,11 +85,43 @@ impl Vocoder {
                 self.release
             };
             band.envelope = flush(band.envelope + coefficient * (level - band.envelope));
+            let gain = band.envelope * band.carrier_gain;
             for ((result, filter), sample) in output.iter_mut().zip(&mut band.carrier).zip(carrier)
             {
-                *result += filter.bandpass(sample, band.b, band.a1, band.a2) * band.envelope;
+                *result += filter.bandpass(sample, band.b, band.a1, band.a2) * gain;
             }
         }
         output.map(|sample| sample * 6.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_the_frequency_bounds_changes_which_carrier_components_get_through() {
+        let power = |settings| {
+            let mut vocoder = Vocoder::new(settings);
+            assert_eq!(vocoder.bands.len(), usize::from(settings.bands));
+            (0..ENGINE_RATE / 4)
+                .map(|frame| {
+                    let time = frame as f32 / ENGINE_RATE as f32;
+                    let tone = (std::f32::consts::TAU * 4000.0 * time).sin();
+                    vocoder.sample(tone * 0.1, [tone * 0.1; 2])[0].powi(2)
+                })
+                .sum::<f32>()
+        };
+        let low = VocoderSettings {
+            bands: 8,
+            low_hz: 100,
+            high_hz: 1000,
+        };
+        let high = VocoderSettings {
+            bands: 24,
+            low_hz: 1000,
+            high_hz: 8000,
+        };
+        assert!(power(high) > 100.0 * power(low));
     }
 }

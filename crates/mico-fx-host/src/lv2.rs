@@ -1,4 +1,4 @@
-//! LV2 hosting through lilv, loaded at run time (`liblilv-0.so.0`) so Mico does not depend on
+//! LV2 hosting through lilv, loaded at run time (`liblilv-0.so.0`, `liblilv-0.0.dylib`) so Mico does not depend on
 //! it: without lilv, LV2 is simply reported as unavailable.
 //!
 //! Features provided: `urid:map`, `urid:unmap`, `options:options` (block lengths, sample
@@ -11,17 +11,22 @@
 //! `patch:Set` message on the plugin's control atom port at the start of the next block.
 //! Ports marked `notOnGUI` or designated `lv2:enabled` / `lv2:freeWheeling` are driven by the
 //! host and not shown.
+//!
+//! Plugins with the **State** interface keep their state per module: restored when the module
+//! loads (before activation, then the stored control values apply) and saved through lilv
+//! from the main thread every few seconds when it changed and when the module goes away.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use libloading::Library;
 use mico_ipc::{MeterInfo, ParamInfo, ParamKind, PluginFormat, PluginInfo};
 
-use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, SAMPLE_RATE, sanitize};
+use crate::effect::{ChannelBuffers, Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE, sanitize};
 
 type P = *mut c_void;
 
@@ -34,9 +39,18 @@ macro_rules! lilv_api {
         }
         impl Lilv {
             fn load() -> Result<Lilv, String> {
-                // SAFETY: loading a well-known system library.
-                let lib = unsafe { Library::new("liblilv-0.so.0") }
-                    .map_err(|_| "liblilv is not installed".to_string())?;
+                let os = crate::bundle::Os::current();
+                let own = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| crate::bundle::bundled_lilv(os, &exe))
+                    .filter(|p| p.is_file())
+                    .map(std::ffi::OsString::from);
+                let lib = own
+                    .into_iter()
+                    .chain(crate::bundle::lilv_names(os).iter().map(Into::into))
+                    // SAFETY: loading lilv: Mico's own copy or a well-known system library.
+                    .find_map(|name| unsafe { Library::new(name) }.ok())
+                    .ok_or_else(|| "liblilv is not installed".to_string())?;
                 // SAFETY: symbol types follow lilv.h.
                 unsafe {
                     Ok(Lilv {
@@ -93,6 +107,24 @@ lilv_api! {
     lilv_new_file_uri: fn(P, *const c_char, *const c_char) -> P;
     lilv_file_uri_parse: fn(*const c_char, *mut *mut c_char) -> *mut c_char;
     lilv_free: fn(*mut c_void) -> ();
+    lilv_state_new_from_instance: fn(
+        P,
+        *mut LilvInstance,
+        *mut c_void,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_void,
+        *mut c_void,
+        u32,
+        *const *const Lv2Feature
+    ) -> P;
+    lilv_state_to_string: fn(P, *mut c_void, *mut c_void, P, *const c_char, *const c_char) -> *mut c_char;
+    lilv_state_new_from_string: fn(P, *mut c_void, *const c_char) -> P;
+    lilv_state_restore: fn(P, *mut LilvInstance, *const c_void, *mut c_void, u32, *const *const Lv2Feature) -> ();
+    lilv_state_free: fn(P) -> ();
+    lilv_port_supports_event: fn(P, P, P) -> bool;
 }
 
 #[repr(C)]
@@ -132,6 +164,7 @@ const SUPPORTED_FEATURES: &[&str] = &[
     "http://lv2plug.in/ns/lv2core#isLive",
     "http://lv2plug.in/ns/lv2core#hardRTCapable",
     "http://lv2plug.in/ns/lv2core#inPlaceBroken",
+    "http://lv2plug.in/ns/ext/worker#schedule",
 ];
 
 // ---------------------------------------------------------------------------- URID map
@@ -381,6 +414,14 @@ fn world() -> Result<&'static Mutex<World>, String> {
                 ("patch_message", format!("{PATCH}Message")),
                 ("supports", format!("{ATOM}supports")),
                 (
+                    "midi_event",
+                    "http://lv2plug.in/ns/ext/midi#MidiEvent".to_string(),
+                ),
+                (
+                    "time_position",
+                    "http://lv2plug.in/ns/ext/time#Position".to_string(),
+                ),
+                (
                     "label",
                     "http://www.w3.org/2000/01/rdf-schema#label".to_string(),
                 ),
@@ -499,6 +540,10 @@ struct Described {
     patch: Vec<PatchParam>,
     /// Index (in port order) of the atom input that takes patch messages.
     control_port: Option<usize>,
+    /// Index (in port order) of the atom input that takes MIDI (an instrument's notes).
+    midi_port: Option<usize>,
+    /// Index (in port order) of the atom input that takes the musical clock.
+    time_port: Option<usize>,
 }
 
 /// Short key for a parameter URI: the part after the last '#', ':' or '/'.
@@ -558,6 +603,8 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
         let mut roles = Vec::with_capacity(n);
         let mut control_port: Option<usize> = None;
         let mut control_preferred = false;
+        let mut midi_port: Option<usize> = None;
+        let mut time_port: Option<usize> = None;
         let (mut params, mut meters) = (Vec::new(), Vec::new());
         let (mut ins, mut outs) = (0u32, 0u32);
         let mut problem = None;
@@ -625,6 +672,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                         lo
                     };
                     params.push(ParamInfo {
+                        slider_max: None,
                         key: symbol,
                         name: pname,
                         min: lo,
@@ -662,6 +710,16 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                         }
                         s == node_str(api, u("patch_message"))
                     };
+                    if midi_port.is_none()
+                        && (api.lilv_port_supports_event)(plugin, port, u("midi_event"))
+                    {
+                        midi_port = Some(i);
+                    }
+                    if time_port.is_none()
+                        && (api.lilv_port_supports_event)(plugin, port, u("time_position"))
+                    {
+                        time_port = Some(i);
+                    }
                     // prefer the port meant for control messages; else the first atom input
                     if (control || supports_patch) && !control_preferred {
                         control_port = Some(i);
@@ -733,6 +791,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                     key = uri.clone();
                 }
                 params.push(ParamInfo {
+                    slider_max: None,
                     key,
                     name: if label.is_empty() {
                         short_key(&uri)
@@ -796,8 +855,11 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
             }
             (api.lilv_nodes_free)(req);
         }
-        if problem.is_none() && (ins == 0 || outs == 0) {
-            problem = Some("not an audio effect (needs audio input and output)".into());
+        if problem.is_none() && (outs == 0 || (ins == 0 && midi_port.is_none())) {
+            problem = Some(
+                "not an audio effect or instrument (needs an audio output, and an audio or MIDI input)"
+                    .into(),
+            );
         }
         if problem.is_none() && (ins > 8 || outs > 8) {
             problem = Some("too many audio channels".into());
@@ -809,7 +871,7 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
                 name,
                 vendor,
                 path,
-                note_input: false,
+                note_input: midi_port.is_some(),
                 native_editor: false,
                 sidechain_inputs: 0,
                 audio_inputs: ins,
@@ -821,6 +883,8 @@ unsafe fn describe(w: &World, plugin: P) -> Described {
             roles,
             patch,
             control_port,
+            midi_port,
+            time_port,
         }
     }
 }
@@ -882,6 +946,124 @@ impl PatchUrids {
 
 /// Writes an atom sequence of `patch:Set` events (one per `(property URID, kind, value)`)
 /// into `buf`. Allocation-free; stops early if the buffer is full.
+/// URIDs of LV2 Time.
+struct TimeUrids {
+    object: u32,
+    position: u32,
+    frame: u32,
+    speed: u32,
+    bar: u32,
+    bar_beat: u32,
+    beat_unit: u32,
+    beats_per_bar: u32,
+    beats_per_minute: u32,
+    float: u32,
+    int: u32,
+    long: u32,
+}
+
+impl TimeUrids {
+    fn new() -> Self {
+        let t = |s: &str| map_uri(&format!("http://lv2plug.in/ns/ext/time#{s}"));
+        let a = |s: &str| map_uri(&format!("{ATOM}{s}"));
+        TimeUrids {
+            object: a("Object"),
+            position: t("Position"),
+            frame: t("frame"),
+            speed: t("speed"),
+            bar: t("bar"),
+            bar_beat: t("barBeat"),
+            beat_unit: t("beatUnit"),
+            beats_per_bar: t("beatsPerBar"),
+            beats_per_minute: t("beatsPerMinute"),
+            float: a("Float"),
+            int: a("Int"),
+            long: a("Long"),
+        }
+    }
+}
+
+/// Appends a `time:Position` (at frame 0 of the block) to an input sequence.
+fn append_position(buf: &mut [u64], u: &TimeUrids, p: &crate::transport::Position, frame: i64) {
+    // SAFETY: viewing our own u64 buffer as bytes.
+    let b: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len() * 8) };
+    let size = u32::from_ne_bytes(b[0..4].try_into().expect("4 bytes")) as usize;
+    let start = (8 + size).next_multiple_of(8);
+    // each property: key, context, atom header (16) and an 8-byte body
+    let beat_in_bar = (p.beats - p.bar_start) * f64::from(p.beat_unit) / 4.0;
+    let props: [(u32, u32, [u8; 8]); 7] = [
+        (u.frame, u.long, frame.to_ne_bytes()),
+        (u.speed, u.float, pad8(&1.0f32.to_ne_bytes())),
+        (u.bar, u.long, p.bar.to_ne_bytes()),
+        (
+            u.bar_beat,
+            u.float,
+            pad8(&(beat_in_bar as f32).to_ne_bytes()),
+        ),
+        (
+            u.beat_unit,
+            u.int,
+            pad8(&i32::from(p.beat_unit).to_ne_bytes()),
+        ),
+        (
+            u.beats_per_bar,
+            u.float,
+            pad8(&f32::from(p.beats_per_bar).to_ne_bytes()),
+        ),
+        (
+            u.beats_per_minute,
+            u.float,
+            pad8(&(p.bpm as f32).to_ne_bytes()),
+        ),
+    ];
+    let body = 8 + props.len() * 24;
+    let total = 8 + 8 + body;
+    if start + total > b.len() {
+        return;
+    }
+    let w32 = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+    let mut off = start;
+    b[off..off + 8].copy_from_slice(&0i64.to_ne_bytes());
+    w32(b, off + 8, body as u32);
+    w32(b, off + 12, u.object);
+    w32(b, off + 16, 0);
+    w32(b, off + 20, u.position);
+    off += 24;
+    for (key, ty, value) in props {
+        let len = if ty == u.long { 8 } else { 4 };
+        w32(b, off, key);
+        w32(b, off + 4, 0);
+        w32(b, off + 8, len);
+        w32(b, off + 12, ty);
+        b[off + 16..off + 24].copy_from_slice(&value);
+        off += 24;
+    }
+    w32(b, 0, (off - 8) as u32);
+}
+
+/// Appends MIDI note on/off events (at frame 0) to an input sequence already holding events.
+fn append_midi(buf: &mut [u64], midi: u32, notes: &[(u8, u8)]) {
+    // SAFETY: viewing our own u64 buffer as bytes.
+    let b: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast(), buf.len() * 8) };
+    let size = u32::from_ne_bytes(b[0..4].try_into().expect("4 bytes")) as usize;
+    // events start after the atom header (8) and the sequence body header (8), 8-aligned
+    let mut off = (8 + size).next_multiple_of(8);
+    for &(key, velocity) in notes {
+        if off + 24 > b.len() {
+            break;
+        }
+        b[off..off + 8].copy_from_slice(&0i64.to_ne_bytes());
+        b[off + 8..off + 12].copy_from_slice(&3u32.to_ne_bytes());
+        b[off + 12..off + 16].copy_from_slice(&midi.to_ne_bytes());
+        let status = if velocity > 0 { 0x90 } else { 0x80 };
+        b[off + 16..off + 24].copy_from_slice(&[status, key, velocity, 0, 0, 0, 0, 0]);
+        off += 24;
+    }
+    b[0..4].copy_from_slice(&((off - 8) as u32).to_ne_bytes());
+}
+
 fn forge_patch_sets(buf: &mut [u64], u: &PatchUrids, events: &[(u32, AtomKind, f32)]) {
     // SAFETY: viewing our own u64 buffer as bytes.
     let b: &mut [u8] =
@@ -943,8 +1125,101 @@ enum Target {
     Patch { urid: u32, kind: AtomKind },
 }
 
+const STATE_INTERFACE: &CStr = c"http://lv2plug.in/ns/ext/state#interface";
+/// LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE
+const STATE_FLAGS: u32 = 1 | 2;
+const STATE_POLL: Duration = Duration::from_secs(5);
+
+/// The instance implements LV2 State.
+unsafe fn has_state(instance: *mut LilvInstance) -> bool {
+    // SAFETY: valid instance; `extension_data` is the plugin's `const void* (*)(const char*)`.
+    unsafe {
+        let desc = &*(*instance).descriptor;
+        if desc.extension_data.is_null() {
+            return false;
+        }
+        let f: unsafe extern "C" fn(*const c_char) -> *const c_void =
+            std::mem::transmute(desc.extension_data);
+        !f(STATE_INTERFACE.as_ptr()).is_null()
+    }
+}
+
+/// The instance's state as text (lilv's Turtle), on the main thread.
+fn save_state(plugin: P, instance: *mut LilvInstance) -> Option<Vec<u8>> {
+    let w = world().ok()?.lock().ok()?;
+    let api = &w.api;
+    let f = features();
+    let (map, unmap) = (f.list[0].data, f.list[1].data);
+    // SAFETY: valid plugin and instance; LV2 State's save may run while the plugin runs.
+    unsafe {
+        let state = (api.lilv_state_new_from_instance)(
+            plugin,
+            instance,
+            map,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            STATE_FLAGS,
+            f.ptrs.as_ptr(),
+        );
+        if state.is_null() {
+            return None;
+        }
+        let text = (api.lilv_state_to_string)(
+            w.world,
+            map,
+            unmap,
+            state,
+            c"urn:mico:state".as_ptr(),
+            ptr::null(),
+        );
+        (api.lilv_state_free)(state);
+        if text.is_null() {
+            return None;
+        }
+        let bytes = CStr::from_ptr(text).to_bytes().to_vec();
+        (api.lilv_free)(text.cast());
+        Some(bytes)
+    }
+}
+
+/// Gives the instance a saved state, before it is activated.
+unsafe fn restore_state(w: &World, instance: *mut LilvInstance, bytes: &[u8]) -> bool {
+    let Ok(text) = CString::new(bytes) else {
+        return false;
+    };
+    let f = features();
+    // SAFETY: valid world and instance; not running yet (restore is an instantiation call).
+    unsafe {
+        let state = (w.api.lilv_state_new_from_string)(w.world, f.list[0].data, text.as_ptr());
+        if state.is_null() {
+            return false;
+        }
+        (w.api.lilv_state_restore)(
+            state,
+            instance,
+            ptr::null(),
+            ptr::null_mut(),
+            STATE_FLAGS,
+            f.ptrs.as_ptr(),
+        );
+        (w.api.lilv_state_free)(state);
+    }
+    true
+}
+
 pub struct Lv2Effect {
     instance: *mut LilvInstance,
+    /// LV2 Worker for plugins that use it (idle otherwise).
+    worker: Box<crate::lv2_worker::Worker>,
+    /// lilv's plugin (lives as long as the world: the whole process).
+    plugin: P,
+    reference: String,
+    state_path: Option<PathBuf>,
+    restored: Option<Vec<u8>>,
     free: unsafe extern "C" fn(*mut LilvInstance),
     info: PluginInfo,
     controls: Box<[f32]>,
@@ -959,6 +1234,15 @@ pub struct Lv2Effect {
     atoms: Vec<(usize, bool, Box<[u64]>)>,
     /// Index into `atoms` of the port that takes patch messages.
     control_atom: Option<usize>,
+    /// Index into `atoms` of the port that takes MIDI, and the notes for the next block.
+    midi_atom: Option<usize>,
+    notes: Vec<(u8, u8)>,
+    held: [bool; 128],
+    midi_urid: u32,
+    /// Index into `atoms` of the port that takes the clock, and frames run so far.
+    time_atom: Option<usize>,
+    frame: i64,
+    time_urids: TimeUrids,
     _cv: Vec<Box<[f32]>>,
     seq_urid: u32,
     chunk_urid: u32,
@@ -969,7 +1253,7 @@ pub struct Lv2Effect {
 unsafe impl Send for Lv2Effect {}
 
 impl Lv2Effect {
-    pub fn load(uri: &str) -> Result<Self, String> {
+    pub fn load(uri: &str, state: Option<PathBuf>) -> Result<Self, String> {
         let w = world()?.lock().unwrap();
         let api = &w.api;
         let c = CString::new(uri).map_err(|e| e.to_string())?;
@@ -986,13 +1270,44 @@ impl Lv2Effect {
                 return Err(r.clone());
             }
             let f = features();
-            let instance =
-                (api.lilv_plugin_instantiate)(plugin, SAMPLE_RATE as f64, f.ptrs.as_ptr());
+            // the shared features, plus this instance's worker
+            let mut worker = Box::new(crate::lv2_worker::Worker::new());
+            let schedule = Lv2Feature {
+                uri: crate::lv2_worker::SCHEDULE.as_ptr(),
+                data: (&mut *worker.schedule as *mut crate::lv2_worker::Schedule).cast(),
+            };
+            let mut ptrs: Vec<*const Lv2Feature> =
+                f.ptrs.iter().copied().filter(|p| !p.is_null()).collect();
+            ptrs.push(&schedule);
+            ptrs.push(ptr::null());
+            let instance = (api.lilv_plugin_instantiate)(plugin, SAMPLE_RATE as f64, ptrs.as_ptr());
             if instance.is_null() {
                 return Err("plugin failed to instantiate".into());
             }
+            {
+                let desc = &*(*instance).descriptor;
+                let iface = if desc.extension_data.is_null() {
+                    ptr::null()
+                } else {
+                    let ext: unsafe extern "C" fn(*const c_char) -> *const c_void =
+                        std::mem::transmute(desc.extension_data);
+                    ext(crate::lv2_worker::INTERFACE.as_ptr())
+                };
+                worker.start((*instance).handle, iface);
+            }
+            let reference = format!("lv2:{uri}");
+            let state_path = state.filter(|_| has_state(instance));
+            let restored = state_path
+                .as_deref()
+                .and_then(|p| crate::state_file::read(p, &reference))
+                .filter(|bytes| restore_state(&w, instance, bytes));
             let mut e = Lv2Effect {
                 instance,
+                worker,
+                plugin,
+                reference,
+                state_path,
+                restored,
                 free: api.lilv_instance_free,
                 controls: vec![0.0; d.roles.len()].into_boxed_slice(),
                 targets: vec![Target::Port(0); d.info.params.len()],
@@ -1006,6 +1321,13 @@ impl Lv2Effect {
                 ),
                 atoms: Vec::new(),
                 control_atom: None,
+                midi_atom: None,
+                notes: Vec::with_capacity(64),
+                held: [false; 128],
+                midi_urid: map_uri("http://lv2plug.in/ns/ext/midi#MidiEvent"),
+                time_atom: None,
+                frame: 0,
+                time_urids: TimeUrids::new(),
                 _cv: Vec::new(),
                 seq_urid: map_uri(&format!("{ATOM}Sequence")),
                 chunk_urid: map_uri(&format!("{ATOM}Chunk")),
@@ -1055,6 +1377,12 @@ impl Lv2Effect {
                         if d.control_port == Some(i) {
                             e.control_atom = Some(e.atoms.len());
                         }
+                        if d.midi_port == Some(i) {
+                            e.midi_atom = Some(e.atoms.len());
+                        }
+                        if d.time_port == Some(i) {
+                            e.time_atom = Some(e.atoms.len());
+                        }
                         e.atoms.push((i, *r == Role::AtomIn, b));
                         p
                     }
@@ -1100,6 +1428,18 @@ impl Effect for Lv2Effect {
         &self.info
     }
 
+    fn take_main_thread_handle(&mut self) -> Option<Box<dyn MainThreadHandle>> {
+        let path = self.state_path.take()?;
+        Some(Box::new(Lv2Main {
+            plugin: self.plugin,
+            instance: self.instance,
+            path,
+            reference: self.reference.clone(),
+            last: self.restored.take(),
+            next_poll: Instant::now() + STATE_POLL,
+        }))
+    }
+
     fn values(&self) -> Vec<f32> {
         self.values.clone()
     }
@@ -1127,6 +1467,22 @@ impl Effect for Lv2Effect {
         }
     }
 
+    fn play_note(&mut self, pitch: u8, velocity: u8) {
+        let key = pitch.min(127);
+        if self.midi_atom.is_some() && self.notes.len() < self.notes.capacity() {
+            self.notes.push((key, velocity.min(127)));
+            self.held[key as usize] = velocity > 0;
+        }
+    }
+
+    fn release_notes(&mut self) {
+        for key in 0..128u8 {
+            if self.held[key as usize] {
+                self.play_note(key, 0);
+            }
+        }
+    }
+
     fn process_stereo(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], meters: &mut [f32]) {
         let n = input[0].len().min(input[1].len()).min(MAX_BLOCK);
         self.bufs.load([&input[0][..n], &input[1][..n]]);
@@ -1137,6 +1493,22 @@ impl Effect for Lv2Effect {
             forge_patch_sets(&mut self.atoms[k].2, &self.patch_urids, &self.pending);
             self.pending.clear();
         }
+        if !self.notes.is_empty()
+            && let Some(k) = self.midi_atom
+        {
+            append_midi(&mut self.atoms[k].2, self.midi_urid, &self.notes);
+            self.notes.clear();
+        }
+        if let Some(k) = self.time_atom {
+            append_position(
+                &mut self.atoms[k].2,
+                &self.time_urids,
+                &crate::transport::at(self.frame),
+                self.frame,
+            );
+        }
+        self.frame += n as i64;
+        self.worker.deliver();
         // SAFETY: instance valid, ports connected to buffers of MAX_BLOCK samples.
         unsafe {
             let desc = &*(*self.instance).descriptor;
@@ -1144,6 +1516,7 @@ impl Effect for Lv2Effect {
                 run((*self.instance).handle, n as u32);
             }
         }
+        self.worker.end_run();
         let [ol, or] = output;
         self.bufs.store([&mut ol[..n], &mut or[..n]]);
         for (m, &p) in meters.iter_mut().zip(&self.meter_ports) {
@@ -1154,6 +1527,8 @@ impl Effect for Lv2Effect {
 
 impl Drop for Lv2Effect {
     fn drop(&mut self) {
+        // the worker thread uses the instance: stop it first
+        self.worker.stop();
         // SAFETY: deactivate and free our instance once, on the main thread.
         unsafe {
             let desc = &*(*self.instance).descriptor;
@@ -1165,8 +1540,61 @@ impl Drop for Lv2Effect {
     }
 }
 
-/// Loads an LV2 plugin by reference rest (the URI), for the chain.
-pub fn load(uri: &str, path_hint: &Path) -> Result<Lv2Effect, String> {
+/// Saves an LV2 instance's state from the host's main thread.
+struct Lv2Main {
+    plugin: P,
+    instance: *mut LilvInstance,
+    path: PathBuf,
+    reference: String,
+    last: Option<Vec<u8>>,
+    next_poll: Instant,
+}
+
+// SAFETY: only used on the main thread while the effect is alive (the chain owner drops the
+// handle before the effect).
+unsafe impl Send for Lv2Main {}
+
+impl Lv2Main {
+    fn checkpoint(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force && now < self.next_poll {
+            return;
+        }
+        self.next_poll = now + STATE_POLL;
+        let Some(bytes) = save_state(self.plugin, self.instance) else {
+            return;
+        };
+        if self.last.as_ref() == Some(&bytes) {
+            return;
+        }
+        match crate::state_file::write(&self.path, &self.reference, &bytes) {
+            Ok(()) => self.last = Some(bytes),
+            Err(e) => eprintln!("mico-fx-host: could not save {} state: {e}", self.reference),
+        }
+    }
+}
+
+impl MainThreadHandle for Lv2Main {
+    fn idle(&mut self) {
+        self.checkpoint(false);
+    }
+
+    fn parameter_changed(&mut self, _key: &str, _value: f32) {
+        // LV2 Parameters are often part of the state: save soon
+        self.next_poll = self
+            .next_poll
+            .min(Instant::now() + Duration::from_millis(500));
+    }
+}
+
+impl Drop for Lv2Main {
+    fn drop(&mut self) {
+        self.checkpoint(true);
+    }
+}
+
+/// Loads an LV2 plugin by reference rest (the URI), for the chain, with its saved state.
+pub fn load(uri: &str, path_hint: &Path, state: Option<PathBuf>) -> Result<Lv2Effect, String> {
     let _ = path_hint;
-    Lv2Effect::load(uri)
+    Lv2Effect::load(uri, state)
 }

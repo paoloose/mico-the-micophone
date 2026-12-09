@@ -2,7 +2,7 @@
 source: crates/mico-config/src/lib.rs
 expression: "to_toml(&Config::default())"
 ---
-config_version = 3
+config_version = 4
 
 [audio]
 backend = "auto"
@@ -14,17 +14,6 @@ latency_frames = 256
 virtual_mic_name = "Mico Mic"
 make_default = false
 
-[mix]
-mic_db = 0.0
-mic_muted = false
-clips_to_mic_db = -3.0
-clips_to_monitor_db = -6.0
-clips_muted = false
-mic_to_monitor_db = -inf
-master_db = 0.0
-monitor_db = 0.0
-monitor_muted = false
-
 [clips]
 normalize = true
 target_lufs = -18.0
@@ -35,3 +24,8 @@ backend = "auto"
 
 [effects]
 mic = []
+
+[transport]
+tempo_bpm = 120.0
+beats_per_bar = 4
+beat_unit = 4

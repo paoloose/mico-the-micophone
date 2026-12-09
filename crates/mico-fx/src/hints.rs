@@ -4,6 +4,9 @@ use mico_ipc::{ParamInfo, PluginInfo, Widget};
 
 /// Mico's own Input Sensitivity plugin.
 pub const INPUT_SENSITIVITY: &str = "clap:site.paoloose.apps.mico.input-sensitivity";
+const MICO_DELAY: &str = "clap:site.paoloose.apps.mico.delay";
+/// The end of Mico Delay's slider, in ms (the plugin takes up to ten minutes).
+const DELAY_SLIDER_MS: f32 = 5000.0;
 
 fn is_threshold(plugin: &PluginInfo, p: &ParamInfo) -> bool {
     if plugin.reference == INPUT_SENSITIVITY {
@@ -20,6 +23,14 @@ fn is_threshold(plugin: &PluginInfo, p: &ParamInfo) -> bool {
 
 /// Fills in `widget` hints.
 pub fn apply(plugin: &mut PluginInfo) {
+    if plugin.reference == MICO_DELAY {
+        for p in &mut plugin.params {
+            p.unit = "ms".into();
+            // the slider covers useful delays; longer ones are typed
+            p.slider_max = Some(DELAY_SLIDER_MS.min(p.max));
+        }
+        return;
+    }
     let snapshot = plugin.clone();
     for p in &mut plugin.params {
         if p.widget.is_none() && is_threshold(&snapshot, p) {
@@ -56,6 +67,7 @@ mod tests {
 
     fn param(key: &str, name: &str, min: f32, max: f32, unit: &str) -> ParamInfo {
         ParamInfo {
+            slider_max: None,
             key: key.into(),
             name: name.into(),
             min,

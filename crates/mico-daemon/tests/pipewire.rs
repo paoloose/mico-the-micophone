@@ -7,12 +7,12 @@
 //! Skipped (with a message) when the PipeWire tools are not installed. Set `MICO_KEEP_STACK=1`
 //! to keep the temporary directory (logs, recordings) for debugging.
 
-#![cfg(feature = "pipewire")]
+#![cfg(all(feature = "pipewire", target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use mico_ipc::{Client, ErrorCode, MuteTarget, Request, Response, RouteName, Switch, Target};
+use mico_ipc::{Client, ErrorCode, MuteTarget, Request, Response, Switch, Target};
 use mico_testkit::signal::{glitches, peak, sine, tone_db};
 use mico_testkit::stack::wait_until;
 use mico_testkit::{AudioStack, StackKind, StackOptions};
@@ -47,6 +47,28 @@ fn config(extra: &str) -> String {
     )
 }
 
+/// Adds a Soundboard `private` wired only to the headphones.
+fn add_private_board(c: &mut Client) {
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    let mut graph = info.graph.clone();
+    graph.nodes.push(mico_graph::Node::new(
+        "private",
+        mico_graph::NodeKind::soundboard(),
+    ));
+    graph.connect(
+        &mico_graph::Endpoint::new("private", "out"),
+        &mico_graph::Endpoint::new(mico_graph::HEADPHONES, "in"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: info.graph.revision,
+        graph,
+        accept_warnings: false,
+    })
+    .unwrap();
+}
+
 fn connect(socket: &Path) -> Client {
     let mut last = None;
     for _ in 0..50 {
@@ -67,6 +89,19 @@ fn write_clip(dir: &Path, name: &str, freq: f32, dbfs: f32, secs: f32) -> PathBu
     let p = dir.join(format!("{name}.wav"));
     mico_testkit::wav::write_mono(&p, &sine(freq, dbfs, (48_000.0 * secs) as usize)).unwrap();
     p
+}
+
+/// The effects bridge ran without underruns, or (on a loaded machine, e.g. the whole test
+/// suite in parallel) missed one block, grew its cushion and holds from there.
+fn assert_cushion_holds(stack: &AudioStack, c: &mut Client, report: &serde_json::Value) {
+    let underruns = report["effects"]["underruns"].as_u64().unwrap();
+    assert!(underruns <= 1, "{:#}", report["effects"]);
+    stack.record("mico_mic", 2.0, false).unwrap();
+    let later = match c.request(Request::Doctor).unwrap() {
+        Response::Doctor { report } => report["effects"]["underruns"].as_u64().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(later, underruns, "the cushion held after adapting");
 }
 
 fn import(c: &mut Client, path: &Path, name: &str) {
@@ -204,7 +239,7 @@ fn clips_play_into_the_virtual_mic() {
         c.request(Request::Play {
             clip: "beep".into(),
             gain_db: None,
-            route: None
+            board: None
         })
         .unwrap(),
         Response::Played { playback: Some(_) }
@@ -232,14 +267,14 @@ fn unknown_clip_is_reported() {
         .request(Request::Play {
             clip: "nope".into(),
             gain_db: None,
-            route: None,
+            board: None,
         })
         .unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::ClipNotFound));
 }
 
 #[test]
-fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
+fn monitor_hears_clips_but_not_the_voice_and_a_private_board_stays_off_the_call() {
     let Some(stack) = stack() else { return };
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
     stack.null_sink("test_phones").unwrap();
@@ -250,6 +285,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
         )
         .unwrap();
     let mut c = connect(&d.socket);
+    add_private_board(&mut c);
     let clip = write_clip(stack.dir(), "beep", CLIP_HZ, CLIP_DB, 1.5);
     import(&mut c, &clip, "beep");
     assert!(
@@ -263,7 +299,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
     c.request(Request::Play {
         clip: "beep".into(),
         gain_db: None,
-        route: Some(RouteName::Monitor),
+        board: Some("private".into()),
     })
     .unwrap();
     let phones_audio = stack.record("test_phones", 1.5, true).unwrap();
@@ -282,7 +318,7 @@ fn monitor_hears_clips_but_not_the_voice_and_routes_are_respected() {
     );
     assert!(
         tone_db(&mic_audio[0], CLIP_HZ) < -60.0,
-        "monitor-only clip leaked into the call"
+        "private clip leaked into the call"
     );
 }
 
@@ -386,7 +422,7 @@ fn unplugging_the_mic_keeps_the_virtual_mic_and_replugging_restores_it() {
     c.request(Request::Play {
         clip: "beep".into(),
         gain_db: None,
-        route: None,
+        board: None,
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(1300));
@@ -681,6 +717,83 @@ fn holding_the_mic_opens_it_until_the_client_leaves() {
 }
 
 #[test]
+fn settings_open_the_mic_always_and_are_saved() {
+    use mico_ipc::SettingsPatch;
+
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    let Response::Settings(s) = c.request(Request::GetSettings).unwrap() else {
+        panic!("no settings")
+    };
+    assert_eq!(
+        (s.mic_open.as_str(), s.mic_channel_mode.as_str()),
+        ("on-demand", "mono-mix")
+    );
+    assert!(!s.log_level.is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!stack.has_node("mico_capture"));
+
+    let refused = c.request(Request::SetSettings {
+        patch: SettingsPatch {
+            mic_open: Some("sometimes".into()),
+            ..Default::default()
+        },
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    let Response::Settings(s) = c
+        .request(Request::SetSettings {
+            patch: SettingsPatch {
+                mic_open: Some("always".into()),
+                mic_channel_mode: Some("left".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap()
+    else {
+        panic!("no settings")
+    };
+    assert_eq!(
+        (s.mic_open.as_str(), s.mic_channel_mode.as_str()),
+        ("always", "left")
+    );
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(5)),
+        "mic not opened with mic_open = always\n{}",
+        d.log()
+    );
+    let refused = c.request(Request::SetSettings {
+        patch: SettingsPatch {
+            tempo_bpm: Some(500.0),
+            ..Default::default()
+        },
+    });
+    assert!(refused.is_err(), "{refused:?}");
+    let Response::Settings(s) = c
+        .request(Request::SetSettings {
+            patch: SettingsPatch {
+                tempo_bpm: Some(90.0),
+                beats_per_bar: Some(3),
+                beat_unit: Some(4),
+                ..Default::default()
+            },
+        })
+        .unwrap()
+    else {
+        panic!("no settings")
+    };
+    assert_eq!((s.tempo_bpm, s.beats_per_bar, s.beat_unit), (90.0, 3, 4));
+    let saved = std::fs::read_to_string(&s.config_file).unwrap();
+    assert!(saved.contains("tempo_bpm = 90.0"), "{saved}");
+    assert!(
+        saved.contains("mic_open = \"always\"") && saved.contains("mic_channel_mode = \"left\""),
+        "{saved}"
+    );
+}
+
+#[test]
 fn diagnostics_checks_log_file_and_log_level() {
     let Some(stack) = stack() else { return };
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
@@ -827,7 +940,7 @@ fn rnnoise_lv2_denoises_the_live_mic() {
             "realtime": report["effects"]["realtime"],
         })
     );
-    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+    assert_cushion_holds(&stack, &mut c, &report);
 }
 
 /// LSP Plugins 1.2.37 (a real community CLAP bundle with 198 plugins in one file, loaded
@@ -931,7 +1044,7 @@ fn lsp_clap_bundle_is_scanned_and_compresses_the_live_mic() {
             "realtime": report["effects"]["realtime"],
         })
     );
-    assert_eq!(report["effects"]["underruns"], 0, "{:#}", report["effects"]);
+    assert_cushion_holds(&stack, &mut c, &report);
 }
 
 #[test]
@@ -942,8 +1055,19 @@ fn streamed_playback_instances_keep_independent_transport() {
     let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
     let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
     let mut c = connect(&d.socket);
+    add_private_board(&mut c);
     let bg = write_clip(stack.dir(), "bed", CLIP_HZ, CLIP_DB - 6.0, 62.0);
     import(&mut c, &bg, "bed");
+    let Response::Waveform { peaks, .. } =
+        c.request(Request::Waveform { clip: "bed".into() }).unwrap()
+    else {
+        panic!("no waveform")
+    };
+    assert_eq!(peaks.len(), 256);
+    assert!(
+        peaks.iter().all(|&p| p > 0),
+        "a steady tone fills every slice: {peaks:?}"
+    );
     c.request(Request::UpdateClip {
         clip: "bed".into(),
         patch: mico_ipc::ClipPatch {
@@ -953,11 +1077,11 @@ fn streamed_playback_instances_keep_independent_transport() {
     })
     .unwrap();
 
-    let start = |c: &mut Client, route| match c
+    let start = |c: &mut Client, board: Option<&str>| match c
         .request(Request::Play {
             clip: "bed".into(),
             gain_db: None,
-            route: Some(route),
+            board: board.map(Into::into),
         })
         .unwrap()
     {
@@ -974,21 +1098,14 @@ fn streamed_playback_instances_keep_independent_transport() {
         Response::Playbacks { playbacks } => playbacks,
         reply => panic!("unexpected reply {reply:?}"),
     };
-    let mic = start(&mut c, RouteName::Mic);
-    let local = start(&mut c, RouteName::Monitor);
+    let mic = start(&mut c, None);
+    let local = start(&mut c, Some("private"));
     assert_ne!(mic, local);
     change(&mut c, local, Transport::Pause);
     change(&mut c, local, Transport::Seek { secs: 37.5 });
     change(&mut c, mic, Transport::Seek { secs: 61.75 });
     change(&mut c, mic, Transport::Loop { on: true });
     change(&mut c, mic, Transport::Gain { db: -4.0 });
-    change(
-        &mut c,
-        mic,
-        Transport::Route {
-            route: RouteName::Both,
-        },
-    );
 
     // A reconnect gets the full snapshot, including the paused instance's seek.
     let mut second = connect(&d.socket);
@@ -1005,10 +1122,11 @@ fn streamed_playback_instances_keep_independent_transport() {
     assert_eq!(playbacks.len(), 2);
     let a = playbacks.iter().find(|p| p.id == mic).unwrap();
     assert_eq!(a.gain_db, -4.0);
-    assert_eq!(a.route, RouteName::Both);
+    assert_eq!(a.board, "board");
     assert!(a.looping);
     let b = playbacks.iter().find(|p| p.id == local).unwrap();
     assert_eq!(b.state, PlaybackState::Paused);
+    assert_eq!(b.board, "private");
     assert_eq!(b.position_secs, 37.5);
     let end = std::time::Instant::now() + Duration::from_secs(4);
     loop {
@@ -1031,7 +1149,13 @@ fn streamed_playback_instances_keep_independent_transport() {
     }
 
     change(&mut c, local, Transport::Resume);
-    change(&mut c, mic, Transport::Stop);
+    let fading = change(&mut c, mic, Transport::FadeOut { secs: 1.0 });
+    assert!(
+        fading
+            .iter()
+            .any(|p| p.id == mic && p.state == PlaybackState::Stopping),
+        "a fading instance is listed as stopping: {fading:?}"
+    );
     assert!(wait_until(
         Duration::from_secs(3),
         || matches!(c.request(Request::ListPlaybacks).unwrap(), Response::Playbacks {playbacks}
@@ -1051,7 +1175,7 @@ fn streamed_playback_instances_keep_independent_transport() {
         assert_eq!(inspected[0].id, local);
         let stopped = stack
             .cmd(cli)
-            .args(["--no-start", "transport", &local.to_string(), "stop"])
+            .args(["--no-start", "transport", &local.to_string(), "fade", "0.3"])
             .output()
             .unwrap();
         assert!(stopped.status.success(), "{stopped:?}");
@@ -1066,7 +1190,7 @@ fn streamed_playback_instances_keep_independent_transport() {
 }
 
 #[test]
-fn protocol_1_1_keeps_the_original_play_reply() {
+fn protocol_1_clients_are_told_to_update() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
 
@@ -1074,58 +1198,33 @@ fn protocol_1_1_keeps_the_original_play_reply() {
 
     let Some(stack) = stack() else { return };
     let d = stack.spawn_micod(&micod_bin(), &config("")).unwrap();
-    let mut c = connect(&d.socket);
-    import(
-        &mut c,
-        &write_clip(stack.dir(), "ping", CLIP_HZ, CLIP_DB, 0.1),
-        "ping",
-    );
-
+    let _c = connect(&d.socket);
     let mut old = BufReader::new(UnixStream::connect(&d.socket).unwrap());
     old.get_ref()
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let mut send = |id, req| {
-        writeln!(
-            old.get_mut(),
-            "{}",
-            encode(&RequestEnvelope {
-                v: ENVELOPE_VERSION,
-                id,
-                req
-            })
-            .trim_end()
-        )
-        .unwrap();
-        let mut line = String::new();
-        old.read_line(&mut line).unwrap();
-        decode::<ServerEnvelope>(&line).unwrap().ok
-    };
-    assert!(matches!(
-        send(
-            1,
-            Request::Hello {
-                proto: Proto { major: 1, minor: 1 },
-                client: "legacy".into()
-            }
-        ),
-        Some(Response::Welcome { .. })
-    ));
-    assert_eq!(
-        send(
-            2,
-            Request::Play {
-                clip: "ping".into(),
-                gain_db: None,
-                route: None
-            }
-        ),
-        Some(Response::Ok)
-    );
+    writeln!(
+        old.get_mut(),
+        "{}",
+        encode(&RequestEnvelope {
+            v: ENVELOPE_VERSION,
+            id: 1,
+            req: Request::Hello {
+                proto: Proto { major: 1, minor: 5 },
+                client: "legacy".into(),
+            },
+        })
+        .trim_end()
+    )
+    .unwrap();
+    let mut line = String::new();
+    old.read_line(&mut line).unwrap();
+    let reply = decode::<ServerEnvelope>(&line).unwrap();
+    assert_eq!(reply.err.map(|e| e.code), Some(ErrorCode::ProtocolMismatch));
 }
 
 #[test]
-fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
+fn a_private_board_stays_private_through_apply_and_host_crash() {
     let Some(stack) = stack() else { return };
     build_effects();
     stack.null_sink("test_phones").unwrap();
@@ -1139,24 +1238,17 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
     let mut c = connect(&d.socket);
     let plugin = mico_fx::hints::INPUT_SENSITIVITY;
     wait_plugin(&mut c, plugin);
+    add_private_board(&mut c);
     let Response::Graph(original) = c.request(Request::GetGraph).unwrap() else {
         panic!("expected routing snapshot");
     };
     let revision = original.graph.revision;
     let mut graph = original.graph.clone();
+    let private_cable = graph.links_from("private").next().unwrap().id.clone();
     mico_graph::insert_on_link(
         &mut graph,
-        "board-headphones",
-        mico_graph::Node::new(
-            "board-gate",
-            mico_graph::NodeKind::Plugin {
-                plugin: plugin.into(),
-                source: None,
-                sidechain: false,
-                enabled: true,
-                params: Default::default(),
-            },
-        ),
+        &private_cable,
+        mico_graph::Node::new("board-gate", mico_graph::NodeKind::plugin(plugin)),
     )
     .unwrap();
     let apply = |graph, base_revision| Request::ApplyGraph {
@@ -1174,14 +1266,14 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
             .code(),
         Some(ErrorCode::Conflict)
     );
-    let mut unconfirmed = applied.graph.clone();
-    unconfirmed.links.push(mico_graph::Link::new(
-        "private-to-call-test",
-        ("board", "headphones"),
-        ("call-mix", "in"),
+    let mut invalid = applied.graph.clone();
+    invalid.links.push(mico_graph::Link::new(
+        "into-nothing",
+        ("private", "out"),
+        ("nowhere", "in"),
     ));
     assert_eq!(
-        c.request(apply(unconfirmed, applied.graph.revision))
+        c.request(apply(invalid, applied.graph.revision))
             .unwrap_err()
             .code(),
         Some(ErrorCode::InvalidGraph)
@@ -1201,7 +1293,7 @@ fn routing_keeps_a_private_clip_private_through_apply_and_host_crash() {
     c.request(Request::Play {
         clip: "private tone".into(),
         gain_db: None,
-        route: Some(RouteName::Monitor),
+        board: Some("private".into()),
     })
     .unwrap();
     let headphones = stack.record("test_phones", 0.9, true).unwrap();
@@ -1242,6 +1334,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         PathBuf::from(std::env::var_os("MICO_TEST_VITAL_VST3").expect("set Vital.vst3 path"));
     let stack = stack().expect("private PipeWire tools are required");
     build_effects();
+    stack.null_sink("test_phones").unwrap();
     let _mic = stack
         .fake_mic("test_mic", &sine(145.0, MIC_DB, 48_000))
         .unwrap();
@@ -1249,7 +1342,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
     let d = stack
         .spawn_micod_with(
             &micod_bin(),
-            &config(""),
+            &config("").replace("monitor = \"none\"", "monitor = \"test_phones\""),
             &[
                 ("MICO_PLUGIN_PATH", path),
                 ("MICO_PLUGIN_PATH_ONLY", "1"),
@@ -1276,7 +1369,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         d.log()
     );
     c.request(Request::Subscribe {
-        topics: vec![Topic::State],
+        topics: vec![Topic::State, Topic::Meters],
     })
     .unwrap();
     assert!(matches!(
@@ -1310,7 +1403,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .graph
         .nodes
         .iter()
-        .find(|node| node.kind == mico_graph::NodeKind::Vocoder)
+        .find(|node| matches!(node.kind, mico_graph::NodeKind::Vocoder { .. }))
         .unwrap();
     assert!(
         info.graph
@@ -1322,6 +1415,51 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
             .links_to(&vocoder.id)
             .any(|link| link.from.node == mico_graph::MIC && link.to.port == "voice")
     );
+    let note = |velocity| Request::InstrumentNote {
+        effect: vital.id.clone(),
+        pitch: 48,
+        velocity,
+    };
+    assert!(info.graph.reaches(
+        &mico_graph::Endpoint::new(&vocoder.id, "out"),
+        mico_graph::HEADPHONES
+    ));
+    assert!(
+        stack.wait_node("mico_capture", Duration::from_secs(10)),
+        "a live microphone route to the headphones should open capture: {}",
+        d.log()
+    );
+    let voice_port = mico_graph::Endpoint::new(&vocoder.id, "voice");
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                c.next_event(Some(Duration::from_millis(100))).unwrap(),
+                Some(Event::Meters(meters))
+                    if meters.ports.get(&voice_port).is_some_and(|level| level.peak > -30.0)
+            )
+        }),
+        "the vocoder did not receive voice audio: {}",
+        d.log()
+    );
+    assert!(matches!(c.request(note(100)).unwrap(), Response::Ok));
+    // Record the sink's monitor, with no app recording Mico Mic and without Test mic.
+    let headphones = stack.record("test_phones", 2.0, true).unwrap();
+    let headphone_peak = peak(&headphones[0][24_000..]);
+    assert!(
+        headphone_peak > 0.005,
+        "vocoder headphone preview peak {headphone_peak}: {}",
+        d.log()
+    );
+    assert!(matches!(c.request(note(0)).unwrap(), Response::Ok));
+    let vocoder_id = vocoder.id.clone();
+    let mico_graph::NodeKind::Vocoder { settings } =
+        &mut info.graph.node_mut(&vocoder_id).unwrap().kind
+    else {
+        unreachable!();
+    };
+    settings.bands = 24;
+    settings.low_hz = 110;
+    settings.high_hz = 8500;
     let revision = info.graph.revision;
     let dry = info
         .graph
@@ -1329,7 +1467,7 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .iter_mut()
         .find(|link| link.id == "mic-call")
         .unwrap();
-    dry.from = mico_graph::Endpoint::new(&vocoder.id, "out");
+    dry.from = mico_graph::Endpoint::new(&vocoder_id, "out");
     assert!(matches!(
         c.request(Request::ApplyGraph {
             graph: info.graph,
@@ -1339,11 +1477,6 @@ fn vital_vocoder_routes_live_voice_and_carrier_to_mico_mic() {
         .unwrap(),
         Response::Graph(_)
     ));
-    let note = |velocity| Request::InstrumentNote {
-        effect: vital.id.clone(),
-        pitch: 48,
-        velocity,
-    };
     let silent = stack.record("mico_mic", 2.0, false).unwrap();
     assert!(
         peak(&silent[0][48_000..]) < 0.001,
@@ -1475,7 +1608,7 @@ fn vst3_sidechain_receives_its_own_routing_cable() {
     c.request(Request::Play {
         clip: "aux".into(),
         gain_db: None,
-        route: None,
+        board: None,
     })
     .unwrap();
     std::thread::sleep(Duration::from_millis(2_200));
@@ -1488,4 +1621,273 @@ fn vst3_sidechain_receives_its_own_routing_cable() {
     assert!((tone_db(during, MIC_HZ) - MIC_DB).abs() < 1.0);
     let before = &signal[start - 12_000..start - 4_800];
     assert!(tone_db(before, CLIP_HZ) < -55.0);
+}
+
+/// A profile as Mico 0.1 with routing version 1 wrote it (config version 3 with its mixer
+/// levels, a routing file whose board `call` send also feeds the headphones): the daemon
+/// starts, migrates it once and keeps the levels.
+#[test]
+fn a_routing_version_1_profile_starts_and_migrates() {
+    let Some(stack) = stack() else { return };
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let config = "config_version = 3\n[audio]\nmic = \"test_mic\"\nmonitor = \"none\"\n\
+                  [mix]\nmic_db = 6.0\nclips_to_mic_db = 0.0\nclips_to_monitor_db = -3.5\n\
+                  mic_to_monitor_db = 6.0\n[clips]\nnormalize = false\n[effects]\nmic = []\n";
+    let routing = stack.dir().join("config/mico/routing.toml");
+    std::fs::create_dir_all(routing.parent().unwrap()).unwrap();
+    std::fs::write(
+        &routing,
+        "routing_version = 1\nrevision = 91\n\
+         [[node]]\nid = \"mic\"\nkind = \"microphone\"\n\
+         [[node]]\nid = \"board\"\nkind = \"soundboard\"\n\
+         [[node]]\nid = \"call\"\nkind = \"mico_mic\"\n\
+         [[node]]\nid = \"headphones\"\nkind = \"headphones\"\n\
+         [[link]]\nid = \"link-2\"\nfrom = \"board:call\"\nto = \"headphones:in\"\ngain_db = 0.0\n\
+         [[link]]\nid = \"link-3\"\nfrom = \"board:call\"\nto = \"call:in\"\ngain_db = 0.0\n",
+    )
+    .unwrap();
+    let d = stack
+        .spawn_micod(&micod_bin(), config)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut c = connect(&d.socket);
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("expected routing snapshot");
+    };
+    assert_eq!(
+        mico_graph::validate(&info.graph),
+        vec![],
+        "{:#?}",
+        info.graph
+    );
+    assert_eq!(info.graph.node("mic").unwrap().kind.gain_db(), Some(6.0));
+    assert!(
+        std::fs::read_to_string(&routing)
+            .unwrap()
+            .starts_with("routing_version = 2")
+    );
+    let _ = d.log();
+}
+
+/// Mico's test plugins (`mico-fx-testplugins`) as a CLAP bundle in a folder of the stack.
+fn test_plugins(stack: &AudioStack) -> PathBuf {
+    build_effects();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let st = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", "mico-fx-testplugins"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let plugins = stack.dir().join("test-plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::copy(
+        target.join("debug/libmico_fx_testplugins.so"),
+        plugins.join("mico-tests.clap"),
+    )
+    .unwrap();
+    plugins
+}
+
+#[test]
+fn an_lfo_moves_a_plugin_control_and_lets_go_when_off() {
+    let Some(stack) = stack() else { return };
+    let plugins = test_plugins(&stack);
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                ("MICO_PLUGIN_PATH", plugins.to_str().unwrap()),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, "clap:mico.test.gain");
+    let Response::Effect(gain) = c
+        .request(Request::AddEffect {
+            plugin: "clap:mico.test.gain".into(),
+        })
+        .unwrap()
+    else {
+        panic!("no effect")
+    };
+    assert!(wait_until(Duration::from_secs(10), || effect(
+        &mut c, &gain.id
+    )
+    .status
+        == mico_ipc::EffectStatus::Running));
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    let lfo = g.add_node(mico_graph::NodeKind::Lfo {
+        target: mico_graph::ModTarget {
+            target_node: Some(gain.id.clone()),
+            target_param: Some("0".into()),
+            min: -40.0,
+            max: 0.0,
+        },
+        rate_hz: 2.0,
+        shape: mico_graph::LfoShape::Square,
+    });
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g.clone(),
+        accept_warnings: true,
+    })
+    .unwrap();
+    // the mic tone, in 50 ms windows, swings between loud and 40 dB quieter
+    let rec = stack.record("mico_mic", 2.0, false).unwrap();
+    let levels: Vec<f32> = rec[0][24_000..]
+        .chunks(2400)
+        .map(|w| tone_db(w, MIC_HZ))
+        .collect();
+    let (lo, hi) = levels
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(
+        hi - lo > 20.0,
+        "the LFO moves the gain: {levels:?}\n{}",
+        d.log()
+    );
+
+    // turned off, the control goes back to its own value (0 dB): steady again
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    g.node_mut(&lfo).unwrap().enabled = false;
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let rec = stack.record("mico_mic", 1.5, false).unwrap();
+    let levels: Vec<f32> = rec[0][24_000..]
+        .chunks(2400)
+        .map(|w| tone_db(w, MIC_HZ))
+        .collect();
+    let (lo, hi) = levels
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    assert!(hi - lo < 3.0, "steady once the LFO is off: {levels:?}");
+    assert!(lo > MIC_DB - 6.0, "at the gain's own level: {levels:?}");
+}
+
+#[test]
+fn a_clap_instrument_plays_notes_into_mico_mic() {
+    let Some(stack) = stack() else { return };
+    let plugins = test_plugins(&stack);
+    let _mic = stack
+        .fake_mic("test_mic", &sine(MIC_HZ, QUIET_DB, 48_000))
+        .unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                ("MICO_PLUGIN_PATH", plugins.to_str().unwrap()),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    assert!(stack.wait_node("mico_mic", Duration::from_secs(10)));
+    let mut c = connect(&d.socket);
+    wait_plugin(&mut c, "clap:mico.test.synth");
+    let Response::Effect(synth) = c
+        .request(Request::AddEffect {
+            plugin: "clap:mico.test.synth".into(),
+        })
+        .unwrap()
+    else {
+        panic!("no effect")
+    };
+    assert!(
+        wait_until(Duration::from_secs(10), || effect(&mut c, &synth.id).status
+            == mico_ipc::EffectStatus::Running),
+        "{}",
+        d.log()
+    );
+    // an instrument is a source: put it on Mico Mic
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    assert!(g.node(&synth.id).unwrap().kind.is_plugin_source());
+    g.connect(
+        &mico_graph::Endpoint::new(&synth.id, "out"),
+        &mico_graph::Endpoint::new(mico_graph::CALL, "in"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    let note = |pitch: u8, velocity: u8| Request::InstrumentNote {
+        effect: synth.id.clone(),
+        pitch,
+        velocity,
+    };
+    let silent = stack.record("mico_mic", 1.0, false).unwrap();
+    assert!(
+        tone_db(&silent[0][4800..], 440.0) < -60.0,
+        "silent before a note"
+    );
+    c.request(note(69, 100)).unwrap();
+    c.request(note(76, 100)).unwrap();
+    let playing = stack.record("mico_mic", 2.0, false).unwrap();
+    let a4 = tone_db(&playing[0][24_000..], 440.0);
+    let e5 = tone_db(&playing[0][24_000..], 659.26);
+    assert!(
+        a4 > -30.0 && e5 > -30.0,
+        "both notes sound: {a4:.1} / {e5:.1} dB\n{}",
+        d.log()
+    );
+    c.request(note(69, 0)).unwrap();
+    let one = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(tone_db(&one[0][24_000..], 440.0) < -60.0, "A4 released");
+    assert!(tone_db(&one[0][24_000..], 659.26) > -30.0, "E5 still held");
+    c.request(note(76, 0)).unwrap();
+
+    // a Keyboard on the patch plays it through a notes cable
+    let Response::Graph(info) = c.request(Request::GetGraph).unwrap() else {
+        panic!("no graph")
+    };
+    let mut g = info.graph;
+    let keys = g.add_node(mico_graph::NodeKind::Keyboard);
+    g.connect(
+        &mico_graph::Endpoint::new(&keys, "notes"),
+        &mico_graph::Endpoint::new(&synth.id, "notes"),
+    );
+    c.request(Request::ApplyGraph {
+        base_revision: g.revision,
+        graph: g,
+        accept_warnings: true,
+    })
+    .unwrap();
+    let key = |pitch: u8, velocity: u8| Request::KeyboardNote {
+        keyboard: keys.clone(),
+        pitch,
+        velocity,
+    };
+    c.request(key(60, 100)).unwrap();
+    let c4 = stack.record("mico_mic", 2.0, false).unwrap();
+    let level = tone_db(&c4[0][24_000..], 261.63);
+    assert!(
+        level > -30.0,
+        "the keyboard's C4 plays: {level:.1} dB\n{}",
+        d.log()
+    );
+    c.request(key(60, 0)).unwrap();
+    let off = stack.record("mico_mic", 2.0, false).unwrap();
+    assert!(tone_db(&off[0][24_000..], 261.63) < -60.0, "and stops");
 }

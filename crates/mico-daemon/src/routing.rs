@@ -1,32 +1,39 @@
-//! Routing in the daemon: the active graph, its file, and how it runs.
+//! Routing in the daemon: the active patch, its file, and how it runs.
 //!
-//! - **Persistence.** `routing.toml` holds the graph. On the first start without it, the v0.1
-//!   mic effects (`[[effects.mic]]` in `config.toml`) become the default mic chain
-//!   ([`mico_config::load_routing`]); the controller then clears them from `config.toml`.
+//! - **Persistence.** `routing.toml` holds the patch. Older profiles are migrated on load
+//!   ([`mico_config::load_routing`]): the v0.1 mic effects, the mixer levels of
+//!   `config.toml` and the per-clip routes; the controller then clears them from the config.
 //!   Saves are debounced: controls change many times a second.
-//! - **Revisions.** Structural changes (nodes, cables, cable gains, labels) bump the graph's
-//!   revision; live controls (plugin params, on/off) update the stored node and keep it.
+//! - **Revisions.** Structural changes (nodes, cables, cable gains) bump the graph's
+//!   revision; live settings (levels, on/off, pan, names, plugin params) update the stored
+//!   node and keep it ([`mico_graph::Graph::structure`]).
 //!   `apply_graph` names the revision it was edited from and is refused with `conflict` when
 //!   the active graph moved on. A refused or failed apply changes nothing.
 //! - **Running it.** Every maximal serial run of plugins ([`graph::lanes`]) gets one of the
 //!   engine's lane slots, kept for as long as the run exists (so its plugins keep their
 //!   state), and the effects host is told which plugins each lane runs. A lane in which no
 //!   plugin can play (all off, failed or not installed) is compiled as a plain wire. The
-//!   compiled graph goes to the engine in one command, which crossfades to it.
+//!   compiled graph goes to the engine in one command, which crossfades to it. Every node's
+//!   level and on/off state is a gain slot the engine ramps ([`graph::Slots`]): a live
+//!   setting only sends the slots that changed.
+//! - **Levels of protocol 1.** `set_level` / `set_mute` and the status levels name nodes
+//!   and cables of the patch ([`Routing::level`], [`Routing::set_level`]).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mico_core::ENGINE_RATE;
-use mico_core::engine::EngineController;
-use mico_core::engine::graph::{self, LanePlan, MAX_LANES};
+use mico_core::engine::graph::{self, LanePlan, MAX_LANES, Slots};
+use mico_core::engine::{Command, EngineController, MUTE_RAMP_FRAMES};
 use mico_fx::{EffectSpec, Fx};
 use mico_graph::{
-    Application, BOARD, ChainError, Endpoint, Graph, HEADPHONES_MIX, Link, MIC, Node, NodeKind,
+    Application, BOARD, CALL, ChainError, Endpoint, Graph, HEADPHONES, MIC, Node, NodeKind,
     Problem, ProblemCode, Severity,
 };
-use mico_ipc::{ErrorCode, GraphInfo, Request, Response, ServerEnvelope};
+use mico_ipc::{
+    ErrorCode, GraphInfo, MuteTarget, NodePatch, Request, Response, ServerEnvelope, Switch, Target,
+};
 
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
@@ -50,42 +57,119 @@ pub struct Routing {
     running: u32,
     /// The engine has its lane processors.
     lanes_installed: bool,
-    /// Tracks state (including removed lanes) for the lifetime of the effects host.
-    private_slots: u32,
-    private_plugins: HashSet<String>,
-    renew_lanes: bool,
     sync_pending: bool,
+    /// Gain and board slots of the nodes.
+    node_slots: Slots,
+    /// The gains the engine was last given, per gain slot.
+    sent: HashMap<u16, [f32; 2]>,
+    /// Modulators: LFO phases and Follower envelopes (by node), the value last sent to each
+    /// modulated control (plugin, key), and when they last ran.
+    mod_phase: HashMap<String, f64>,
+    mod_sent: HashMap<(String, String), f32>,
+    mod_at: Option<Instant>,
 }
 
-/// The graph without what live controls change (and without its revision).
-fn structure(g: &Graph) -> Graph {
-    let mut s = g.clone();
-    s.revision = 0;
-    for n in &mut s.nodes {
-        if let NodeKind::Plugin {
-            enabled, params, ..
-        } = &mut n.kind
-        {
-            *enabled = true;
-            params.clear();
+impl Routing {
+    /// Runs the LFOs and Envelope Followers (about 30 times a second): each moves its target
+    /// control between its min and max. A control no longer modulated (the modulator was
+    /// turned off, deleted or pointed elsewhere) goes back to its own value.
+    pub fn modulate(&mut self, engine: &EngineController, fx: &mut Fx) {
+        let now = Instant::now();
+        let dt = self
+            .mod_at
+            .replace(now)
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f64().min(0.25));
+        let levels: HashMap<&str, f32> = engine
+            .port_meters()
+            .filter(|(e, _)| e.port == "in")
+            .map(|(e, r)| (e.node.as_str(), r.rms_db[0].max(r.rms_db[1])))
+            .collect();
+        let mut active = std::collections::HashSet::new();
+        for n in &self.graph.nodes {
+            let Some(t) = n.kind.mod_target() else {
+                continue;
+            };
+            let (Some(node), Some(param)) = (&t.target_node, &t.target_param) else {
+                continue;
+            };
+            if !n.enabled || self.graph.node(node).is_none() {
+                continue;
+            }
+            let state = self.mod_phase.entry(n.id.clone()).or_insert(0.0);
+            let x = match &n.kind {
+                NodeKind::Lfo { rate_hz, shape, .. } => {
+                    *state = (*state + dt * f64::from(rate_hz.max(0.0))).rem_euclid(1.0);
+                    shape.at(*state)
+                }
+                NodeKind::Follower {
+                    attack_ms,
+                    release_ms,
+                    ..
+                } => {
+                    let db = levels
+                        .get(n.id.as_str())
+                        .copied()
+                        .unwrap_or(f32::NEG_INFINITY);
+                    let target = if db.is_finite() {
+                        f64::from(((db + 60.0) / 60.0).clamp(0.0, 1.0))
+                    } else {
+                        0.0
+                    };
+                    let ms = if target > *state {
+                        attack_ms
+                    } else {
+                        release_ms
+                    };
+                    let k = 1.0 - (-dt * 1000.0 / f64::from(ms.max(1.0))).exp();
+                    *state += (target - *state) * k;
+                    *state
+                }
+                _ => continue,
+            };
+            let v = t.min + (t.max - t.min) * x as f32;
+            let key = (node.clone(), param.clone());
+            active.insert(key.clone());
+            let step = (t.max - t.min).abs() / 1000.0;
+            if self
+                .mod_sent
+                .get(&key)
+                .is_none_or(|old| (old - v).abs() > step)
+                && fx.modulate(node, param, v).is_ok()
+            {
+                self.mod_sent.insert(key, v);
+            }
+        }
+        let graph = &self.graph;
+        self.mod_phase.retain(|id, _| {
+            graph
+                .node(id)
+                .is_some_and(|n| n.kind.mod_target().is_some())
+        });
+        let gone: Vec<(String, String)> = self
+            .mod_sent
+            .keys()
+            .filter(|k| !active.contains(*k))
+            .cloned()
+            .collect();
+        for (node, param) in gone {
+            self.mod_sent.remove(&(node.clone(), param.clone()));
+            let _ = fx.restore_param(&node, &param);
         }
     }
-    s
+}
+
+fn structure(g: &Graph) -> Graph {
+    g.structure()
 }
 
 /// The plugin nodes of `g` as the effects supervisor runs them, in graph order.
 pub fn specs(g: &Graph) -> Vec<EffectSpec> {
     g.plugins()
         .filter_map(|n| match &n.kind {
-            NodeKind::Plugin {
-                plugin,
-                enabled,
-                params,
-                ..
-            } => Some(EffectSpec {
+            NodeKind::Plugin { plugin, params, .. } => Some(EffectSpec {
                 id: n.id.clone(),
                 plugin: plugin.clone(),
-                enabled: *enabled,
+                enabled: n.enabled,
                 params: params.clone(),
             }),
             _ => None,
@@ -93,29 +177,11 @@ pub fn specs(g: &Graph) -> Vec<EffectSpec> {
         .collect()
 }
 
-/// Removes plugin `id` and joins its input to everything it fed.
-fn splice_out(g: &mut Graph, id: &str) -> Result<(), String> {
-    if !g
-        .node(id)
-        .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { .. }))
-    {
-        return Err(format!("no plugin '{id}' in the graph"));
+fn plugin_ref(node: &Node) -> &str {
+    match &node.kind {
+        NodeKind::Plugin { plugin, .. } => plugin,
+        _ => "",
     }
-    let input = g
-        .links_to(id)
-        .find(|l| l.to.port == "in")
-        .map(|l| l.from.clone());
-    g.links.retain(|l| l.to.node != id);
-    match input {
-        Some(from) => {
-            for l in g.links.iter_mut().filter(|l| l.from.node == id) {
-                l.from = from.clone();
-            }
-        }
-        None => g.links.retain(|l| l.from.node != id),
-    }
-    g.nodes.retain(|n| n.id != id);
-    Ok(())
 }
 
 fn chain_refusal(e: ChainError) -> Refusal {
@@ -127,28 +193,28 @@ fn chain_refusal(e: ChainError) -> Refusal {
 }
 
 impl Routing {
-    /// Loads `routing.toml`, migrating `legacy` (v0.1 mic effects) on the first start.
-    /// Returns whether the legacy effects were taken over (clear them from the config).
+    /// Loads `routing.toml`, migrating what `legacy` kept elsewhere. Returns whether the
+    /// legacy settings were taken over (clear them from the config).
     pub fn load(
         path: PathBuf,
-        legacy: &[mico_config::EffectEntry],
+        legacy: &mico_config::routing::LegacyProfile<'_>,
         writable: bool,
     ) -> (Routing, bool, Option<String>) {
         let mut warning = None;
-        let (graph, created, writable) = match mico_config::load_routing(&path, legacy) {
+        let (graph, created, migrated, writable) = match mico_config::load_routing(&path, legacy) {
             Ok(l) => match plan_all_lanes(&l.value).map(|_| ()) {
-                Ok(()) => (l.value, l.created, writable),
+                Ok(()) => (l.value, l.created, l.migrated, writable),
                 Err(e) => {
                     tracing::error!(error = %e, "invalid routing; using the default graph");
                     warning = Some(format!("{e} — using the default routing"));
-                    (mico_graph::default_graph(), false, false)
+                    (mico_graph::default_graph(), false, false, false)
                 }
             },
             Err(e) => {
                 // never overwrite a file we could not read (e.g. from a newer Mico)
                 tracing::error!(error = %e, "routing not loaded; using the default graph");
                 warning = Some(format!("{e} — using the default routing"));
-                (mico_graph::default_graph(), false, false)
+                (mico_graph::default_graph(), false, false, false)
             }
         };
         let mut r = Routing {
@@ -160,22 +226,32 @@ impl Routing {
             compiled: None,
             running: 0,
             lanes_installed: false,
-            private_slots: 0,
-            private_plugins: HashSet::new(),
-            renew_lanes: false,
             sync_pending: false,
+            node_slots: Slots::default(),
+            sent: HashMap::new(),
+            mod_phase: HashMap::new(),
+            mod_sent: HashMap::new(),
+            mod_at: None,
         };
-        let mut took_over = writable && !created && !legacy.is_empty();
-        if created {
-            if !legacy.is_empty() {
-                tracing::info!(
-                    effects = legacy.len(),
-                    "moved the mic effects into routing.toml"
-                );
-            }
-            took_over = r.save() && !legacy.is_empty();
+        // the patch exists (it was loaded or saved): the legacy settings can go
+        let mut took_over = writable && !created;
+        if created || migrated {
+            tracing::info!(
+                effects = legacy.effects.len(),
+                created,
+                "moved the older settings into routing.toml"
+            );
+            took_over = r.save();
         }
         (r, took_over, warning)
+    }
+
+    /// The engine board slot of every Soundboard node, in patch order.
+    pub fn boards(&self) -> Vec<(String, u8)> {
+        self.graph
+            .boards()
+            .filter_map(|b| Some((b.id.clone(), self.node_slots.board(&b.id)?)))
+            .collect()
     }
 
     pub fn graph(&self) -> &Graph {
@@ -266,7 +342,39 @@ impl Routing {
         self.lanes_installed = false;
         self.compiled = None;
         self.running = 0;
+        self.sent.clear();
         self.sync(engine, fx);
+    }
+
+    /// Sends the gain slots whose node settings changed (new slots jump, others ramp).
+    /// Returns false when the engine queue was full (try again later).
+    fn send_gains(&mut self, engine: &mut EngineController) -> bool {
+        for n in &self.graph.nodes {
+            let (Some(slot), Some(gains)) = (self.node_slots.gain(&n.id), graph::node_gain(n))
+            else {
+                continue;
+            };
+            let ramp = match self.sent.get(&slot) {
+                Some(g) if *g == gains => continue,
+                Some(_) => MUTE_RAMP_FRAMES,
+                None => 0,
+            };
+            if engine
+                .send(Command::SetSlot {
+                    slot,
+                    gains,
+                    ramp_frames: ramp,
+                })
+                .is_err()
+            {
+                return false;
+            }
+            self.sent.insert(slot, gains);
+        }
+        let live: std::collections::BTreeSet<u16> =
+            self.node_slots.gains().map(|(_, s)| s).collect();
+        self.sent.retain(|s, _| live.contains(s));
+        true
     }
 
     /// Lane plans for the active graph: slots kept per run, new runs on free slots (avoiding
@@ -292,11 +400,7 @@ impl Routing {
             }
         }
         self.slots = slots;
-        let enabled = |id: &str| {
-            self.graph
-                .node(id)
-                .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { enabled: true, .. }))
-        };
+        let enabled = |id: &str| self.graph.node(id).is_some_and(|n| n.enabled);
         runs.into_iter()
             .map(|plugins| {
                 let slot = self
@@ -315,31 +419,12 @@ impl Routing {
             .collect()
     }
 
-    fn needs_fresh_host(&self) -> bool {
-        let source = Endpoint::new(BOARD, "headphones");
-        self.slots.iter().any(|(run, slot)| {
-            !self.graph.reaches(&source, &run[0])
-                && (self.private_slots & (1 << slot) != 0
-                    || run.iter().any(|id| self.private_plugins.contains(id)))
-        })
-    }
-
-    fn remember_private_lanes(&mut self) {
-        let source = Endpoint::new(BOARD, "headphones");
-        for (run, slot) in &self.slots {
-            if self.graph.reaches(&source, &run[0]) {
-                self.private_slots |= 1 << slot;
-                self.private_plugins.extend(run.iter().cloned());
-            }
-        }
-    }
-
     /// Brings the effects host and the engine in line with the active graph (after a graph
     /// change, or when plugins start, fail or report a new latency). Cheap when nothing
     /// changed.
     pub fn sync(&mut self, engine: &mut EngineController, mut fx: Option<&mut Fx>) {
         self.sync_pending = false;
-        if !self.lanes_installed && !self.renew_lanes {
+        if !self.lanes_installed {
             if let Some(fx) = fx.as_deref() {
                 for k in 0..MAX_LANES {
                     let _ = engine.set_lane(k as u8, Some(fx.lane_processor(k)));
@@ -348,7 +433,12 @@ impl Routing {
             self.lanes_installed = true;
         }
         let plans = self.plan(fx.as_deref());
-        self.remember_private_lanes();
+        self.node_slots.assign(&self.graph);
+        if !self.send_gains(engine) {
+            tracing::debug!("engine command queue full; level change deferred");
+            self.sync_pending = true;
+            return;
+        }
         if let Some(fx) = &mut fx {
             let mut lanes = vec![Vec::new(); MAX_LANES];
             for (run, s) in &self.slots {
@@ -357,31 +447,23 @@ impl Routing {
             fx.set_lanes(lanes);
         }
         let shape = structure(&self.graph);
-        if !self.renew_lanes
-            && self
-                .compiled
-                .as_ref()
-                .is_some_and(|(g, p)| *g == shape && *p == plans)
+        if self
+            .compiled
+            .as_ref()
+            .is_some_and(|(g, p)| *g == shape && *p == plans)
         {
             return;
         }
-        match graph::compile(&self.graph, &plans) {
+        match graph::compile(&self.graph, &plans, &self.node_slots) {
             Ok(c) => {
                 let mask = c.lane_mask();
-                let result = if self.renew_lanes {
-                    let fx = fx.expect("renewing a running host");
-                    engine.set_graph_with_lanes(c, (0..MAX_LANES).map(|k| fx.lane_processor(k)))
-                } else {
-                    engine.set_graph(c)
-                };
-                match result {
+                match engine.set_graph(c) {
                     Ok(()) => {
                         tracing::debug!(
                             revision = self.graph.revision,
                             ?plans,
                             "graph sent to the engine"
                         );
-                        self.renew_lanes = false;
                         self.lanes_installed = true;
                         self.running = mask;
                         self.compiled = Some((shape, plans));
@@ -470,22 +552,16 @@ impl Routing {
         for node in &mut g.nodes {
             if let Some(active) = self.graph.node(&node.id)
                 && let (
-                    NodeKind::Plugin {
-                        plugin,
-                        enabled,
-                        params,
-                        ..
-                    },
+                    NodeKind::Plugin { plugin, params, .. },
                     NodeKind::Plugin {
                         plugin: previous,
-                        enabled: active_enabled,
                         params: active_params,
                         ..
                     },
                 ) = (&mut node.kind, &active.kind)
                 && plugin == previous
             {
-                *enabled = *active_enabled;
+                node.enabled = active.enabled;
                 params.clone_from(active_params);
             }
         }
@@ -552,25 +628,10 @@ impl Routing {
         let probe = self.slots.clone();
         let old = std::mem::replace(&mut self.graph, g);
         let plans = self.plan(fx.as_deref());
-        if let Err(e) = graph::compile(&self.graph, &plans) {
+        if let Err(e) = graph::compile(&self.graph, &plans, &Slots::for_graph(&self.graph)) {
             self.graph = old;
             self.slots = probe;
             return Err(refuse(ErrorCode::InvalidGraph, e));
-        }
-        if self.needs_fresh_host()
-            && let Some(fx) = &mut fx
-        {
-            if let Err(e) = fx.renew_audio() {
-                self.graph = old;
-                self.slots = probe;
-                return Err(refuse(
-                    ErrorCode::Internal,
-                    format!("cannot reset the audio host safely: {e}"),
-                ));
-            }
-            self.private_slots = 0;
-            self.private_plugins.clear();
-            self.renew_lanes = true;
         }
         self.slots = probe;
         if let Some(fx) = fx.as_deref_mut() {
@@ -607,7 +668,7 @@ impl Routing {
             ));
         }
         let id = spec.id.clone();
-        let node = Node::new(
+        let mut node = Node::new(
             &spec.id,
             NodeKind::Plugin {
                 sidechain: fx
@@ -617,21 +678,46 @@ impl Routing {
                 source: fx
                     .catalog()
                     .find(&spec.plugin)
-                    .filter(|info| info.format == mico_ipc::PluginFormat::Vst3)
                     .map(|info| info.audio_inputs == 0),
+                notes: fx
+                    .catalog()
+                    .find(&spec.plugin)
+                    .is_some_and(|info| info.note_input),
                 plugin: spec.plugin,
-                enabled: spec.enabled,
                 params: spec.params,
             },
         );
+        node.enabled = spec.enabled;
+        // named after the plugin; a second instance gets a number
+        if let Some(name) = fx.catalog().find(plugin_ref(&node)).map(|i| i.name.clone()) {
+            let taken = |n: &str| {
+                self.graph
+                    .nodes
+                    .iter()
+                    .any(|x| x.label.as_deref() == Some(n))
+            };
+            node.label = (1..)
+                .map(|i| {
+                    if i == 1 {
+                        name.clone()
+                    } else {
+                        format!("{name} {i}")
+                    }
+                })
+                .find(|n| !taken(n));
+        }
         let mut g = self.graph.clone();
-        if node.kind.inputs().is_empty() {
-            if g.node(HEADPHONES_MIX).is_some() {
-                let link = format!("{id}-preview");
-                g.links
-                    .push(Link::new(&link, (&id, "out"), (HEADPHONES_MIX, "in")));
-            }
+        if !node.kind.takes_sound() {
+            // an instrument: heard in your headphones until it is wired elsewhere
             g.nodes.push(node);
+            if g.node(HEADPHONES).is_some() {
+                let link = format!("{id}-preview");
+                g.links.push(mico_graph::Link::new(
+                    &link,
+                    (&id, "out"),
+                    (HEADPHONES, "in"),
+                ));
+            }
         } else {
             mico_graph::chain_insert(&mut g, usize::MAX, node).map_err(chain_refusal)?;
         }
@@ -660,7 +746,7 @@ impl Routing {
             link.to.port == "carrier"
                 && graph
                     .node(&link.to.node)
-                    .is_some_and(|node| node.kind == NodeKind::Vocoder)
+                    .is_some_and(|node| matches!(node.kind, NodeKind::Vocoder { .. }))
         }) {
             return Err(refuse(
                 ErrorCode::BadRequest,
@@ -672,11 +758,16 @@ impl Routing {
             .ok()
             .and_then(|chain| chain.last().cloned())
             .unwrap_or_else(|| MIC.into());
-        graph.nodes.push(Node::new(&vocoder, NodeKind::Vocoder));
+        graph.nodes.push(Node::new(
+            &vocoder,
+            NodeKind::Vocoder {
+                settings: Default::default(),
+            },
+        ));
         graph.links.retain(|link| {
             link.id != format!("{id}-preview")
                 || link.from != Endpoint::new(id, "out")
-                || link.to != Endpoint::new(HEADPHONES_MIX, "in")
+                || link.to != Endpoint::new(HEADPHONES, "in")
         });
         for (suffix, from, to) in [
             (
@@ -685,14 +776,15 @@ impl Routing {
                 (vocoder.as_str(), "voice"),
             ),
             ("carrier", (id, "out"), (vocoder.as_str(), "carrier")),
-            ("monitor", (vocoder.as_str(), "out"), (HEADPHONES_MIX, "in")),
         ] {
-            if graph.node(to.0).is_some() {
-                graph
-                    .links
-                    .push(Link::new(&format!("{vocoder}-{suffix}"), from, to));
-            }
+            graph.links.push(mico_graph::Link::new(
+                &format!("{vocoder}-{suffix}"),
+                from,
+                to,
+            ));
         }
+        mico_graph::send_to_headphones(&mut graph, &Endpoint::new(&vocoder, "out"))
+            .map_err(chain_refusal)?;
         self.commit(graph, engine, Some(fx))
     }
 
@@ -707,8 +799,16 @@ impl Routing {
         let in_chain = mico_graph::mic_chain(&g).is_ok_and(|c| c.iter().any(|x| x == id));
         if in_chain {
             mico_graph::chain_remove(&mut g, id).map_err(chain_refusal)?;
+        } else if g
+            .node(id)
+            .is_some_and(|n| matches!(n.kind, NodeKind::Plugin { .. }))
+        {
+            g.remove_node(id);
         } else {
-            splice_out(&mut g, id).map_err(|e| refuse(ErrorCode::EffectNotFound, e))?;
+            return Err(refuse(
+                ErrorCode::EffectNotFound,
+                format!("no plugin '{id}' in the graph"),
+            ));
         }
         self.commit(g, engine, Some(fx))
     }
@@ -733,18 +833,219 @@ impl Routing {
         let Some(spec) = fx.specs().into_iter().find(|s| s.id == id) else {
             return;
         };
-        if let Some(Node {
-            kind: NodeKind::Plugin {
-                enabled, params, ..
-            },
-            ..
-        }) = self.graph.node_mut(id)
+        if let Some(node) = self.graph.node_mut(id)
+            && let NodeKind::Plugin { params, .. } = &mut node.kind
         {
-            *enabled = spec.enabled;
+            node.enabled = spec.enabled;
             *params = spec.params;
         }
         self.save_soon();
         self.sync(engine, Some(fx));
+    }
+
+    /// `set_node`: changes a node's live settings (no new revision).
+    pub fn set_node(
+        &mut self,
+        id: &str,
+        patch: &NodePatch,
+        engine: &mut EngineController,
+        fx: Option<&mut Fx>,
+    ) -> Result<(), Refusal> {
+        let Some(node) = self.graph.node(id) else {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                format!("there is no node '{id}' in the patch"),
+            ));
+        };
+        let mut node = node.clone();
+        if let Some(on) = patch.enabled {
+            node.enabled = on;
+        }
+        if let Some(db) = patch.gain_db {
+            let db = if db.is_nan() {
+                0.0
+            } else {
+                db.min(mico_graph::MAX_GAIN_DB)
+            };
+            let db = if db <= -120.0 { f32::NEG_INFINITY } else { db };
+            if !node.kind.set_gain_db(db) {
+                return Err(refuse(
+                    ErrorCode::BadRequest,
+                    format!("'{}' has no level", node.title()),
+                ));
+            }
+        }
+        match (&mut node.kind, patch.pan) {
+            (NodeKind::Pan { pan }, Some(p)) => {
+                *pan = if p.is_nan() { 0.0 } else { p.clamp(-1.0, 1.0) }
+            }
+            (_, Some(_)) => {
+                return Err(refuse(ErrorCode::BadRequest, "only Pan nodes have a pan"));
+            }
+            _ => {}
+        }
+        match (&mut node.kind, &patch.text) {
+            (NodeKind::Note { text }, Some(t)) => text.clone_from(t),
+            (_, Some(_)) => return Err(refuse(ErrorCode::BadRequest, "only Notes have text")),
+            _ => {}
+        }
+        if let Some(label) = &patch.label {
+            node.label = label
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(|l| l.chars().take(80).collect());
+        }
+        let mut fx = fx;
+        if matches!(node.kind, NodeKind::Plugin { .. })
+            && let (Some(on), Some(fx)) = (patch.enabled, fx.as_deref_mut())
+        {
+            fx.enable(id, on)
+                .map_err(|e| refuse(ErrorCode::EffectNotFound, e))?;
+        }
+        *self.graph.node_mut(id).expect("checked") = node;
+        self.save_soon();
+        self.sync(engine, fx);
+        Ok(())
+    }
+
+    // ------------------------------------------------------- levels of protocol 1
+
+    /// The cable a protocol-1 level names: the default board into Mico Mic or the
+    /// headphones, or "hear myself" (the end of the mic chain into the headphones).
+    fn level_cable(&self, target: Target) -> Option<(Endpoint, Endpoint)> {
+        let board = self
+            .graph
+            .node(BOARD)
+            .or_else(|| self.graph.boards().next())
+            .map(|b| b.id.clone());
+        let voice = mico_graph::mic_chain(&self.graph)
+            .ok()
+            .and_then(|c| c.last().cloned())
+            .unwrap_or_else(|| MIC.into());
+        let (from, to) = match target {
+            Target::ClipsToMic => (board?, CALL),
+            Target::ClipsToMonitor => (board?, HEADPHONES),
+            Target::MicToMonitor => (voice, HEADPHONES),
+            _ => return None,
+        };
+        Some((Endpoint::new(&from, "out"), Endpoint::new(to, "in")))
+    }
+
+    /// The node a protocol-1 level or mute names.
+    fn level_node(target: Target) -> Option<&'static str> {
+        match target {
+            Target::Mic => Some(MIC),
+            Target::Master => Some(CALL),
+            Target::Monitor => Some(HEADPHONES),
+            _ => None,
+        }
+    }
+
+    /// A protocol-1 level as the patch has it (-inf when its node or cable is missing).
+    pub fn level(&self, target: Target) -> f32 {
+        if let Some(id) = Self::level_node(target) {
+            return self
+                .graph
+                .node(id)
+                .and_then(|n| n.kind.gain_db())
+                .unwrap_or(f32::NEG_INFINITY);
+        }
+        self.level_cable(target)
+            .and_then(|(from, to)| {
+                self.graph
+                    .links
+                    .iter()
+                    .find(|l| l.from == from && l.to == to)
+            })
+            .map_or(f32::NEG_INFINITY, |l| l.gain_db)
+    }
+
+    /// Whether a protocol-1 mute is on: a disabled Microphone, Output, or every board.
+    pub fn muted(&self, target: MuteTarget) -> bool {
+        match target {
+            MuteTarget::Mic => self.graph.node(MIC).is_none_or(|n| !n.enabled),
+            MuteTarget::Monitor => self.graph.node(HEADPHONES).is_none_or(|n| !n.enabled),
+            MuteTarget::Clips => self.graph.boards().all(|b| !b.enabled),
+        }
+    }
+
+    /// `set_level`: a node's level, or the gain of the cable the level names (made when
+    /// missing; "hear myself" off removes its cable).
+    pub fn set_level(
+        &mut self,
+        target: Target,
+        db: f32,
+        engine: &mut EngineController,
+        fx: Option<&mut Fx>,
+    ) -> Result<(), Refusal> {
+        if let Some(id) = Self::level_node(target) {
+            let patch = NodePatch {
+                gain_db: Some(db),
+                ..NodePatch::default()
+            };
+            return self.set_node(id, &patch, engine, fx);
+        }
+        let Some((from, to)) = self.level_cable(target) else {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                "the patch has no Soundboard for this level",
+            ));
+        };
+        if self.graph.node(&to.node).is_none() {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                format!("the patch has no '{}' node", to.node),
+            ));
+        }
+        let mut g = self.graph.clone();
+        let db = if db <= -120.0 {
+            f32::NEG_INFINITY
+        } else {
+            db.min(mico_graph::MAX_GAIN_DB)
+        };
+        let existing = g.links.iter().position(|l| l.from == from && l.to == to);
+        match existing {
+            Some(i) if target == Target::MicToMonitor && db == f32::NEG_INFINITY => {
+                g.links.remove(i);
+            }
+            Some(i) => g.links[i].gain_db = db,
+            None if db == f32::NEG_INFINITY => return Ok(()),
+            None => {
+                let id = g.connect(&from, &to);
+                g.link_mut(&id).expect("just made").gain_db = db;
+            }
+        }
+        self.commit(g, engine, fx)
+    }
+
+    /// `set_mute`: turns the Microphone, the Output or every Soundboard off or on.
+    pub fn set_mute(
+        &mut self,
+        target: MuteTarget,
+        state: Switch,
+        engine: &mut EngineController,
+        fx: Option<&mut Fx>,
+    ) -> Result<(), Refusal> {
+        let muted = match state {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.muted(target),
+        };
+        let ids: Vec<String> = match target {
+            MuteTarget::Mic => vec![MIC.into()],
+            MuteTarget::Monitor => vec![HEADPHONES.into()],
+            MuteTarget::Clips => self.graph.boards().map(|b| b.id.clone()).collect(),
+        };
+        let mut fx = fx;
+        for id in ids {
+            let patch = NodePatch {
+                enabled: Some(!muted),
+                ..NodePatch::default()
+            };
+            self.set_node(&id, &patch, engine, fx.as_deref_mut())?;
+        }
+        Ok(())
     }
 }
 
@@ -759,7 +1060,7 @@ fn plan_all_lanes(graph: &Graph) -> Result<(), String> {
             max_latency: mico_fx::MAX_LANE_LATENCY,
         })
         .collect();
-    graph::compile(graph, &lanes).map(|_| ())
+    graph::compile(graph, &lanes, &Slots::for_graph(graph)).map(|_| ())
 }
 
 /// Handles the routing and effect requests. Returns the reply and whether the active graph
@@ -816,6 +1117,24 @@ pub fn request(
                 Err(r) => err(r),
             }
         }
+        Request::SetNode { node, patch } => {
+            let mut fx = fx;
+            match routing.set_node(node, patch, engine, fx.as_deref_mut()) {
+                Ok(()) => ServerEnvelope::ok(
+                    rid,
+                    Response::Graph(routing.info(engine, fx.as_deref(), applications)),
+                ),
+                Err(r) => err(r),
+            }
+        }
+        Request::SetLevel { target, db } => match routing.set_level(*target, *db, engine, fx) {
+            Ok(()) => ServerEnvelope::ok(rid, Response::Ok),
+            Err(r) => err(r),
+        },
+        Request::SetMute { target, state } => match routing.set_mute(*target, *state, engine, fx) {
+            Ok(()) => ServerEnvelope::ok(rid, Response::Ok),
+            Err(r) => err(r),
+        },
         Request::AddEffect { .. }
         | Request::AddEffectWithPreset { .. }
         | Request::RemoveEffect { .. }
@@ -824,7 +1143,8 @@ pub fn request(
         | Request::SetEffectParam { .. }
         | Request::AddVoiceVocoder { .. }
         | Request::OpenPluginEditor { .. }
-        | Request::InstrumentNote { .. } => {
+        | Request::InstrumentNote { .. }
+        | Request::KeyboardNote { .. } => {
             let Some(fx) = fx else {
                 return Some((
                     ServerEnvelope::err(
@@ -902,6 +1222,32 @@ fn effect_request(
                 .map_err(|e| refuse(ErrorCode::BadRequest, e))?;
             Ok(String::new())
         }
+        Request::KeyboardNote {
+            keyboard,
+            pitch,
+            velocity,
+        } => {
+            let g = &routing.graph;
+            let Some(node) = g.node(keyboard).filter(|n| n.kind == NodeKind::Keyboard) else {
+                return Err(refuse(
+                    ErrorCode::BadRequest,
+                    format!("no Keyboard '{keyboard}' on the patch"),
+                ));
+            };
+            // a Keyboard that is off plays nothing (releases still go through)
+            if node.enabled || *velocity == 0 {
+                let instruments: Vec<String> = g
+                    .links_from(keyboard)
+                    .filter(|l| l.from.port == "notes")
+                    .map(|l| l.to.node.clone())
+                    .collect();
+                for id in instruments {
+                    // an instrument that is off or still loading misses the note
+                    let _ = fx.instrument_note(&id, *pitch, *velocity);
+                }
+            }
+            Ok(String::new())
+        }
         Request::AddVoiceVocoder { effect } => {
             let id = find(fx, effect)?;
             routing.add_voice_vocoder(&id, engine, fx)?;
@@ -921,19 +1267,9 @@ fn effect_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mico_graph::Link;
 
     fn plugin(id: &str) -> Node {
-        Node::new(
-            id,
-            NodeKind::Plugin {
-                plugin: format!("clap:{id}"),
-                source: None,
-                sidechain: false,
-                enabled: true,
-                params: Default::default(),
-            },
-        )
+        Node::new(id, NodeKind::plugin(format!("clap:{id}")))
     }
 
     #[test]
@@ -941,37 +1277,14 @@ mod tests {
         let mut a = mico_graph::default_graph();
         mico_graph::chain_insert(&mut a, 0, plugin("g")).unwrap();
         let mut b = a.clone();
-        if let NodeKind::Plugin {
-            enabled, params, ..
-        } = &mut b.node_mut("g").unwrap().kind
-        {
-            *enabled = false;
+        b.node_mut("g").unwrap().enabled = false;
+        if let NodeKind::Plugin { params, .. } = &mut b.node_mut("g").unwrap().kind {
             params.insert("threshold".into(), -30.0);
         }
+        b.node_mut(MIC).unwrap().kind.set_gain_db(-6.0);
         b.revision = 9;
         assert_eq!(structure(&a), structure(&b));
         b.links[0].gain_db = -3.0;
         assert_ne!(structure(&a), structure(&b));
-    }
-
-    #[test]
-    fn splicing_out_joins_the_neighbours() {
-        let mut g = mico_graph::default_graph();
-        mico_graph::insert_on_link(&mut g, "board-call", plugin("p")).unwrap();
-        g.links
-            .push(Link::new("x", ("p", "out"), ("headphones-mix", "in")));
-        splice_out(&mut g, "p").unwrap();
-        assert!(g.node("p").is_none());
-        assert!(
-            mico_graph::validate(&g)
-                .iter()
-                .all(|p| p.severity != Severity::Error)
-        );
-        assert_eq!(
-            g.links_from("board")
-                .filter(|l| l.to.node == "headphones-mix")
-                .count(),
-            2
-        );
     }
 }

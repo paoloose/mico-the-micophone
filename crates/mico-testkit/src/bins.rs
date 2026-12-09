@@ -28,6 +28,8 @@ pub fn mico_bin_dir() -> PathBuf {
                 "mico-fx-host",
                 "-p",
                 "mico-input-sensitivity",
+                "-p",
+                "mico-delay",
             ])
             .current_dir(workspace())
             .status()

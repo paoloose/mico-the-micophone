@@ -24,15 +24,12 @@ use crate::effect::{Effect, MAX_BLOCK, MainThreadHandle, SAMPLE_RATE};
 use mico_ipc::PluginInfo;
 
 const BLOCK: usize = 256;
-const LIVE_TEMPO: f64 = 120.0;
-const BEATS_PER_BAR: i32 = 4;
-
 /// Mico has no transport controls. Give tempo-synced plugins a continuous clock
-/// in the audio they process, with the same tempo and meter for every instance.
+/// in the audio they process, with the tempo and meter set in Mico (the same for every
+/// instance).
 fn process_context(frame: i64) -> ProcessContext {
     use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_::*;
-    let beat = frame as f64 * LIVE_TEMPO / (60.0 * f64::from(SAMPLE_RATE));
-    let beats_per_bar = f64::from(BEATS_PER_BAR);
+    let pos = crate::transport::at(frame);
     // SAFETY: The binding is a C struct of numeric fields. Zero represents an
     // unset value for the optional fields whose validity flags are omitted.
     let mut context: ProcessContext = unsafe { std::mem::zeroed() };
@@ -45,11 +42,11 @@ fn process_context(frame: i64) -> ProcessContext {
     context.sampleRate = f64::from(SAMPLE_RATE);
     context.projectTimeSamples = frame;
     context.continousTimeSamples = frame;
-    context.projectTimeMusic = beat;
-    context.barPositionMusic = (beat / beats_per_bar).floor() * beats_per_bar;
-    context.tempo = LIVE_TEMPO;
-    context.timeSigNumerator = BEATS_PER_BAR;
-    context.timeSigDenominator = 4;
+    context.projectTimeMusic = pos.beats;
+    context.barPositionMusic = pos.bar_start;
+    context.tempo = pos.bpm;
+    context.timeSigNumerator = i32::from(pos.beats_per_bar);
+    context.timeSigDenominator = i32::from(pos.beat_unit);
     context
 }
 

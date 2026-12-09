@@ -15,6 +15,15 @@ name = "Automatic threshold"
 values = { "1" = 1.0 }
 
 [[picks]]
+id = "mico-delay"
+reference = "clap:site.paoloose.apps.mico.delay"
+name = "Mico Delay"
+publisher = "Mico the Micophone"
+description = "Buffer a stereo signal for 10–5000 ms."
+tested_version = "0.1.0"
+bundled = true
+
+[[picks]]
 id = "lsp-compressor-mono"
 reference = "clap:in.lsp-plug.compressor_mono"
 name = "Compressor Mono"
@@ -37,10 +46,18 @@ sources = [
   { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
 ]
 
-[picks.download]
+[[picks.downloads]]
+platform = "linux-x86_64"
 url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
 sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
 path = "linux-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
+
+[[picks.downloads]]
+platform = "macos"
+url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/macos-rnnoise.zip"
+sha256 = "a402f08819a48d2406656b502af918ab9d86469e0214bb04f79e58958df3ffc9"
+path = "macos-rnnoise/rnnoise_mono.lv2"
 files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
 
 [[picks]]
@@ -54,10 +71,17 @@ sources = [
   { label = "RNNoise v1.22 release", url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22" },
 ]
 
-[picks.download]
+[[picks.downloads]]
+platform = "linux-x86_64"
 url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
 sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
 path = "linux-rnnoise/ladspa/librnnoise_ladspa.so"
+
+[[picks.downloads]]
+platform = "macos"
+url = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/macos-rnnoise.zip"
+sha256 = "a402f08819a48d2406656b502af918ab9d86469e0214bb04f79e58958df3ffc9"
+path = "macos-rnnoise/ladspa/librnnoise_ladspa.dylib"
 
 [[picks.presets]]
 id = "lower-latency"

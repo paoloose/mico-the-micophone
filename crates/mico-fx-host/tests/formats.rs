@@ -98,3 +98,82 @@ fn input_sensitivity_gates_through_the_clap_host() {
     assert!(out.iter().any(|&v| v != 0.0));
     e.stop();
 }
+
+#[test]
+fn clap_state_is_saved_and_restored_for_the_same_plugin_only() {
+    use mico_fx_host::bridge::load_with_state;
+
+    let lib = common::testplugins();
+    let lib = lib.to_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fx-1-clap.state");
+    let none = BTreeMap::new();
+
+    let (mut e, restored) =
+        load_with_state("clap:mico.test.latch", lib, &none, path.clone()).unwrap();
+    assert!(!restored);
+    let mut main = e.take_main_thread_handle().expect("a main-thread handle");
+    assert_eq!(
+        run(&mut *e, &[0.2; 64]).0[0],
+        0.2,
+        "passes audio until it latches"
+    );
+    run(&mut *e, &[0.9; 64]);
+    assert_eq!(run(&mut *e, &[0.2; 64]).0[0], 0.0, "latched");
+    main.idle();
+    drop(main);
+    e.stop();
+    drop(e);
+    assert!(path.is_file(), "the state was saved");
+
+    let (mut e, restored) =
+        load_with_state("clap:mico.test.latch", lib, &none, path.clone()).unwrap();
+    assert!(restored);
+    assert_eq!(
+        run(&mut *e, &[0.2; 64]).0[0],
+        0.0,
+        "still latched after a reload"
+    );
+    e.stop();
+    drop(e);
+
+    // a state saved for another plugin is not given to this one
+    let bytes = std::fs::read(&path).unwrap();
+    let text = String::from_utf8_lossy(&bytes).replace("mico.test.latch", "mico.test.latcX");
+    std::fs::write(&path, text.as_bytes()).unwrap();
+    let (mut e, restored) = load_with_state("clap:mico.test.latch", lib, &none, path).unwrap();
+    assert!(!restored);
+    assert_eq!(run(&mut *e, &[0.2; 64]).0[0], 0.2);
+    e.stop();
+}
+
+#[test]
+fn a_clap_instrument_plays_several_notes_and_releases_them() {
+    let lib = common::testplugins();
+    let mut e = load(
+        "clap:mico.test.synth",
+        lib.to_str().unwrap(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(e.info().note_input && e.info().audio_inputs == 0);
+    assert_eq!(e.info().unsupported, None);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert_eq!(
+        peak(&run(&mut *e, &[0.0; 512]).0),
+        0.0,
+        "silent without notes"
+    );
+    e.play_note(69, 100);
+    let one = peak(&run(&mut *e, &[0.0; 512]).0);
+    assert!((one - 0.1).abs() < 0.01, "one note: {one}");
+    e.play_note(76, 100);
+    let two = peak(&run(&mut *e, &[0.0; 2048]).0);
+    assert!(two > 0.15, "two notes sound together: {two}");
+    e.play_note(69, 0);
+    let after = peak(&run(&mut *e, &[0.0; 512]).0);
+    assert!((after - 0.1).abs() < 0.01, "one note left: {after}");
+    e.release_notes();
+    assert_eq!(peak(&run(&mut *e, &[0.0; 512]).0), 0.0, "all released");
+    e.stop();
+}

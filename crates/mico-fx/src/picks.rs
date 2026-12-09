@@ -34,7 +34,14 @@ impl Picks {
             if !valid_id(&pick.id) || !pick_ids.insert(&pick.id) {
                 return Err(format!("invalid or duplicate pick id '{}'", pick.id));
             }
-            if let Some(download) = &pick.download {
+            let mut platforms = HashSet::new();
+            for download in &pick.downloads {
+                if !platforms.insert(&download.platform) {
+                    return Err(format!(
+                        "two {} downloads for {}",
+                        download.platform, pick.id
+                    ));
+                }
                 validate_download(pick, download)?;
             }
             if split_reference(&pick.reference).is_none()
@@ -138,8 +145,11 @@ fn validate_download(pick: &PluginPick, d: &mico_ipc::fx::PluginDownload) -> Res
     let ext = std::path::Path::new(&d.path)
         .extension()
         .and_then(|s| s.to_str());
+    let macos = d.platform == "macos";
     let layout_ok = match (pick.reference.split(':').next(), ext) {
-        (Some("clap"), Some("clap")) | (Some("ladspa"), Some("so")) => d.files.is_empty(),
+        (Some("clap"), Some("clap")) => d.files.is_empty(),
+        (Some("ladspa"), Some("so")) => !macos && d.files.is_empty(),
+        (Some("ladspa"), Some("dylib")) => macos && d.files.is_empty(),
         (Some("lv2"), Some("lv2")) => {
             let mut names = HashSet::new();
             d.files.iter().any(|s| s == "manifest.ttl")
@@ -148,6 +158,7 @@ fn validate_download(pick: &PluginPick, d: &mico_ipc::fx::PluginDownload) -> Res
         _ => false,
     };
     if pick.bundled
+        || !mico_ipc::fx::PluginDownload::PLATFORMS.contains(&d.platform.as_str())
         || mico_ipc::fx::https_url(&d.url).is_none()
         || d.sha256.len() != 64
         || !d.sha256.bytes().all(|b| b.is_ascii_hexdigit())

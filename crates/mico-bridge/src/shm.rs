@@ -1,7 +1,8 @@
 //! The shared-memory region between the daemon's audio callback and the effects host.
 //!
 //! Layout v2 (all fields native-endian, the region is created by the daemon with
-//! `memfd_create` and inherited by the host as fd 4):
+//! `memfd_create`, or an unlinked POSIX shared memory object outside Linux, and inherited by
+//! the host as fd 4):
 //!
 //! ```text
 //! offset 0     Header: magic, version, rate, lanes, ring size, telemetry length, then one
@@ -93,6 +94,9 @@ struct LaneStatus {
     out_base: AtomicU64,
     /// Latency of the lane's plugins in frames (the ones that are on).
     chain_latency: AtomicU32,
+    /// Frames the lane's plugins may still play after their input falls silent
+    /// (`u32::MAX`: endless).
+    chain_tail: AtomicU32,
 }
 
 const fn align64(n: usize) -> usize {
@@ -118,6 +122,75 @@ pub struct Region {
 unsafe impl Send for Region {}
 unsafe impl Sync for Region {}
 
+/// A close-on-exec file descriptor for fresh shared memory that has no name.
+#[cfg(target_os = "linux")]
+fn anonymous_memory() -> io::Result<OwnedFd> {
+    // SAFETY: plain syscall with checked result.
+    unsafe {
+        let raw = libc::memfd_create(c"mico-bridge".as_ptr(), libc::MFD_CLOEXEC);
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(raw))
+    }
+}
+
+/// A close-on-exec file descriptor for fresh shared memory: a POSIX shared memory object that
+/// is unlinked at once, so only inherited descriptors reach it.
+#[cfg(not(target_os = "linux"))]
+fn anonymous_memory() -> io::Result<OwnedFd> {
+    use std::sync::atomic::AtomicUsize;
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    // macOS limits these names to 31 bytes.
+    let name = format!(
+        "/mico.{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let name = std::ffi::CString::new(name).map_err(io::Error::other)?;
+    // SAFETY: a valid C string; results are checked.
+    unsafe {
+        let raw = libc::shm_open(
+            name.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+            0o600 as libc::c_uint,
+        );
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        libc::shm_unlink(name.as_ptr());
+        let fd = OwnedFd::from_raw_fd(raw);
+        if libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(fd)
+    }
+}
+
+/// Magic and layout version at the start of a region. Mapped rather than read, because
+/// shared memory objects cannot be read with `pread` everywhere (macOS).
+fn read_head(fd: &OwnedFd) -> io::Result<[u32; 2]> {
+    let len = std::mem::size_of::<[u32; 2]>();
+    // SAFETY: a read-only mapping of the first bytes of a file at least that long, unmapped
+    // before returning; checked for MAP_FAILED.
+    unsafe {
+        let p = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd.as_raw_fd(),
+            0,
+        );
+        if p == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let head = std::ptr::read(p.cast::<[u32; 2]>());
+        libc::munmap(p, len);
+        Ok(head)
+    }
+}
+
 fn map(fd: &OwnedFd) -> io::Result<*mut u8> {
     // SAFETY: mapping a file descriptor we own; checked for MAP_FAILED.
     let p = unsafe {
@@ -140,14 +213,7 @@ impl Region {
     /// Creates a fresh region (daemon side). The fd is close-on-exec; the spawner duplicates it
     /// into the child explicitly.
     pub fn create(sample_rate: u32) -> io::Result<Region> {
-        // SAFETY: plain syscalls with checked results.
-        let fd = unsafe {
-            let raw = libc::memfd_create(c"mico-bridge".as_ptr(), libc::MFD_CLOEXEC);
-            if raw < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            OwnedFd::from_raw_fd(raw)
-        };
+        let fd = anonymous_memory()?;
         // SAFETY: fd is valid.
         if unsafe { libc::ftruncate(fd.as_raw_fd(), REGION_LEN as libc::off_t) } != 0 {
             return Err(io::Error::last_os_error());
@@ -182,11 +248,7 @@ impl Region {
                 "bridge region too small",
             ));
         }
-        let mut head = [0u32; 2];
-        // SAFETY: reading 8 bytes at offset 0 of a file at least that long.
-        if unsafe { libc::pread(fd.as_raw_fd(), head.as_mut_ptr().cast(), 8, 0) } != 8 {
-            return Err(io::Error::last_os_error());
-        }
+        let head = read_head(&fd)?;
         if head[0] != MAGIC || head[1] != LAYOUT_VERSION {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -382,6 +444,15 @@ impl<'a> Lane<'a> {
     /// Latency of the lane's plugins, in frames (the bridge's own delay excluded).
     pub fn chain_latency(&self) -> u32 {
         self.h.status.0.chain_latency.load(Ordering::Acquire)
+    }
+
+    pub fn set_chain_tail(&self, frames: u32) {
+        self.h.status.0.chain_tail.store(frames, Ordering::Relaxed);
+    }
+
+    /// How long the lane's plugins may still sound after silent input, in frames.
+    pub fn chain_tail(&self) -> u32 {
+        self.h.status.0.chain_tail.load(Ordering::Relaxed)
     }
 }
 
@@ -582,17 +653,15 @@ mod tests {
 
     #[test]
     fn rejects_foreign_memory_and_v1_regions() {
-        // SAFETY: plain memfd for the test.
-        let fd =
-            unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"x".as_ptr(), libc::MFD_CLOEXEC)) };
+        let fd = anonymous_memory().unwrap();
+        // SAFETY: sizing our own fresh memory.
         unsafe { libc::ftruncate(fd.as_raw_fd(), REGION_LEN as libc::off_t) };
         assert!(Region::open(fd).is_err());
 
         // a v1 header (magic, version 1) is refused by version
         let a = Region::create(48_000).unwrap();
-        let v1: [u32; 2] = [MAGIC, 1];
-        // SAFETY: writing 8 bytes at the start of our own region.
-        unsafe { libc::pwrite(a.fd().as_raw_fd(), v1.as_ptr().cast(), 8, 0) };
+        // SAFETY: writing the first 8 bytes of our own region through its mapping.
+        unsafe { a.ptr.cast::<[u32; 2]>().write([MAGIC, 1]) };
         let e = Region::open(dup(&a)).unwrap_err();
         assert!(e.to_string().contains("version 1"), "{e}");
     }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::graph::{CompiledGraph, LaneTable};
+use super::graph::CompiledGraph;
 use crate::clip::ClipData;
 use crate::fx::Processor;
 use crate::stream::StreamSource;
@@ -53,10 +53,10 @@ pub enum PlaybackOp {
     Loop(bool),
     /// Linear gain of this instance (on top of normalisation), smoothed.
     Gain { linear: f32 },
-    /// Where this instance is heard, crossfaded.
-    Route(Route),
     /// Fades out and ends.
     Stop,
+    /// Fades out over `frames` (at least the stop fade) and ends.
+    FadeOut { frames: u32 },
 }
 
 /// Groups voices for stop / retrigger purposes (typically one per pad or clip).
@@ -75,67 +75,6 @@ pub enum Retrigger {
     Toggle,
 }
 
-/// Where a voice is heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Route {
-    /// Sent to the virtual microphone (people on the call hear it).
-    pub mic: bool,
-    /// Sent to the local monitor (you hear it).
-    pub monitor: bool,
-}
-
-impl Route {
-    pub const BOTH: Route = Route {
-        mic: true,
-        monitor: true,
-    };
-    pub const MIC_ONLY: Route = Route {
-        mic: true,
-        monitor: false,
-    };
-    pub const MONITOR_ONLY: Route = Route {
-        mic: false,
-        monitor: true,
-    };
-}
-
-impl Default for Route {
-    fn default() -> Self {
-        Self::BOTH
-    }
-}
-
-/// The user-facing level controls of the mixer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(usize)]
-pub enum GainTarget {
-    /// Real microphone input level.
-    MicIn = 0,
-    /// Level of the clips sent to the virtual mic.
-    ClipsToMic = 1,
-    /// Level of the clips in your monitor.
-    ClipsToMonitor = 2,
-    /// "Hear myself": the level of the graph cable bound to it (`level = "mic_to_monitor"`).
-    /// Off by default.
-    MicToMonitor = 3,
-    /// Final level of the virtual mic.
-    Master = 4,
-    /// Final level of the monitor.
-    MonitorMaster = 5,
-}
-
-impl GainTarget {
-    pub const ALL: [GainTarget; 6] = [
-        GainTarget::MicIn,
-        GainTarget::ClipsToMic,
-        GainTarget::ClipsToMonitor,
-        GainTarget::MicToMonitor,
-        GainTarget::Master,
-        GainTarget::MonitorMaster,
-    ];
-    pub const COUNT: usize = 6;
-}
-
 /// Control → real-time messages. Payloads are moved, never dropped, on the real-time side.
 pub enum Command {
     Play {
@@ -146,7 +85,8 @@ pub enum Command {
         /// Linear gain of this voice (on top of the clip's normalisation gain).
         gain: f32,
         retrigger: Retrigger,
-        route: Route,
+        /// The board slot it plays into (see [`super::graph::Slots::board`]).
+        board: u8,
     },
     Stop {
         key: VoiceKey,
@@ -157,14 +97,12 @@ pub enum Command {
         playback: PlaybackId,
         op: PlaybackOp,
     },
-    SetGain {
-        target: GainTarget,
-        linear: f32,
+    /// Ramps gain slot `slot` (a node's level, pan and on/off state; see
+    /// [`super::graph::node_gain`]) to `gains` (left, right; linear).
+    SetSlot {
+        slot: u16,
+        gains: [f32; 2],
         ramp_frames: u32,
-    },
-    SetMute {
-        target: GainTarget,
-        muted: bool,
     },
     /// Whether the real microphone is currently delivering audio. When it goes away the mic
     /// signal fades out instead of cutting off.
@@ -190,7 +128,7 @@ impl std::fmt::Debug for Command {
                 source,
                 gain,
                 retrigger,
-                route,
+                board,
             } => f
                 .debug_struct("Play")
                 .field("key", key)
@@ -198,7 +136,7 @@ impl std::fmt::Debug for Command {
                 .field("source", source)
                 .field("gain", gain)
                 .field("retrigger", retrigger)
-                .field("route", route)
+                .field("board", board)
                 .finish(),
             Command::Stop { key } => f.debug_struct("Stop").field("key", key).finish(),
             Command::StopAll => f.write_str("StopAll"),
@@ -207,20 +145,15 @@ impl std::fmt::Debug for Command {
                 .field("playback", playback)
                 .field("op", op)
                 .finish(),
-            Command::SetGain {
-                target,
-                linear,
+            Command::SetSlot {
+                slot,
+                gains,
                 ramp_frames,
             } => f
-                .debug_struct("SetGain")
-                .field("target", target)
-                .field("linear", linear)
+                .debug_struct("SetSlot")
+                .field("slot", slot)
+                .field("gains", gains)
                 .field("ramp_frames", ramp_frames)
-                .finish(),
-            Command::SetMute { target, muted } => f
-                .debug_struct("SetMute")
-                .field("target", target)
-                .field("muted", muted)
                 .finish(),
             Command::SetMicPresent(p) => f.debug_tuple("SetMicPresent").field(p).finish(),
             Command::SetGraph(g) => f.debug_tuple("SetGraph").field(&g.revision()).finish(),
@@ -265,7 +198,6 @@ pub enum Garbage {
     Stream(Box<StreamSource>),
     Processor(Box<dyn Processor>),
     Graph(Box<CompiledGraph>),
-    Lanes(LaneTable),
 }
 
 impl From<Source> for Garbage {
@@ -287,7 +219,6 @@ impl std::fmt::Debug for Garbage {
                 .field(&p.descriptor().type_id)
                 .finish(),
             Garbage::Graph(g) => f.debug_tuple("Graph").field(&g.revision()).finish(),
-            Garbage::Lanes(_) => f.write_str("Lanes"),
         }
     }
 }

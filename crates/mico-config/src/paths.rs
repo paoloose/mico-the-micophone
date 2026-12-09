@@ -1,4 +1,6 @@
-//! XDG base directories used by Mico.
+//! Where Mico keeps its files: the XDG base directories on Linux; on macOS
+//! `~/Library/Application Support`, `~/Library/Caches` and `$TMPDIR` unless XDG variables are
+//! set.
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +38,50 @@ fn home() -> PathBuf {
     env_dir("HOME").unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::getuid()
+    }
+}
+
+/// The base directories used when no XDG variable says otherwise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Defaults {
+    config: PathBuf,
+    data: PathBuf,
+    cache: PathBuf,
+    state: PathBuf,
+    runtime: PathBuf,
+}
+
+impl Defaults {
+    fn for_os(macos: bool, home: &Path, tmpdir: Option<PathBuf>, uid: u32) -> Defaults {
+        if macos {
+            let support = home.join("Library/Application Support");
+            Defaults {
+                config: support.clone(),
+                data: support.clone(),
+                cache: home.join("Library/Caches"),
+                state: support,
+                // $TMPDIR is private to the user on macOS
+                runtime: tmpdir.unwrap_or_else(|| PathBuf::from(format!("/tmp/mico-{uid}"))),
+            }
+        } else {
+            Defaults {
+                config: home.join(".config"),
+                data: home.join(".local/share"),
+                cache: home.join(".cache"),
+                state: home.join(".local/state"),
+                runtime: PathBuf::from(format!("/run/user/{uid}")),
+            }
+        }
+    }
+}
+
 impl Paths {
-    /// Resolves locations from the XDG environment variables.
+    /// Resolves locations from the environment (see the module documentation).
     pub fn from_env() -> Self {
         if let Some(root) = env_dir("MICO_HOME") {
             return Self {
@@ -53,17 +97,15 @@ impl Paths {
             };
         }
         let h = home();
-        let config = env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| h.join(".config"));
-        let data = env_dir("XDG_DATA_HOME").unwrap_or_else(|| h.join(".local/share"));
-        let cache = env_dir("XDG_CACHE_HOME").unwrap_or_else(|| h.join(".cache"));
-        let state = env_dir("XDG_STATE_HOME").unwrap_or_else(|| h.join(".local/state"));
-        let runtime = env_dir("XDG_RUNTIME_DIR").unwrap_or_else(|| {
-            // SAFETY: getuid has no preconditions.
-            #[allow(unsafe_code)]
-            let uid = unsafe { libc::getuid() };
-            PathBuf::from(format!("/run/user/{uid}"))
-        });
-        Self::under(&config, &data, &cache, &state, &runtime)
+        let base = |var: &str, default: PathBuf| env_dir(var).unwrap_or(default);
+        let d = Defaults::for_os(cfg!(target_os = "macos"), &h, env_dir("TMPDIR"), uid());
+        Self::under(
+            &base("XDG_CONFIG_HOME", d.config),
+            &base("XDG_DATA_HOME", d.data),
+            &base("XDG_CACHE_HOME", d.cache),
+            &base("XDG_STATE_HOME", d.state),
+            &base("XDG_RUNTIME_DIR", d.runtime),
+        )
     }
 
     /// Builds paths below explicit base directories (used by tests).
@@ -129,6 +171,34 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_keeps_files_in_library_and_the_socket_in_tmpdir() {
+        let d = Defaults::for_os(
+            true,
+            Path::new("/Users/me"),
+            Some("/var/folders/ab/xyz/T".into()),
+            501,
+        );
+        let p = Paths::under(&d.config, &d.data, &d.cache, &d.state, &d.runtime);
+        assert_eq!(
+            p.config_file,
+            Path::new("/Users/me/Library/Application Support/mico/config.toml")
+        );
+        assert_eq!(p.cache_dir, Path::new("/Users/me/Library/Caches/mico/pcm"));
+        assert_eq!(
+            p.socket(),
+            Path::new("/var/folders/ab/xyz/T/mico/micod.sock")
+        );
+        // a Unix socket path must stay under 104 bytes on macOS
+        assert!(p.socket().as_os_str().len() < 104);
+        let no_tmp = Defaults::for_os(true, Path::new("/Users/me"), None, 501);
+        assert_eq!(no_tmp.runtime, Path::new("/tmp/mico-501"));
+        // Linux is unchanged
+        let l = Defaults::for_os(false, Path::new("/home/me"), None, 1000);
+        assert_eq!(l.config, Path::new("/home/me/.config"));
+        assert_eq!(l.runtime, Path::new("/run/user/1000"));
+    }
 
     #[test]
     fn rooted_layout() {

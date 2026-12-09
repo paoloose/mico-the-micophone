@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mico_ipc::{MuteTarget, RetriggerName, RouteName, Switch};
+use mico_ipc::{MuteTarget, RetriggerName, Switch};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -30,8 +30,9 @@ pub enum Cmd {
         /// Extra gain in dB for this play.
         #[arg(long, allow_hyphen_values = true)]
         gain: Option<f32>,
-        #[arg(long, value_enum)]
-        route: Option<RouteArg>,
+        /// Play out of this Soundboard node instead of the clip's own (see `mico node`).
+        #[arg(long)]
+        board: Option<String>,
     },
     /// List individual sounds currently playing or paused.
     Playing,
@@ -66,8 +67,9 @@ pub enum Cmd {
         name: Option<String>,
         #[arg(long, allow_hyphen_values = true)]
         gain: Option<f32>,
-        #[arg(long, value_enum)]
-        route: Option<RouteArg>,
+        /// The Soundboard node the clip plays out of (see `mico node`).
+        #[arg(long)]
+        board: Option<String>,
         #[arg(long, value_enum)]
         retrigger: Option<RetriggerArg>,
         /// Hotkey such as "Ctrl+Alt+1"; empty string clears it.
@@ -104,6 +106,21 @@ pub enum Cmd {
     Monitor { device: String },
     /// Show the daemon state.
     Status,
+    /// Show settings, or change them: when the mic opens, which channel of a stereo mic.
+    Settings {
+        /// `on-demand` (while an app records Mico Mic) or `always`.
+        #[arg(long, value_parser = ["on-demand", "always"])]
+        mic_open: Option<String>,
+        /// `mono-mix`, `left` or `right`.
+        #[arg(long, value_parser = ["mono-mix", "left", "right"])]
+        mic_channel: Option<String>,
+        /// Tempo for tempo-synced plugins, in BPM (20–300).
+        #[arg(long)]
+        tempo: Option<f64>,
+        /// Time signature for tempo-synced plugins, e.g. `3/4` or `6/8`.
+        #[arg(long)]
+        meter: Option<String>,
+    },
     /// Print events as they happen (meters with --meters).
     Watch {
         #[arg(long)]
@@ -138,6 +155,11 @@ pub enum Cmd {
     Route {
         #[command(subcommand)]
         action: Option<RouteCmd>,
+    },
+    /// The patch's nodes and their settings (listed when no action is given).
+    Node {
+        #[command(subcommand)]
+        action: Option<NodeCmd>,
     },
     /// Diagnose problems (a checklist; --report writes everything to one file for a bug report).
     Doctor {
@@ -184,13 +206,10 @@ pub enum TransportCmd {
         #[arg(allow_hyphen_values = true)]
         db: f32,
     },
-    /// Change where this playback is heard.
-    Route {
-        #[arg(value_enum)]
-        route: RouteArg,
-    },
     /// Stop this playback.
     Stop,
+    /// Fade this playback out over SECS seconds, then stop it.
+    Fade { secs: f64 },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -238,7 +257,7 @@ pub enum RouteCmd {
     /// since, nothing is applied.
     Apply {
         file: PathBuf,
-        /// Apply even with warnings (e.g. headphones-only clips reaching the call).
+        /// Apply even with warnings.
         #[arg(long)]
         accept_warnings: bool,
     },
@@ -249,6 +268,26 @@ pub enum RouteCmd {
         #[arg(long)]
         on: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum NodeCmd {
+    /// Change a node's level (dB), pan or name: `mico node set board --gain -6`.
+    Set {
+        node: String,
+        #[arg(long, allow_hyphen_values = true)]
+        gain: Option<f32>,
+        /// -1 (left) to 1 (right), for Pan nodes.
+        #[arg(long, allow_hyphen_values = true)]
+        pan: Option<f32>,
+        /// A new name; an empty name goes back to the default.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Turn a node on (unmute a source or output, stop bypassing an effect).
+    On { node: String },
+    /// Turn a node off (mute a source or output, bypass an effect).
+    Off { node: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -291,23 +330,6 @@ pub enum FxCmd {
     Move { effect: String, position: usize },
     /// Keep the mic open and show the level at each effect until Ctrl+C.
     Test,
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum RouteArg {
-    Both,
-    Mic,
-    Monitor,
-}
-
-impl From<RouteArg> for RouteName {
-    fn from(r: RouteArg) -> Self {
-        match r {
-            RouteArg::Both => RouteName::Both,
-            RouteArg::Mic => RouteName::Mic,
-            RouteArg::Monitor => RouteName::Monitor,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

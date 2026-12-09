@@ -1,7 +1,7 @@
 //! Clip playback voices: one per playback instance.
 //!
 //! A voice plays a preloaded clip ([`Source::Clip`]) or a stream fed from disk
-//! ([`Source::Stream`]). Its transport (pause, seek, loop, gain, route) is changed by
+//! ([`Source::Stream`]). Its transport (pause, seek, loop, gain) is changed by
 //! [`PlaybackOp`]s; every change that would jump the waveform fades out first and in again,
 //! so nothing clicks. After each block the voice publishes its playhead to a lock-free cell
 //! the control thread reads ([`super::Playhead`]).
@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use super::command::{Garbage, PlaybackId, PlaybackOp, Route, Source, VoiceKey};
+use super::command::{Garbage, PlaybackId, PlaybackOp, Source, VoiceKey};
 use crate::dsp::SmoothedGain;
 use crate::stream::Head;
 
@@ -23,7 +23,7 @@ pub const STEAL_FADE_FRAMES: u32 = 96; // 2 ms
 pub const PAUSE_FADE_FRAMES: u32 = 240; // 5 ms
 /// Fade out before a seek jumps, and in after it.
 pub const SEEK_FADE_FRAMES: u32 = 240; // 5 ms
-/// Ramp of per-instance gain and route changes.
+/// Ramp of per-instance gain changes.
 pub const GAIN_RAMP_FRAMES: u32 = 960; // 20 ms
 
 /// Samples below this magnitude count as silence when deciding whether to fade in.
@@ -57,8 +57,8 @@ pub(crate) struct Voice {
     norm: f32,
     /// User gain of this instance (linear, smoothed).
     gain: SmoothedGain,
-    to_mic: SmoothedGain,
-    to_mon: SmoothedGain,
+    /// The board slot this voice plays into.
+    pub board: u8,
     /// Envelope for de-click fades (start, stop, pause, seek, underrun recovery).
     env: SmoothedGain,
     pub stopping: bool,
@@ -85,8 +85,7 @@ impl Voice {
             pos: 0,
             norm: 1.0,
             gain: SmoothedGain::new(1.0),
-            to_mic: SmoothedGain::new(1.0),
-            to_mon: SmoothedGain::new(1.0),
+            board: 0,
             env: SmoothedGain::new(1.0),
             stopping: false,
             paused: false,
@@ -105,13 +104,6 @@ impl Voice {
 pub(crate) enum VoiceStatus {
     Playing,
     Finished,
-}
-
-fn route_gains(r: Route) -> (f32, f32) {
-    (
-        if r.mic { 1.0 } else { 0.0 },
-        if r.monitor { 1.0 } else { 0.0 },
-    )
 }
 
 impl Voice {
@@ -134,7 +126,7 @@ impl Voice {
         playback: PlaybackId,
         source: Source,
         gain: f32,
-        route: Route,
+        board: u8,
     ) {
         self.env = SmoothedGain::new(1.0);
         match &source {
@@ -158,9 +150,7 @@ impl Voice {
             }
         }
         self.gain = SmoothedGain::new(gain);
-        let (m, n) = route_gains(route);
-        self.to_mic = SmoothedGain::new(m);
-        self.to_mon = SmoothedGain::new(n);
+        self.board = board;
         self.source = Some(source);
         self.key = key;
         self.id = id;
@@ -242,12 +232,8 @@ impl Voice {
                 };
                 self.gain.set(g, GAIN_RAMP_FRAMES);
             }
-            PlaybackOp::Route(r) => {
-                let (m, n) = route_gains(r);
-                self.to_mic.set(m, GAIN_RAMP_FRAMES);
-                self.to_mon.set(n, GAIN_RAMP_FRAMES);
-            }
             PlaybackOp::Stop => self.stop(STOP_FADE_FRAMES),
+            PlaybackOp::FadeOut { frames } => self.stop(frames.max(STOP_FADE_FRAMES)),
         }
         self.publish();
     }
@@ -305,18 +291,12 @@ impl Voice {
         }
     }
 
-    /// Adds up to `frames` frames into the call (`mic`) and headphones (`mon`) buses.
-    pub fn render(
-        &mut self,
-        frames: usize,
-        mic: [&mut [f32]; 2],
-        mon: [&mut [f32]; 2],
-    ) -> VoiceStatus {
+    /// Adds up to `frames` frames into its board's buffer (`out`).
+    pub fn render(&mut self, frames: usize, out: [&mut [f32]; 2]) -> VoiceStatus {
         if self.source.is_none() {
             return VoiceStatus::Finished;
         }
-        let [ml, mr] = mic;
-        let [nl, nr] = mon;
+        let [ml, mr] = out;
         let mut i = 0;
         let mut status = VoiceStatus::Playing;
         while i < frames {
@@ -403,12 +383,8 @@ impl Voice {
                 let g = norm * self.gain.next_value() * self.env.next_value();
                 let l = left[k] * g;
                 let r = right[k] * g;
-                let gm = self.to_mic.next_value();
-                let gn = self.to_mon.next_value();
-                ml[i + k] += l * gm;
-                mr[i + k] += r * gm;
-                nl[i + k] += l * gn;
-                nr[i + k] += r * gn;
+                ml[i + k] += l;
+                mr[i + k] += r;
                 k += 1;
                 if fading_out && !self.env.is_ramping() {
                     break;

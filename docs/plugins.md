@@ -9,26 +9,47 @@ standard formats:
 | **CLAP** | `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap` |
 | **LV2** | `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2`, `/usr/local/lib/lv2`, `/usr/lib/x86_64-linux-gnu/lv2` |
 | **LADSPA** | `$LADSPA_PATH`, `~/.ladspa`, `/usr/lib/ladspa`, `/usr/local/lib/ladspa` |
+| **VST3** | `$VST3_PATH`, `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
+
+On macOS each format has its own folder under `~/Library/Audio/Plug-Ins` and
+`/Library/Audio/Plug-Ins` (`CLAP`, `LV2`, `LADSPA`, `VST3`); CLAP and VST3 plugins are bundles
+whose binary sits in `Contents/MacOS`. Mico.app ships its own lilv (Homebrew's is the fallback)
+and RNNoise's LADSPA build.
 
 Plus any directory in `MICO_PLUGIN_PATH` (it may hold `.lv2` bundles next to other files). LV2 needs `liblilv` (installed on most desktops
 because PipeWire uses it); without it, LV2 plugins are listed as unavailable and the other
 formats keep working.
 
-Mico ships one plugin of its own, **Input Sensitivity** (a Discord-style voice gate).
+Mico ships **Input Sensitivity** (a Discord-style voice gate) and **Mico Delay**. Add either
+from **Add** on the Patch. Mico Delay buffers
+the audio and plays it once after the set time (250 ms by default). The slider covers
+10–5000 ms; click **Time** to type any delay up to ten minutes, including decimals. Changing
+the time clears the previous buffer and starts buffering at the new setting. When its input
+falls silent, a delay still plays out what it holds: effects keep running for their *tail*
+(CLAP `clap.tail`) before Mico lets an idle lane rest.
+
+Presets from Mico Picks (such as Input Sensitivity's *Automatic threshold*) are settings,
+not separate modules: the add menu lists each plugin once, and the module has the controls
+(**Automatic** is a switch on Input Sensitivity). `mico fx add … --preset` still applies one.
 
 ## Using effects
 
-In the window: **Add section → Plugin…** The
-picker says where the effect goes (after the last one, before Mico Mic). Each effect gets its
-own section with the controls the plugin offers; its **•••** menu bypasses it (**Bypass
-plugin**), removes it (**Remove plugin**), hides the section (it keeps working) or opens the
-controls in their own window. Turn on **Test mic** to see your level
-and tune the effects before a call (the mic stays open while it is on; nobody hears you unless
-an app is using Mico Mic). While effects are on, *Hear myself* plays your processed voice.
+In the window, **Add** (or right-click or type on the Patch) lists every installed plugin.
+A plugin arrives as an unconnected module where you clicked; you can add as many instances
+of the same plugin as you like, each with its own settings. To process your voice, drop it on
+the **Microphone → Mico Mic** cable, or use **•••** → **Put on a cable**. Chain several by
+dropping each on the cable after the previous one. Each module shows the plugin's controls;
+its title light bypasses it, and its **•••** menu opens the controls in their own window or
+the plugin's own editor, duplicates or deletes it. An unconnected plugin does nothing.
+Turn on **Test mic** in the Microphone module to see your level and tune the effects before
+a call (the mic stays open while it is on; nobody hears you unless an app is using Mico Mic).
+A **Microphone → Headphones** cable lets you hear yourself; put effects before it to hear
+your processed voice.
 
-**Mico Picks** appears at the top of the picker. Use **How to install** to open a package
-page or upstream release for a missing effect. After installing, press **Rescan** and add
-the effect. The **Presets** menu, where available, adds an effect with preset settings.
+**Mico Picks** come first in the list. A missing pick says *not installed · how to install*
+and opens a package page or upstream release; after installing, run
+`mico plugins --rescan`. Presets, where available, are listed as *Plugin · Preset* and add
+the effect with those settings.
 Each Mico release includes the reviewed catalog used by the website and CLI.
 
 To browse picks or install RNNoise without starting the daemon:
@@ -39,9 +60,10 @@ mico plugin get rnnoise-lv2
 mico plugin list
 ```
 
-You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise builds are for Linux
-x86-64. The CLI downloads the publisher's pinned release using curl, verifies its SHA-256
-with sha256sum, and streams the selected files from the ZIP using unzip. Only after those
+You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise picks have reviewed
+builds for x86-64 Linux and macOS (the window's **Install** button does the same). The CLI
+downloads the publisher's pinned release using curl, verifies its SHA-256 with sha256sum
+(shasum on macOS), and streams the selected files from the ZIP using unzip. Only after those
 steps succeed does it replace the managed artifact. A running Mico picks it up automatically.
 Input Sensitivity ships with Mico. Install Compressor Mono using your distribution's LSP
 package so its dependencies match your system.
@@ -65,7 +87,7 @@ The managed directory defaults to `$XDG_DATA_HOME/mico/plugins`, usually
 library. Set it in the environment for both the daemon and clients. The manager accepts
 trusted local CLAP files, LADSPA libraries, and complete LV2 bundles. When the managed
 directory changes, the running daemon refreshes the picker automatically and reloads
-affected effects. System package installs and custom Carla paths still use **Rescan**.
+affected effects. System package installs and custom Carla paths still need `mico plugins --rescan`.
 
 From a terminal:
 
@@ -84,7 +106,7 @@ mico fx remove input-sensitivity
 mico fx test                        # hold the mic open and print levels until Ctrl+C
 ```
 
-Effects are saved in `~/.config/mico/config.toml` under `[[effects.mic]]`.
+Effects are saved with the rest of the patch in `~/.config/mico/routing.toml`.
 
 ## Using Vital as a voice vocoder
 
@@ -92,26 +114,27 @@ Install the native Linux Vital VST3 bundle in `~/.vst3/Vital.vst3`. Mico also sc
 `/usr/local/lib/vst3`, `/usr/lib/vst3`, `/usr/lib64/vst3`, and paths in `VST3_PATH`
 or `MICO_PLUGIN_PATH`. Mico supports native VST3 instruments and effects with one
 mono or stereo output and one optional mono or stereo main input. Effects that expose an auxiliary input
-get a **Sidechain** port in Routing. The native editor uses X11 or XWayland.
-Tempo-synced effects and LFOs receive a 120 BPM clock in 4/4.
+get a **Sidechain** port on the Patch. The native editor uses X11 or XWayland.
+Tempo-synced effects and LFOs follow the tempo and time signature set in **Settings** (120 BPM, 4/4 by default).
 
-1. Open **Add section → Plugin…**, search for **Vital**, and select it. Use **Rescan**
-   if you installed the bundle while Mico was open.
-2. In the Vital section, choose **Set up voice vocoder**. Routing opens with the new
-   **Vocoder** selected. The mic feeds **Voice**, Vital feeds **Carrier**, and the
-   vocoded output goes to the headphones mix.
-3. Choose a **Carrier note**, click **Play**, and use **Test mic** to hear the patch
-   before a call. **Open editor** opens the same Vital instance. Try a different
-   preset or edit the sound while your voice is routed through the vocoder.
-   Click **Release** to stop the held note.
-4. Use **Replace dry mic in call**, then **Apply**, to send the vocoded signal through
-   **Mico Mic**. For a custom graph, connect **Vocoder → Call mix** yourself and
-   remove any dry mic cable you want to replace.
+1. On the Patch, type **Vital** and press Enter (or pick it from **Add**). If you installed
+   the bundle while Mico was open, run `mico plugins --rescan` first.
+2. In the Vital module, choose **Set up voice vocoder**. A **Vocoder** module appears: the
+   mic feeds **Voice**, Vital feeds **Carrier**, and the vocoded output goes to
+   **Headphones**.
+3. Choose a **Carrier note** in the Vital module and click **Play**. A microphone path to an
+   enabled output opens the mic even before a call. **Open editor** in the module's **•••**
+   menu opens the same Vital instance. Click **Release** to stop the held note.
+4. Adjust **Bands**, **Low** and **High** in the Vocoder module; changes are live. The
+   defaults are 18 bands, 140 Hz and 7.2 kHz. A harmonically rich carrier with an open
+   filter gives the upper bands more to work with.
+5. To send the vocoded voice to the call, connect **Vocoder → Mico Mic** and remove the
+   **Microphone → Mico Mic** cable if you want to replace your dry voice.
 
-You can also add and patch a **Vocoder** manually in Routing. Its voice and carrier
-inputs must both receive audio. Mico saves the VST3 state for each node while its
-editor is open and restores it the next time that node loads. Save presets inside
-the plugin if you want to reuse them in other nodes or hosts.
+You can also add and patch a **Vocoder** by hand. Its voice and carrier inputs must both
+receive audio. Mico keeps each module's whole VST3 state (see *Saved state* below) and
+restores it the next time that module loads. Save presets inside the plugin if you want to
+reuse them in other modules or hosts.
 
 ## Adding an external plugin
 
@@ -121,7 +144,7 @@ the plugin if you want to reuse them in other nodes or hosts.
    - CLAP: the `.clap` file in `~/.clap/`
    - LV2: the whole `<name>.lv2/` folder in `~/.lv2/`
    - LADSPA: the `.so` file in `~/.ladspa/`
-3. **Rescan**: `mico plugins --rescan` (or **Rescan** in the *Add plugin* window). If the plugin
+3. **Rescan**: `mico plugins --rescan`. If the plugin
    is missing, `mico plugins --all` lists it with the reason Mico cannot use it.
 4. **Try it before a call** (optional): run it over a recording without the daemon. This
    prints its delay and CPU cost:
@@ -147,7 +170,7 @@ reaching the call unprocessed meanwhile.
 | EQ, compressor, de-esser | x42 | `x42-plugins` |
 | Many classic effects | SWH (LADSPA) | `swh-plugins` |
 
-Then run `mico plugins --rescan` (or press **Rescan** in the picker).
+Then run `mico plugins --rescan`.
 
 ## Tested plugins
 
@@ -194,16 +217,32 @@ prints its latency and CPU cost and writes the processed audio (48 kHz WAV in an
 
 ## What Mico supports (and what not)
 
-- Audio effects with 1–8 input and output channels. Your mono mic is copied into every input
-  channel and the first output channel is used.
-- Controls: numbers, integers, on/off and choices. Plugin windows (GUIs) are not shown; Mico
-  draws its own controls. Read-only plugin meters are reported (`mico fx --json`).
+- Instruments: VST3, CLAP and LV2 plugins with a note (or MIDI) input and no audio input are
+  **Sources** on
+  the Patch; their module plays notes (several at once). Cable an instrument into Mico Mic,
+  Headphones, an effect or the Vocoder's carrier.
+- Audio effects with 1–8 input and output channels, in stereo: a stereo plugin gets left and
+  right on its own channels (more inputs alternate left, right) and its first two outputs are
+  kept; a mono plugin gets the average of both sides and its output goes to both. Your mono
+  mic reaches both sides equally.
+- Controls: numbers, integers, on/off and choices, drawn by Mico in the module. VST3 and CLAP
+  plugins with their own window open it from the module's **•••** menu (**Open editor**), on
+  X11 or XWayland; LV2 plugin windows are not shown yet. Read-only plugin meters are reported (`mico fx --json`).
 - LV2: provides `urid:map`, `urid:unmap`, `options` and `buf-size:boundedBlockLength`; atom and
-  CV ports get empty buffers. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
+  CV ports get empty buffers; notes go to the atom input that supports MIDI events, and the
+  tempo (Settings) to the one that supports `time:Position`. **LV2 Parameters** (`patch:writable`, used by JUCE and DPF plugins
   such as RNNoise) are shown as controls and set with `patch:Set` messages; host-driven ports
-  (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that *require* other features (for example the worker
-  extension) show up as "cannot use: needs LV2 feature …".
-- Only control values are saved, not a plugin's internal state.
+  (`lv2:enabled`, `lv2:freeWheeling`, `notOnGUI`) are hidden. Plugins that use **LV2 Worker** (convolvers, sample loaders) get a worker thread of their
+  own. Plugins that *require* other features show up as "cannot use: needs LV2 feature …".
+- **Saved state**: VST3 plugins, CLAP plugins with the `state` extension and LV2 plugins
+  with the State interface (most modern ones: Surge XT, LSP, JUCE and DPF builds…) keep
+  their whole state (presets, loaded
+  files, internal settings) per module in `~/.local/state/mico/plugins/`. Mico saves it after
+  you change a control, when the plugin says it changed, every few seconds if it changed on
+  its own, and when the module goes away; it is restored when the module loads again, even
+  after a plugin crash. Other plugins (and all LADSPA ones) keep only their control values.
+  Files a plugin refers to in its state (samples, impulse responses) are not copied yet:
+  keep them where they are.
 - Gates and compressors from other vendors whose "Threshold" control is in dB get the same
   level bar as Input Sensitivity.
 
@@ -234,7 +273,8 @@ micod (audio callback)                          mico-fx-host
 
 Any CLAP, LV2 or LADSPA effect works; use whatever language and framework you like. In Rust,
 `crates/mico-clap` is a small framework (Input Sensitivity in `plugins/input-sensitivity` is a
-complete example in ~200 lines of plugin code). Name a gate's threshold control "Threshold"
+complete example in ~200 lines of plugin code). A plugin with state beyond its controls sets
+`HAS_STATE` and keeps it in the `StateCell` it is given; Mico saves and restores it. Name a gate's threshold control "Threshold"
 (in dB) to get the level bar.
 
 ## Bridge protocol

@@ -129,7 +129,12 @@ try {
     out({ event: 'devices', browser: which, version: browser.version(), devices: devs.map(d => d.label) });
 
     const freqs = [1000, 3000];
-    const raw = await page.evaluate(async ([l, f]) => { window.s = await open(l, false); return analyse(window.s, 1.5, f); }, [label, freqs]);
+    let raw = await page.evaluate(async ([l, f]) => { window.s = await open(l, false); return analyse(window.s, 1.5, f); }, [label, freqs]);
+    // Mico opens the real mic when the browser starts recording; on a loaded machine that can
+    // take longer than one window. Digital silence means "not yet", so measure again.
+    for (let i = 0; i < 3 && raw.rms_db <= -150; i++) {
+      raw = await page.evaluate(([f]) => analyse(window.s, 1.5, f), [freqs]);
+    }
     out({ event: 'measure', phase: 'mic', ...raw });
 
     out({ event: 'ready_for_clip' });

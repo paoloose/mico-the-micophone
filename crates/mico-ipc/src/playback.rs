@@ -1,7 +1,7 @@
 //! Playback instances: one per triggered sound, controlled independently (Now Playing).
 //!
 //! The daemon owns transport state. It sends a full [`Event::Playbacks`](crate::Event)
-//! snapshot whenever an instance starts, ends or changes (pause, seek, loop, gain, route), and
+//! snapshot whenever an instance starts, ends or changes (pause, seek, loop, gain), and
 //! rate-limited [`Event::Positions`](crate::Event) (about 4 per second) while any instance is
 //! playing. Clients interpolate the playhead between updates: a playing instance advances in
 //! real time from `position_secs` as of the moment the event arrived. After a seek or a
@@ -11,8 +11,6 @@
 //! changes the defaults for future plays.
 
 use serde::{Deserialize, Serialize};
-
-use crate::RouteName;
 
 /// Identifies one playback instance for the life of the daemon (never reused). Distinct from
 /// the engine's per-clip voice group used for restart / toggle / stop-by-clip.
@@ -41,7 +39,8 @@ pub struct PlaybackInfo {
     pub looping: bool,
     /// This instance's gain (dB, on top of loudness normalisation); starts at the clip's.
     pub gain_db: f32,
-    pub route: RouteName,
+    /// The Soundboard node it plays out of.
+    pub board: String,
     /// Times this instance ran out of audio from disk and played silence.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub underruns: u32,
@@ -74,10 +73,11 @@ pub enum Transport {
     Gain {
         db: f32,
     },
-    Route {
-        route: RouteName,
-    },
     Stop,
+    /// Fades out over `secs` (up to a minute) and stops. Since 2.1.
+    FadeOut {
+        secs: f64,
+    },
 }
 
 /// Progress of preparing a long file (decoding into the seekable cache).

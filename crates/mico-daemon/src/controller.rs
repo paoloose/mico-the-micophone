@@ -16,24 +16,19 @@ use mico_bridge::Catalog;
 use mico_clip::ImportOptions;
 use mico_config::Config;
 use mico_core::ENGINE_RATE;
-use mico_core::dsp::db_to_lin;
 use mico_core::engine::{
-    Command, EngineConfig, EngineController, Event as EngineEvent, GainTarget, new_engine,
-    ramp_frames,
+    Command, EngineConfig, EngineController, Event as EngineEvent, new_engine,
 };
 use mico_fx::{EffectSpec, Fx};
 use mico_ipc::{
     Device, ErrorCode, Event, Level, MeterPair, Meters, MuteTarget, PROTO, PluginInfo, PluginList,
-    PluginProblem, Request, Response, ServerEnvelope, Status, Switch, Target, Topic,
+    PluginProblem, Request, Response, ServerEnvelope, Status, Target, Topic,
 };
 use mico_soundboard::Soundboard;
 
 use crate::routing::Routing;
 use crate::server::ClientId;
 use crate::{Backend, DaemonOptions, StartBackend};
-
-/// Ramp for level changes made by users.
-const LEVEL_RAMP_MS: f32 = 30.0;
 
 pub enum Msg {
     Connected {
@@ -107,25 +102,33 @@ pub struct Controller {
     playbacks: playback::Playbacks,
 }
 
-/// Where Mico's own plugins are found in a development build: `target/<profile>/` holds
-/// `libmico_input_sensitivity.so`; it is exposed as a `.clap` in the cache directory.
+/// Exposes Cargo's development libraries as CLAP bundles for the scanner.
 fn dev_plugin_dir(cache_dir: &Path) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let lib = exe.parent()?.join("libmico_input_sensitivity.so");
-    if !lib.exists() {
-        return None;
-    }
+    let bin = exe.parent()?;
     let dir = cache_dir.join("dev-plugins");
-    std::fs::create_dir_all(&dir).ok()?;
-    let link = dir.join("mico-input-sensitivity.clap");
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&lib, &link).ok()?;
-    Some(dir)
+    let mut found = false;
+    for (lib, name) in [
+        (
+            "libmico_input_sensitivity.so",
+            "mico-input-sensitivity.clap",
+        ),
+        ("libmico_delay.so", "mico-delay.clap"),
+    ] {
+        let lib = bin.join(lib);
+        let link = dir.join(name);
+        let _ = std::fs::remove_file(&link);
+        if lib.is_file() && std::fs::create_dir_all(&dir).is_ok() {
+            found |= std::os::unix::fs::symlink(lib, link).is_ok();
+        }
+    }
+    found.then_some(dir)
 }
 
 fn setup_fx(
     paths: &mico_config::Paths,
     specs: Vec<EffectSpec>,
+    transport: &mico_config::TransportConfig,
 ) -> (Option<Fx>, Option<String>, Option<std::ffi::OsString>) {
     let Some(exe) = crate::find_helper("mico-fx-host") else {
         return (
@@ -155,6 +158,12 @@ fn setup_fx(
                 fx.set_log_file(log.to_path_buf());
             }
             fx.set_plugin_state_dir(paths.state_dir.join("plugins"));
+            let t = if transport.valid() {
+                transport.clone()
+            } else {
+                mico_config::TransportConfig::default()
+            };
+            fx.set_transport(t.tempo_bpm, t.beats_per_bar, t.beat_unit);
             fx.load(specs);
             (Some(fx), None, plugin_path)
         }
@@ -242,21 +251,27 @@ impl Controller {
         );
         warnings.extend(library_warning);
 
-        // the graph, migrated from the v0.1 mic effects on the first start
-        let (routing, took_over, routing_warning) = Routing::load(
-            opts.paths.routing_file.clone(),
-            &config.effects.mic,
-            config_writable,
-        );
+        // the patch, migrated from what older profiles kept in the config and library
+        let legacy = mico_config::routing::LegacyProfile {
+            effects: &config.effects.mic,
+            levels: config.mix.as_ref().map(Into::into).unwrap_or_default(),
+            routes: soundboard.legacy_routes(),
+        };
+        let (routing, took_over, routing_warning) =
+            Routing::load(opts.paths.routing_file.clone(), &legacy, config_writable);
         warnings.extend(routing_warning);
-        if took_over {
+        if took_over && (!config.effects.mic.is_empty() || config.mix.is_some()) {
             config.effects.mic.clear();
+            config.mix = None;
             if let Err(e) = mico_config::save_config(&opts.paths.config_file, &config) {
                 warnings.push(e.to_string());
             }
         }
-        let (fx, fx_error, fx_plugin_path) =
-            setup_fx(&opts.paths, crate::routing::specs(routing.graph()));
+        let (fx, fx_error, fx_plugin_path) = setup_fx(
+            &opts.paths,
+            crate::routing::specs(routing.graph()),
+            &config.transport,
+        );
         let managed_revision = mico_config::plugins::revision(&opts.paths.plugins_dir);
         let (engine, rt) = new_engine(Self::engine_config(&config));
         let mut c = Self {
@@ -294,8 +309,8 @@ impl Controller {
             playbacks: playback::Playbacks::default(),
         };
         c.start_scan();
-        c.apply_levels(0);
         c.routing.engine_started(&mut c.engine, c.fx.as_mut());
+        c.soundboard.set_boards(c.routing.boards());
         c.start_backend(rt)?;
         Ok(c)
     }
@@ -315,11 +330,7 @@ impl Controller {
             mic: selector(&a.mic),
             monitor: selector(&a.monitor),
             mic_channel_mode: channel_mode(&a.mic_channel_mode),
-            mic_open: if self.mic_holders.is_empty() {
-                mic_open(&a.mic_open)
-            } else {
-                MicOpen::Always
-            },
+            mic_open: self.mic_open_policy(),
             make_default: a.make_default,
             application_sources: self.routing.application_sources(),
             instance: format!("{}-{}", std::process::id(), ulid::Ulid::generate()),
@@ -340,34 +351,6 @@ impl Controller {
                 Ok(())
             }
             Err(e) => Err(e.to_string()),
-        }
-    }
-
-    /// Sends every level and mute from the config to the engine.
-    fn apply_levels(&mut self, ramp: u32) {
-        let m = self.config.mix.clone();
-        let levels = [
-            (GainTarget::MicIn, m.mic_db),
-            (GainTarget::ClipsToMic, m.clips_to_mic_db),
-            (GainTarget::ClipsToMonitor, m.clips_to_monitor_db),
-            (GainTarget::MicToMonitor, m.mic_to_monitor_db),
-            (GainTarget::Master, m.master_db),
-            (GainTarget::MonitorMaster, m.monitor_db),
-        ];
-        for (t, db) in levels {
-            let _ = self.engine.send(Command::SetGain {
-                target: t,
-                linear: db_to_lin(db),
-                ramp_frames: ramp,
-            });
-        }
-        for (t, muted) in [
-            (GainTarget::MicIn, m.mic_muted),
-            (GainTarget::ClipsToMic, m.clips_muted),
-            (GainTarget::ClipsToMonitor, m.clips_muted),
-            (GainTarget::MonitorMaster, m.monitor_muted),
-        ] {
-            let _ = self.engine.send(Command::SetMute { target: t, muted });
         }
     }
 
@@ -524,7 +507,6 @@ impl Controller {
             .engine_started(&mut self.engine, self.fx.as_mut());
         self.soundboard.engine_restarted();
         self.playbacks_restarted();
-        self.apply_levels(0);
         match self.start_backend(rt) {
             Ok(()) => tracing::info!("audio backend restarted"),
             Err(e) => {
@@ -576,7 +558,10 @@ impl Controller {
                 self.mic = None;
                 let _ = self.engine.send(Command::SetMicPresent(false));
             }
-            BackendEvent::MonitorConnected(d) => self.monitor = d,
+            BackendEvent::MonitorConnected(d) => {
+                self.monitor = d;
+                self.mic_hold_changed();
+            }
             BackendEvent::Consumers(n) => self.consumers = n,
             BackendEvent::Disconnected { reason } => {
                 self.applications.clear();
@@ -750,20 +735,8 @@ impl Controller {
             Request::Play {
                 clip,
                 gain_db,
-                route,
-            } => {
-                let reply = self.request_play(rid, &clip, gain_db, route);
-                if self
-                    .clients
-                    .get(&client)
-                    .is_some_and(|c| c.protocol_minor < 2)
-                    && matches!(reply.ok, Some(Response::Played { .. }))
-                {
-                    ok(Response::Ok)
-                } else {
-                    Some(reply)
-                }
-            }
+                board,
+            } => Some(self.request_play(rid, &clip, gain_db, board.as_deref())),
             Request::Stop { clip } => match self.soundboard.stop(&mut self.engine, &clip) {
                 Ok(()) => {
                     self.playbacks_stopped(Some(&clip));
@@ -779,67 +752,21 @@ impl Controller {
                 Err(e) => Some(clip_error(rid, e)),
             },
             Request::ListPlaybacks => Some(self.request_list_playbacks(rid)),
+            Request::Waveform { clip } => match self.soundboard.waveform(&clip) {
+                Some(peaks) => ok(Response::Waveform {
+                    clip,
+                    peaks: peaks.to_vec(),
+                }),
+                None => Some(ServerEnvelope::err(
+                    rid,
+                    ErrorCode::ClipNotFound,
+                    format!("no waveform for '{clip}' (not loaded)"),
+                )),
+            },
             Request::Transport { playback, action } => {
                 Some(self.request_transport(rid, playback, action))
             }
             Request::CancelImport { clip } => Some(self.request_cancel_import(rid, &clip)),
-            Request::SetLevel { target, db } => {
-                let db = if db.is_nan() {
-                    0.0
-                } else {
-                    db.clamp(-200.0, 24.0)
-                };
-                let (gt, field) = match target {
-                    Target::Mic => (GainTarget::MicIn, &mut self.config.mix.mic_db),
-                    Target::ClipsToMic => {
-                        (GainTarget::ClipsToMic, &mut self.config.mix.clips_to_mic_db)
-                    }
-                    Target::ClipsToMonitor => (
-                        GainTarget::ClipsToMonitor,
-                        &mut self.config.mix.clips_to_monitor_db,
-                    ),
-                    Target::MicToMonitor => (
-                        GainTarget::MicToMonitor,
-                        &mut self.config.mix.mic_to_monitor_db,
-                    ),
-                    Target::Master => (GainTarget::Master, &mut self.config.mix.master_db),
-                    Target::Monitor => (GainTarget::MonitorMaster, &mut self.config.mix.monitor_db),
-                };
-                *field = if db <= -120.0 { f32::NEG_INFINITY } else { db };
-                let _ = self.engine.send(Command::SetGain {
-                    target: gt,
-                    linear: db_to_lin(*field),
-                    ramp_frames: ramp_frames(LEVEL_RAMP_MS),
-                });
-                self.save_config();
-                self.state_dirty = true;
-                ok(Response::Ok)
-            }
-            Request::SetMute { target, state } => {
-                let m = &mut self.config.mix;
-                let flag = match target {
-                    MuteTarget::Mic => &mut m.mic_muted,
-                    MuteTarget::Clips => &mut m.clips_muted,
-                    MuteTarget::Monitor => &mut m.monitor_muted,
-                };
-                *flag = match state {
-                    Switch::On => true,
-                    Switch::Off => false,
-                    Switch::Toggle => !*flag,
-                };
-                let muted = *flag;
-                let targets: &[GainTarget] = match target {
-                    MuteTarget::Mic => &[GainTarget::MicIn],
-                    MuteTarget::Clips => &[GainTarget::ClipsToMic, GainTarget::ClipsToMonitor],
-                    MuteTarget::Monitor => &[GainTarget::MonitorMaster],
-                };
-                for t in targets {
-                    let _ = self.engine.send(Command::SetMute { target: *t, muted });
-                }
-                self.save_config();
-                self.state_dirty = true;
-                ok(Response::Ok)
-            }
             Request::ListDevices => ok(Response::Devices {
                 devices: self.devices.iter().map(device).collect(),
             }),
@@ -877,6 +804,9 @@ impl Controller {
                 effects: self.fx.as_ref().map(|f| f.info()).unwrap_or_default(),
             }),
             Request::GetGraph
+            | Request::SetNode { .. }
+            | Request::SetLevel { .. }
+            | Request::SetMute { .. }
             | Request::CheckGraph { .. }
             | Request::ApplyGraph { .. }
             | Request::AddEffect { .. }
@@ -887,7 +817,60 @@ impl Controller {
             | Request::SetEffectParam { .. }
             | Request::AddVoiceVocoder { .. }
             | Request::OpenPluginEditor { .. }
-            | Request::InstrumentNote { .. } => Some(self.routing_request(rid, &req)),
+            | Request::InstrumentNote { .. }
+            | Request::KeyboardNote { .. } => Some(self.routing_request(rid, &req)),
+            Request::GetSettings => ok(Response::Settings(self.settings())),
+            Request::SetSettings { patch } => {
+                use mico_ipc::settings::{MIC_CHANNEL_MODES, MIC_OPEN};
+                let bad = |what: &str, v: &str, allowed: &[&str]| {
+                    Some(ServerEnvelope::err(
+                        rid,
+                        ErrorCode::BadRequest,
+                        format!("{what} must be one of {}, not '{v}'", allowed.join(", ")),
+                    ))
+                };
+                if let Some(v) = &patch.mic_open
+                    && !MIC_OPEN.contains(&v.as_str())
+                {
+                    return bad("mic_open", v, &MIC_OPEN);
+                }
+                if let Some(v) = &patch.mic_channel_mode
+                    && !MIC_CHANNEL_MODES.contains(&v.as_str())
+                {
+                    return bad("mic_channel_mode", v, &MIC_CHANNEL_MODES);
+                }
+                let mut transport = self.config.transport.clone();
+                transport.tempo_bpm = patch.tempo_bpm.unwrap_or(transport.tempo_bpm);
+                transport.beats_per_bar = patch.beats_per_bar.unwrap_or(transport.beats_per_bar);
+                transport.beat_unit = patch.beat_unit.unwrap_or(transport.beat_unit);
+                if !transport.valid() {
+                    return Some(ServerEnvelope::err(
+                        rid,
+                        ErrorCode::BadRequest,
+                        "tempo must be 20–300 BPM, 1–16 beats per bar, and a beat of 2, 4, 8 or 16",
+                    ));
+                }
+                if transport != self.config.transport {
+                    if let Some(fx) = &mut self.fx {
+                        fx.set_transport(
+                            transport.tempo_bpm,
+                            transport.beats_per_bar,
+                            transport.beat_unit,
+                        );
+                    }
+                    self.config.transport = transport;
+                }
+                if let Some(v) = patch.mic_open {
+                    self.config.audio.mic_open = v;
+                    self.backend_request(BackendRequest::SetMicOpen(self.mic_open_policy()));
+                }
+                if let Some(v) = patch.mic_channel_mode {
+                    self.backend_request(BackendRequest::SetMicChannelMode(channel_mode(&v)));
+                    self.config.audio.mic_channel_mode = v;
+                }
+                self.save_config();
+                ok(Response::Settings(self.settings()))
+            }
             Request::SetLogLevel { filter } => match crate::set_log_level(&filter) {
                 Ok(()) => ok(Response::Ok),
                 Err(e) => Some(ServerEnvelope::err(rid, ErrorCode::BadRequest, e)),
@@ -976,6 +959,19 @@ impl Controller {
         self.broadcast(Topic::State, Event::PluginsScanned);
     }
 
+    fn settings(&self) -> mico_ipc::Settings {
+        mico_ipc::Settings {
+            mic_open: self.config.audio.mic_open.clone(),
+            mic_channel_mode: self.config.audio.mic_channel_mode.clone(),
+            log_level: crate::log_level(),
+            config_file: self.opts.paths.config_file.display().to_string(),
+            log_file: crate::log_path().map(|p| p.display().to_string()),
+            tempo_bpm: self.config.transport.tempo_bpm,
+            beats_per_bar: self.config.transport.beats_per_bar,
+            beat_unit: self.config.transport.beat_unit,
+        }
+    }
+
     fn plugin_list(&self) -> PluginList {
         let picks = mico_fx::picks::bundled().picks.clone();
         let Some(fx) = &self.fx else {
@@ -1010,6 +1006,7 @@ impl Controller {
                 .collect(),
             unavailable: cat.unavailable.clone(),
             scanning: self.scanning,
+            folders: cat.folders.clone(),
         }
     }
 
@@ -1029,7 +1026,9 @@ impl Controller {
             return ServerEnvelope::err(rid, ErrorCode::BadRequest, "not a routing request");
         };
         self.fx_tick();
+        self.soundboard.set_boards(self.routing.boards());
         if changed {
+            self.mic_hold_changed();
             if let Some(previous) = previous_applications {
                 let applications = self.routing.application_sources();
                 if applications != previous {
@@ -1049,6 +1048,7 @@ impl Controller {
     fn fx_tick(&mut self) {
         if let Some(fx) = self.fx.as_mut() {
             fx.poll();
+            self.routing.modulate(&self.engine, fx);
             let editor_errors = fx.take_editor_errors();
             let changed = fx.take_changed();
             if changed || self.routing.sync_pending() {
@@ -1070,13 +1070,24 @@ impl Controller {
         self.routing.tick(false);
     }
 
-    fn mic_hold_changed(&mut self) {
-        let m = if self.mic_holders.is_empty() {
-            mic_open(&self.config.audio.mic_open)
-        } else {
+    fn mic_open_policy(&self) -> MicOpen {
+        use mico_graph::{Endpoint, HEADPHONES, MIC};
+
+        // you hear yourself: the mic reaches an Output that plays
+        let monitor_needs_mic = self.monitor.is_some()
+            && self
+                .routing
+                .graph()
+                .audible(&Endpoint::new(MIC, "out"), HEADPHONES);
+        if !self.mic_holders.is_empty() || monitor_needs_mic {
             MicOpen::Always
-        };
-        self.backend_request(BackendRequest::SetMicOpen(m));
+        } else {
+            mic_open(&self.config.audio.mic_open)
+        }
+    }
+
+    fn mic_hold_changed(&mut self) {
+        self.backend_request(BackendRequest::SetMicOpen(self.mic_open_policy()));
         self.state_dirty = true;
     }
 
@@ -1101,7 +1112,7 @@ impl Controller {
     }
 
     fn status(&self) -> Status {
-        let m = &self.config.mix;
+        let r = &self.routing;
         Status {
             daemon_version: env!("CARGO_PKG_VERSION").into(),
             backend: self.opts.backend.to_string(),
@@ -1110,35 +1121,16 @@ impl Controller {
             virtual_mic_node: BackendConfig::default().node_name,
             mic: self.mic.as_ref().map(device),
             monitor: self.monitor.as_ref().map(device),
-            mic_muted: m.mic_muted,
-            clips_muted: m.clips_muted,
-            monitor_muted: m.monitor_muted,
-            levels: vec![
-                Level {
-                    target: Target::Mic,
-                    db: m.mic_db,
-                },
-                Level {
-                    target: Target::ClipsToMic,
-                    db: m.clips_to_mic_db,
-                },
-                Level {
-                    target: Target::ClipsToMonitor,
-                    db: m.clips_to_monitor_db,
-                },
-                Level {
-                    target: Target::MicToMonitor,
-                    db: m.mic_to_monitor_db,
-                },
-                Level {
-                    target: Target::Master,
-                    db: m.master_db,
-                },
-                Level {
-                    target: Target::Monitor,
-                    db: m.monitor_db,
-                },
-            ],
+            mic_muted: r.muted(MuteTarget::Mic),
+            clips_muted: r.muted(MuteTarget::Clips),
+            monitor_muted: r.muted(MuteTarget::Monitor),
+            levels: Target::ALL
+                .into_iter()
+                .map(|target| Level {
+                    target,
+                    db: r.level(target),
+                })
+                .collect(),
             consumers: self.consumers,
             latency_ms: (self.engine.latency_frames() + self.config.audio.latency_frames) as f32
                 * 1000.0

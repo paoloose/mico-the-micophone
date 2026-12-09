@@ -13,9 +13,12 @@ fn invalid(message: &str) -> io::Error {
 
 fn bundle(name: &OsStr) -> io::Result<bool> {
     match Path::new(name).extension().and_then(OsStr::to_str) {
-        Some("clap" | "so") => Ok(false),
+        // .dylib: LADSPA on macOS
+        Some("clap" | "so" | "dylib") => Ok(false),
         Some("lv2") => Ok(true),
-        _ => Err(invalid("expected a .clap file, .so file, or .lv2 bundle")),
+        _ => Err(invalid(
+            "expected a .clap file, .so or .dylib file, or .lv2 bundle",
+        )),
     }
 }
 
@@ -96,6 +99,7 @@ pub fn install(root: &Path, source: &Path) -> io::Result<PathBuf> {
             let complete = CString::new(complete.as_os_str().as_bytes())?;
             let destination = CString::new(destination.as_os_str().as_bytes())?;
             // SAFETY: both paths are valid C strings. Exchange keeps a complete bundle visible.
+            #[cfg(target_os = "linux")]
             let result = unsafe {
                 libc::renameat2(
                     libc::AT_FDCWD,
@@ -104,6 +108,11 @@ pub fn install(root: &Path, source: &Path) -> io::Result<PathBuf> {
                     destination.as_ptr(),
                     libc::RENAME_EXCHANGE,
                 )
+            };
+            // SAFETY: as above.
+            #[cfg(target_os = "macos")]
+            let result = unsafe {
+                libc::renamex_np(complete.as_ptr(), destination.as_ptr(), libc::RENAME_SWAP)
             };
             if result != 0 {
                 return Err(io::Error::last_os_error());

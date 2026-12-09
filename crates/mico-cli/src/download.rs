@@ -15,16 +15,12 @@ pub fn get(root: &Path, id: &str) -> Result<PathBuf> {
     if pick.bundled {
         bail!("{} ships with Mico; add it in the effect picker", pick.name);
     }
-    let d = pick.download.as_ref().with_context(|| {
+    let d = pick.download().with_context(|| {
         format!(
-            "{} uses its upstream package: {}",
+            "{} has no reviewed download for this computer; get it from {}",
             pick.name, pick.sources[0].url
         )
     })?;
-    ensure!(
-        cfg!(all(target_os = "linux", target_arch = "x86_64")),
-        "this download requires x86-64 Linux"
-    );
 
     let temp = tempfile::tempdir()?;
     let archive = temp.path().join("download.zip");
@@ -62,10 +58,18 @@ fn install_verified(
     archive: &Path,
     d: &PluginDownload,
 ) -> Result<PathBuf> {
-    let hash = Command::new("sha256sum")
+    // macOS has no sha256sum; its shasum prints the same line
+    let mut hasher = if cfg!(target_os = "macos") {
+        let mut c = Command::new("shasum");
+        c.args(["-a", "256"]);
+        c
+    } else {
+        Command::new("sha256sum")
+    };
+    let hash = hasher
         .stdin(File::open(archive)?)
         .output()
-        .context("run sha256sum to verify the plugin")?;
+        .context("run sha256sum (shasum on macOS) to verify the plugin")?;
     let stdout = std::str::from_utf8(&hash.stdout)?;
     ensure!(
         hash.status.success()
@@ -118,7 +122,7 @@ mod tests {
         let download = mico_fx::picks::bundled()
             .picks
             .iter()
-            .find_map(|p| p.download.as_ref())
+            .find_map(|p| p.downloads.first())
             .unwrap();
         let root = tmp.path().join("profile");
         let error = install_verified(&root, tmp.path(), &archive, download).unwrap_err();

@@ -6,14 +6,37 @@ Build requirements are in the [README](../README.md#building).
 
 ```sh
 sh scripts/check.sh        # fmt, clippy -D warnings, all tests, integration tests with rt-check
+sh scripts/check-macos.sh  # clippy for aarch64-apple-darwin (part of check.sh when installed)
 ```
+
+With `rustup target add aarch64-apple-darwin` the gate also compile-checks and lints the
+workspace for macOS. On a Mac, `cargo test` covers the macOS crates' unit tests; the audio
+path is checked by hand:
+
+```sh
+MICO_MAC_TARGETS=aarch64-apple-darwin sh scripts/package-macos.sh   # the .dmg, one arch
+sh scripts/macos/e2e.sh /Applications/Mico.app/Contents/MacOS hello  # records Mico Mic, also as calls do
+swiftc scripts/macos/probe.swift -o probe && ./probe props          # driver state
+log show --last 5m --predicate 'eventMessage BEGINSWITH "Mico Mic:"' # driver clients
+```
+
+macOS gives silence to recorders without microphone access, and over SSH every recording is
+one of those: run `e2e.sh` from a terminal app that has it. A driver crash shows up as
+`com.apple.audio.Core-Audio-Driver-Service.helper-*.ips` in `/Library/Logs/DiagnosticReports`,
+with Mico Mic missing from System Settings > Sound.
+
+Call apps record through voice processing, which ducks other apps' output and cancels what
+the input device itself plays back. So the daemon hands the call's audio to the driver through
+shared memory (`mico-mic-driver/src/shared.rs`) and keeps Mico Mic's output silent; the
+loopback only carries audio when the daemon is not running. `e2e.sh` prints both recordings:
+the voice-processing one going quiet is this problem coming back.
 
 What the tests cover, cheapest first:
 
 | Where | What | Needs |
 |---|---|---|
 | `crates/mico-core/tests` | engine: unit, property (block-size invariance, limiter), golden audio (`MICO_BLESS=1` regenerates) | nothing |
-| `crates/mico-soundboard/tests` | soundboard against a real engine: import, load, play, routes, rename, remove | nothing |
+| `crates/mico-soundboard/tests` | soundboard against a real engine: import, load, play, boards, rename, remove | nothing |
 | `crates/mico-fx-host/tests`, `crates/mico-fx/tests` | plugin formats, effects chain, bridge, crash/hang recovery | nothing (builds test plugins) |
 | `crates/mico-daemon/tests/pipewire.rs` | the real daemon against a **private** PipeWire with a fake mic | PipeWire tools (`pipewire`, `wireplumber`, `pw-cat`); skipped otherwise |
 | `crates/mico-gui/tests/ui.rs` | the window against a mock daemon (fast, every widget) | nothing |
@@ -33,7 +56,7 @@ then verifies that two instances stream from different positions. It needs rough
 750 MB of temporary storage. The ordinary suite also tests the same read pattern
 with a sparse PCM cache. `streamed_playback_instances_keep_independent_transport`
 uses a private PipeWire stack and tests reconnect, seek, pause, resume, loop, gain,
-route and stop. Set `MICO_CLI_BIN` to the absolute path of a debug `mico` binary
+boards and stop. Set `MICO_CLI_BIN` to the absolute path of a debug `mico` binary
 to verify the CLI listing and transport commands on that same private stack.
 
 CLI playback controls use the instance IDs from `mico playing`. A plain `mico stop`
@@ -45,7 +68,6 @@ mico transport 1 pause
 mico transport 1 seek 315.5
 mico transport 1 loop on
 mico transport 1 gain -8
-mico transport 1 route monitor
 mico transport 1 resume
 mico transport 1 stop
 mico cancel-import "Long clip"
@@ -109,9 +131,9 @@ from `mico fx --json`. Include the compatibility test result for the exact build
 
 `cargo xtask picks check` validates the metadata without running plugins. The Astro gallery
 exports the same reviewed catalog embedded in Mico and reads it from SQLite at request time.
-Give each pick a unique lowercase ID. A downloadable Linux x86-64 ZIP also needs a
-`[picks.download]` block with the publisher's HTTPS URL, a reviewed SHA-256, and the exact
-artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
+Give each pick a unique lowercase ID. Each downloadable ZIP needs a `[[picks.downloads]]`
+block: its `platform` (`linux-x86_64`, or `macos` for universal binaries), the publisher's
+HTTPS URL, a reviewed SHA-256, and the exact artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
 RNNoise entries in `plugins/picks.toml`. The CLI pins these instructions at release time.
 Keep builds that depend on distro-specific libraries as package links. Run compatibility
 checks on an isolated test machine or runner.
@@ -139,7 +161,19 @@ validates their payloads, launches the packaged CLI, and loads the bundled CLAP 
 plugin scanner. To check a downloaded release, put the three packages and its `SHA256SUMS`
 together and run `sha256sum -c SHA256SUMS`.
 
-GitHub Actions runs the same packaging script on Debian 12. A manual dispatch on a branch
+Run `sh scripts/package-macos.sh` on a Mac (Xcode command line tools) to build
+`dist/mico-macos-<version>.dmg`: `Install Mico.pkg` and a read-me. The one installer puts
+`Mico.app` (Apple silicon and Intel in one binary) in `/Applications` and the driver in
+`/Library/Audio/Plug-Ins/HAL`, restarts Core Audio and opens Mico; what it installs carries no
+quarantine flag, so only the installer needs "Open Anyway" on unnotarized builds. `Mico.app`
+needs nothing else: lilv is built from pinned sources into `Contents/Frameworks`
+(`scripts/macos/build-lilv.sh`, cached in `dist/.cache`) and RNNoise's pinned LADSPA build sits
+beside Mico's own effects. It signs ad hoc unless `MICO_SIGN_IDENTITY` /
+`MICO_INSTALLER_IDENTITY` name Developer ID identities, notarizes with `MICO_NOTARY_PROFILE`,
+then unpacks the installer from the image, runs the CLI and scans the bundled plugins.
+
+GitHub Actions runs the Linux packaging script on Debian 12 and the macOS one on a macOS 15
+runner. A manual dispatch on a branch
 produces downloadable CI artifacts. Pushing a version tag matching the workspace version
 (for example `v0.1.0`) publishes the tested files together in a GitHub Release after
 the gallery checks pass. Stable filenames keep the website's latest-release links intact.
@@ -155,7 +189,8 @@ The web repository layer uses Drizzle with libSQL. Its SQLite file defaults to
 - `mico doctor`, `mico logs -f`, `mico debug level debug`; `MICO_LOG=debug` from the start.
 - `mico-fx-host --process …` runs a plugin without the daemon.
 - `cargo run -p mico-gui --example preview [MODE[,MODE…]]` shows the window with made-up data
-  (no daemon): `live`, `muted`, `off`, `nofx`, `picker`, `session`, `inspector`,
-  `routing`, `detached`, `editor` (see the example's header). Screenshots in a private session
+  (no daemon): `live`, `muted`, `off`, `nofx`, `apps`, `meter`, `keys`, `adder`, `lfo`, `spawn`, `board`, `settings`,
+  `session`, `inspector`, `editor` (see the example's header). Patch edits go to a fake daemon
+  in memory. Screenshots in a private session
   from `scripts/desktop-session.sh` (`MICO_SCREEN=1280x800` for the laptop size) with
   `import -window root`.

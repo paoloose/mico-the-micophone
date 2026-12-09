@@ -1,0 +1,6 @@
+#!/bin/sh
+# Before replacing Mico.app: quit the running Mico, so the new one starts fresh.
+pkill -x mico-gui 2>/dev/null
+pkill -x micod-coreaudio 2>/dev/null
+pkill -x mico-fx-host 2>/dev/null
+exit 0

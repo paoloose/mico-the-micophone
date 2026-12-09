@@ -16,6 +16,12 @@ pub trait Effect: Send {
     /// Latency in samples.
     fn latency(&self) -> u32;
 
+    /// Samples of output that may follow silent input (a delay's buffer, a reverb's decay);
+    /// `u32::MAX` for endless. Audio thread; may change with parameters. Unknown is 0.
+    fn tail(&self) -> u32 {
+        0
+    }
+
     /// Sets parameter `index` (of `info().params`). Audio thread; takes effect from the next
     /// `process` call.
     fn set_param(&mut self, index: usize, value: f32);
@@ -59,6 +65,10 @@ pub trait Effect: Send {
 /// A main-thread view of a plugin that lives on the audio thread.
 pub trait MainThreadHandle {
     fn idle(&mut self);
+    /// An open editor needs faster input dispatch than background housekeeping.
+    fn editor_open(&self) -> bool {
+        false
+    }
     fn parameter_changed(&mut self, _key: &str, _value: f32) {}
     fn open_editor(&mut self) -> Result<(), String> {
         Err("the plugin has no native editor".into())

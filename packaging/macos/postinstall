@@ -1,0 +1,10 @@
+#!/bin/sh
+# Core Audio loads drivers when it starts: restart it so Mico Mic appears.
+launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || killall coreaudiod
+# then open Mico for whoever is logged in (not when installing from a script with no one there)
+user=$(stat -f %Su /dev/console 2>/dev/null)
+if [ -n "$user" ] && [ "$user" != root ] && [ -d /Applications/Mico.app ]; then
+    sleep 2
+    launchctl asuser "$(id -u "$user")" sudo -u "$user" open -g /Applications/Mico.app 2>/dev/null
+fi
+exit 0

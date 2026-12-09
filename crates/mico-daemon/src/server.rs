@@ -47,6 +47,9 @@ pub fn spawn_accept_loop(listener: UnixListener, tx: mpsc::Sender<Msg>) {
         .expect("spawn accept thread");
 }
 
+/// Whether the peer runs as our user (a failed lookup lets it through: the socket lives in a
+/// private directory anyway).
+#[cfg(target_os = "linux")]
 fn same_user(s: &UnixStream) -> bool {
     use std::os::fd::AsRawFd;
     #[allow(unsafe_code)]
@@ -66,6 +69,17 @@ fn same_user(s: &UnixStream) -> bool {
             &mut len,
         );
         rc != 0 || cred.uid == libc::getuid()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_user(s: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    #[allow(unsafe_code)]
+    // SAFETY: getuid has no preconditions; getpeereid writes two ids.
+    unsafe {
+        let (mut uid, mut gid) = (0, 0);
+        libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) != 0 || uid == libc::getuid()
     }
 }
 

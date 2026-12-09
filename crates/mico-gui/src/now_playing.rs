@@ -1,14 +1,12 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
-use egui::{RichText, Ui};
-use mico_ipc::{
-    ClipInfo, PlaybackId, PlaybackInfo, PlaybackState, Position, Request, RouteName, Transport,
-};
+use egui::{Color32, RichText, Sense, Ui, Vec2};
+use mico_ipc::{ClipInfo, PlaybackId, PlaybackInfo, PlaybackState, Position, Request, Transport};
 
-use crate::{app::route_label, icons::Icon, theme};
+use crate::{icons::Icon, theme, widgets::ValueBar};
 
 struct Row {
     info: PlaybackInfo,
@@ -20,11 +18,15 @@ struct Row {
 #[derive(Default)]
 pub(crate) struct NowPlaying {
     rows: BTreeMap<PlaybackId, Row>,
+    /// Waveform overviews by clip id, and the clips already asked for.
+    waveforms: HashMap<String, Vec<u8>>,
+    asked: HashSet<String>,
 }
 
 impl NowPlaying {
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.asked.clear();
     }
 
     pub fn snapshot(&mut self, snapshot: Vec<PlaybackInfo>) {
@@ -58,157 +60,310 @@ impl NowPlaying {
         }
     }
 
-    pub fn draw(&mut self, ui: &mut Ui, clips: &[ClipInfo]) -> Vec<Request> {
-        if self.rows.is_empty() {
-            ui.label(
-                RichText::new("Nothing playing. Clips you play show up here.").color(theme::DIM),
-            );
-            return Vec::new();
-        }
+    /// Takes a waveform the daemon sent.
+    pub fn waveform(&mut self, clip: String, peaks: Vec<u8>) {
+        self.waveforms.insert(clip, peaks);
+    }
+
+    /// The instances playing out of `board`.
+    pub fn ids(&self, board: &str) -> Vec<PlaybackId> {
+        self.rows
+            .iter()
+            .filter(|(_, r)| r.info.board == board && r.info.state != PlaybackState::Stopping)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// How far the furthest instance of `clip` has played (0..1), for its pad.
+    pub fn progress(&self, clip: &str) -> Option<f32> {
+        self.rows
+            .values()
+            .filter(|r| r.info.clip == clip && r.info.duration_secs > 0.0)
+            .map(|r| (predict(&r.info, r.sampled.elapsed()) / r.info.duration_secs) as f32)
+            .reduce(f32::max)
+    }
+
+    /// The deck: a card per instance playing out of `board`.
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        clips: &[ClipInfo],
+        board: &str,
+        fade: f32,
+    ) -> Vec<Request> {
         let mut requests = Vec::new();
+        let mut any = false;
         for (&id, row) in &mut self.rows {
-            ui.push_id(id, |ui| {
-                let mut send = |action| {
-                    requests.push(Request::Transport {
-                        playback: id,
-                        action,
-                    })
-                };
-                let name = clips
-                    .iter()
-                    .find(|c| c.id == row.info.clip)
-                    .map_or("Clip", |c| c.name.as_str());
-                let duration = row.info.duration_secs.max(0.0);
-                let position = predict(&row.info, row.sampled.elapsed());
-                let mut seek = row.seek.unwrap_or(position);
-                let mut gain = row.gain.unwrap_or(row.info.gain_db);
-                let paused = row.info.state == PlaybackState::Paused;
-                let stopping = row.info.state == PlaybackState::Stopping;
-                let r = ui
-                    .add_enabled_ui(!stopping, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
-                                .on_hover_text(name);
-                            let state = match row.info.state {
-                                PlaybackState::Playing => "Playing",
-                                PlaybackState::Paused => "Paused",
-                                PlaybackState::Buffering => "Buffering",
-                                PlaybackState::Stopping => "Stopping",
-                            };
-                            ui.label(RichText::new(state).color(
-                                if row.info.state == PlaybackState::Playing {
-                                    theme::OK
-                                } else {
-                                    theme::DIM
-                                },
-                            ));
-                            if row.info.underruns > 0 {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} buffer underruns",
-                                        row.info.underruns
-                                    ))
-                                    .color(theme::WARN),
-                                );
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            let label = ui.label(
-                                RichText::new(format!("{} / {}", stamp(seek), stamp(duration)))
-                                    .monospace(),
-                            );
-                            ui.spacing_mut().slider_width = ui.available_width().max(12.0);
-                            ui.add(egui::Slider::new(&mut seek, 0.0..=duration).show_value(false))
-                                .labelled_by(label.id)
-                                .on_hover_text("Seek")
-                        })
-                        .inner
-                    })
-                    .inner;
-                if r.dragged() {
+            if row.info.board != board {
+                continue;
+            }
+            any = true;
+            let clip = clips.iter().find(|c| c.id == row.info.clip);
+            if !self.waveforms.contains_key(&row.info.clip)
+                && self.asked.insert(row.info.clip.clone())
+            {
+                requests.push(Request::Waveform {
+                    clip: row.info.clip.clone(),
+                });
+            }
+            let peaks = self.waveforms.get(&row.info.clip).map(Vec::as_slice);
+            ui.push_id(id, |ui| card(ui, id, row, clip, peaks, fade, &mut requests));
+            ui.add_space(6.0);
+        }
+        if !any {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Nothing playing. Click a pad to play it.").color(theme::DIM));
+        }
+        requests
+    }
+}
+
+fn clip_color(clip: Option<&ClipInfo>) -> Color32 {
+    clip.and_then(|c| c.color.as_deref())
+        .and_then(|hex| Color32::from_hex(hex).ok())
+        .unwrap_or(theme::ACCENT)
+}
+
+/// One playing instance: name and state, the waveform to seek on, times and controls.
+fn card(
+    ui: &mut Ui,
+    id: PlaybackId,
+    row: &mut Row,
+    clip: Option<&ClipInfo>,
+    peaks: Option<&[u8]>,
+    fade: f32,
+    requests: &mut Vec<Request>,
+) {
+    let mut send = |action| {
+        requests.push(Request::Transport {
+            playback: id,
+            action,
+        })
+    };
+    let name = clip.map_or("Clip", |c| c.name.as_str());
+    let color = clip_color(clip);
+    let duration = row.info.duration_secs.max(0.0);
+    let position = predict(&row.info, row.sampled.elapsed());
+    let paused = row.info.state == PlaybackState::Paused;
+    let stopping = row.info.state == PlaybackState::Stopping;
+    let frame = egui::Frame::new()
+        .fill(theme::CARD)
+        .stroke(egui::Stroke::new(1.0, theme::LINE))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 10,
+            top: 8,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_enabled_ui(!stopping, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(e) = clip.and_then(|c| c.emoji.as_deref()) {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        crate::emoji::glyph(ui, rect, e);
+                    }
+                    ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+                        .on_hover_text(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let state = match row.info.state {
+                            PlaybackState::Playing => "Playing",
+                            PlaybackState::Paused => "Paused",
+                            PlaybackState::Buffering => "Buffering",
+                            PlaybackState::Stopping => "Stopping",
+                        };
+                        ui.label(RichText::new(state).size(11.0).color(
+                            if row.info.state == PlaybackState::Playing {
+                                theme::OK
+                            } else {
+                                theme::DIM
+                            },
+                        ));
+                    });
+                });
+                if row.info.underruns > 0 {
+                    ui.label(
+                        RichText::new(format!("{} buffer underruns", row.info.underruns))
+                            .size(11.0)
+                            .color(theme::WARN),
+                    );
+                }
+                let shown = row.seek.unwrap_or(position);
+                let mut seek = shown;
+                let w = waveform(ui, name, peaks, color, &mut seek, duration);
+                if w.dragged() {
                     row.seek = Some(seek);
                 }
-                if r.drag_stopped() || (r.changed() && !r.is_pointer_button_down_on()) {
+                if w.drag_stopped() || (w.changed() && !w.dragged()) {
                     send(Transport::Seek { secs: seek });
                     row.info.position_secs = seek;
                     row.sampled = Instant::now();
                     row.seek = None;
                 }
-                ui.add_enabled_ui(!stopping, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let (icon, label) = if paused {
-                            (Icon::Play, "Resume")
-                        } else {
-                            (Icon::Pause, "Pause")
-                        };
-                        if icon.button(ui, label).clicked() {
-                            send(if paused {
-                                Transport::Resume
-                            } else {
-                                Transport::Pause
-                            });
-                        }
-                        if Icon::Repeat
-                            .toggle(
-                                ui,
-                                "Loop",
-                                row.info.looping,
-                                if row.info.looping {
-                                    theme::ACCENT
-                                } else {
-                                    theme::TEXT
-                                },
-                            )
-                            .clicked()
-                        {
-                            send(Transport::Loop {
-                                on: !row.info.looping,
-                            });
-                        }
-                        if Icon::Stop.button(ui, "Stop").clicked() {
-                            send(Transport::Stop);
-                        }
-                        let mut route = row.info.route;
-                        egui::ComboBox::from_label("Route")
-                            .selected_text(route_label(route))
-                            .show_ui(ui, |ui| {
-                                for destination in
-                                    [RouteName::Both, RouteName::Mic, RouteName::Monitor]
-                                {
-                                    ui.selectable_value(
-                                        &mut route,
-                                        destination,
-                                        route_label(destination),
-                                    );
-                                }
-                            });
-                        if route != row.info.route {
-                            send(Transport::Route { route });
-                        }
-                        ui.spacing_mut().slider_width = 70.0;
-                        let g = ui.add(
-                            egui::Slider::new(&mut gain, -60.0..=24.0)
-                                .text("Gain")
-                                .suffix(" dB"),
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} / {}", stamp(shown), stamp(duration)))
+                            .monospace()
+                            .size(11.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("-{}", stamp(duration - shown)))
+                                .monospace()
+                                .size(11.0)
+                                .color(theme::DIM),
                         );
-                        if g.dragged() {
-                            row.gain = Some(gain);
-                        }
-                        if g.drag_stopped() || (g.changed() && !g.is_pointer_button_down_on()) {
-                            send(Transport::Gain { db: gain });
-                            row.gain = None;
-                            row.info.gain_db = gain;
-                        }
-                    })
+                    });
                 });
-                if row.info.state == PlaybackState::Playing {
-                    ui.ctx().request_repaint_after(Duration::from_millis(40));
-                }
-                ui.separator();
+                ui.horizontal(|ui| {
+                    let (icon, label) = if paused {
+                        (Icon::Play, "Resume")
+                    } else {
+                        (Icon::Pause, "Pause")
+                    };
+                    if icon.button(ui, label).clicked() {
+                        send(if paused {
+                            Transport::Resume
+                        } else {
+                            Transport::Pause
+                        });
+                    }
+                    let looping = row.info.looping;
+                    if Icon::Repeat
+                        .toggle(
+                            ui,
+                            "Loop",
+                            looping,
+                            if looping { theme::ACCENT } else { theme::TEXT },
+                        )
+                        .clicked()
+                    {
+                        send(Transport::Loop { on: !looping });
+                    }
+                    if ui
+                        .button("Fade")
+                        .on_hover_text(format!("Fade out over {fade:.1} s and stop"))
+                        .clicked()
+                    {
+                        send(Transport::FadeOut { secs: fade as f64 });
+                    }
+                    if Icon::Stop.button(ui, "Stop").clicked() {
+                        send(Transport::Stop);
+                    }
+                    let mut gain = row.gain.unwrap_or(row.info.gain_db);
+                    let g = ValueBar::db("Gain", &mut gain, -60.0, 24.0)
+                        .color(color)
+                        .show(ui);
+                    if g.dragged() {
+                        row.gain = Some(gain);
+                    }
+                    if g.drag_stopped() || (g.changed() && !g.dragged()) {
+                        send(Transport::Gain { db: gain });
+                        row.gain = None;
+                        row.info.gain_db = gain;
+                    }
+                });
             });
-        }
-        requests
+        });
+    // the clip's color as a stripe down the left edge
+    let r = frame.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(r.min, Vec2::new(4.0, r.height())),
+        egui::CornerRadius {
+            nw: theme::RADIUS,
+            sw: theme::RADIUS,
+            ..Default::default()
+        },
+        color,
+    );
+    if row.info.state == PlaybackState::Playing {
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
     }
+}
+
+/// The waveform with the played part lit and a playhead; click or drag to seek.
+fn waveform(
+    ui: &mut Ui,
+    name: &str,
+    peaks: Option<&[u8]>,
+    color: Color32,
+    secs: &mut f64,
+    duration: f64,
+) -> egui::Response {
+    let size = Vec2::new(ui.available_width(), 40.0);
+    let (rect, mut r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let before = *secs;
+    if (r.dragged() || r.clicked())
+        && let Some(p) = r.interact_pointer_pos()
+    {
+        *secs = (((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * duration;
+    }
+    ui.input(|i| {
+        use egui::accesskit::{Action, ActionData};
+        for req in i.accesskit_action_requests(r.id, Action::SetValue) {
+            if let Some(ActionData::NumericValue(x)) = req.data {
+                *secs = x.clamp(0.0, duration);
+            }
+        }
+    });
+    if *secs != before {
+        r.mark_changed();
+    }
+    let value = *secs;
+    r.widget_info(|| {
+        let mut info = egui::WidgetInfo::slider(true, value, format!("Seek {name}"));
+        info.value = Some(value);
+        info
+    });
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, theme::RADIUS, theme::CANVAS);
+    let played = if duration > 0.0 {
+        (*secs / duration) as f32
+    } else {
+        0.0
+    };
+    let x_play = rect.left() + rect.width() * played;
+    let mid = rect.center().y;
+    let half = rect.height() / 2.0 - 2.0;
+    match peaks.filter(|p| !p.is_empty()) {
+        Some(peaks) => {
+            let n = peaks.len();
+            let bars = (rect.width() / 3.0).floor().max(1.0) as usize;
+            for b in 0..bars {
+                let x = rect.left() + (b as f32 + 0.5) * rect.width() / bars as f32;
+                let lo = b * n / bars;
+                let hi = ((b + 1) * n / bars).max(lo + 1).min(n);
+                let peak = peaks[lo..hi].iter().copied().max().unwrap_or(0) as f32 / 255.0;
+                // a square root keeps quiet passages visible
+                let h = (peak.sqrt() * half).max(0.5);
+                let c = if x <= x_play {
+                    color
+                } else {
+                    theme::mix(theme::CANVAS, color, 0.35)
+                };
+                p.line_segment(
+                    [egui::pos2(x, mid - h), egui::pos2(x, mid + h)],
+                    egui::Stroke::new(2.0, c),
+                );
+            }
+        }
+        None => {
+            p.rect_filled(
+                egui::Rect::from_min_max(rect.min, egui::pos2(x_play, rect.bottom())),
+                theme::RADIUS,
+                theme::mix(theme::CANVAS, color, 0.35),
+            );
+        }
+    }
+    p.line_segment(
+        [
+            egui::pos2(x_play, rect.top()),
+            egui::pos2(x_play, rect.bottom()),
+        ],
+        egui::Stroke::new(1.5, theme::TEXT),
+    );
+    r
 }
 
 fn predict(info: &PlaybackInfo, elapsed: Duration) -> f64 {
@@ -248,7 +403,7 @@ mod tests {
             duration_secs: 3600.0,
             looping: false,
             gain_db: 0.0,
-            route: RouteName::Both,
+            board: "board".into(),
             underruns: 0,
         };
         let mut player = NowPlaying::default();

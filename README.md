@@ -23,7 +23,7 @@ Download the [latest Linux release](https://github.com/paoloose/mico-the-micopho
 | [Portable tarball](https://github.com/paoloose/mico-the-micophone/releases/latest/download/mico-linux-x86_64.tar.gz) | `tar -xzf mico-linux-x86_64.tar.gz`, then `./mico/mico-gui` |
 
 Published binaries are built on Debian 12 (glibc 2.36). The portable directory also contains
-the CLI, helpers, bundled effect and file checksums. Keep its contents together. The native
+the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
 Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
@@ -37,52 +37,94 @@ Opening the window turns Mico on: **Mico Mic** appears in your apps' microphone 
 status at the bottom left shows *Ready* or *On air*. Click it for **Session details**, which
 shows the devices, connection, latency, active consumer count, warnings and diagnostics.
 
-The window is a workspace of sections:
+The window has three tabs: **Patch**, one tab per open **Soundboard**, and **Settings**.
 
-- **Microphone**: choose your input, mute it, set its volume, and check its level with
-  **Test mic**.
-- **Output**: what the call receives (meter), how loud clips are in the call and in your
-  headphones, which headphones, hearing yourself, and the output levels. Untick
-  *Hear clips in my headphones* if you don't want to hear them yourself.
-- **Soundboard**: click a pad to play it. Open its actions with right-click or Shift+F10
-  to edit its emoji, color, level, or destination. Organize clips in named banks and drag pads
-  within or between banks. Add WAV, MP3, OGG, or FLAC files to the active bank with **Add clips…**
-  or by dropping them onto the window. Repeated presses start independent instances by default.
-  Set **Pressing again** in the pad editor to restart or toggle instead.
-- **Now Playing**: pause, seek, loop, adjust the level and route, or stop each playing instance.
-  Long files stream from disk, so you can play from two positions in the same file.
-- **Plugins**: one section per active plugin instance, with its controls.
+**Patch** is where sound goes. Every box is a *module*, and cables carry audio from an
+output port (right) to an input port (left). A fresh profile has three cables:
 
-Drag a section by its name or resize it from an edge or corner. Dropping onto another section
-swaps them when they fit, and nearby sections make room for resizing. Focus a title and use
-arrows to move or Shift+arrows to resize. Hide a section from its **•••** menu and restore
-it from **Add section**. A plugin's **•••** menu can also move it to its own window, bypass
-it, or remove it. Closing its window puts it back in the grid. **Add section → Reset layout**
-restores the default. Layout changes are saved in `desktop.toml` next to `config.toml`.
-The workspace scrolls as you add rows, and sections scroll internally when their controls
-need more room. In a narrow window the sections stack. Use **Move earlier** or **Move later**
-in a section’s menu to change its order with the mouse or keyboard.
+```
+Microphone ──▶ Mico Mic
+Soundboard ──▶ Mico Mic
+Soundboard ──▶ Headphones
+```
 
-In **Routing**, drag a cable or click an output and then an input. Select a node for its
-controls and level history, including separate input and output meters for each active plugin.
-Mix nodes show the summed signal after their input gains, with a live meter on the canvas.
-The inspector also meters each incoming cable after its gain.
-Swap adjacent plugins from the inspector. Use the bottom
-shortcuts for zoom, undo, redo, and deletion. **Apply** switches to the validated draft.
-**Reset routing** restores the default nodes and cables in a draft and turns off Live apply.
-Use **Apply** to switch to the default graph.
-**Live apply** applies valid drafts automatically. Mico still asks for explicit confirmation
-before a path can send headphones-only audio to the call.
+Everything else is a cable or a module setting, not a separate option:
 
-To share audio from a running app, start playback and choose it under **Add application…**
-in **Routing**. Connect its stereo output to a Mix, plugin, or output and click **Apply**.
-For example, connect it to **Call mix** to share the app alongside your microphone.
-The app keeps playing through its normal output. Its routing node goes silent when playback
-ends and reconnects when the app starts playing again. Mico prefers the saved window or
-stream title when the app publishes one and otherwise picks an available stream from that app.
-Drag a node by its header tab. Select it to edit its name and header color in the inspector.
-The inspector shows the live level and history for every port. You can apply an Application
-node on its own to check its level before connecting it to the call or headphones.
+- *Hear yourself*: connect **Microphone → Headphones**.
+- *Clips only you hear*: add a second **Soundboard** and connect it only to **Headphones**.
+  Pick a clip's board in the pad editor.
+- *Quieter clips in the call*: select the **Soundboard → Mico Mic** cable and drag its gain.
+- *Share an app*: add its **Application** module and connect it to **Mico Mic**.
+
+An output can feed any number of inputs, and every input sums any number of cables, each with
+its own gain. The **Adder**, a small round **+**, groups cables into one: connect several
+cables into it and take one out. Each module has its controls inside (device, level,
+meter, plugin parameters), a light in its title bar that turns it on or off (off mutes a
+source or output and bypasses an effect), a caret to collapse it, and a **•••** menu to
+rename, duplicate, put it on a cable, disconnect, delete, or open its own view or editor.
+
+**Add** a module from the **Add** button, by right-clicking empty space, or by just typing. The
+list covers inputs, soundboards, every installed plugin (as many instances as you like),
+utilities (**Adder**, **Mixer** with a level per cable, **Gain**, **Pan**, **Meter**, **Note**, **Vocoder**, **LFO**,
+**Envelope Follower**) and outputs. New
+modules arrive unconnected where you clicked. Drop a cable on empty space to add a module
+already connected to it, or drop a module onto a cable to insert it there.
+
+**Instruments** (VST3, CLAP and LV2 plugins that play notes) are Sources. Add a **Keyboard** and
+connect its square notes output to an instrument's notes input (notes cables are dashed); then
+click its keys, or select it and play on your computer keyboard (A W S E D F T G Y H U J K O
+L; Z / X change the octave). Several notes play at once.
+
+An **LFO** or **Envelope Follower** moves one plugin control: pick the plugin and the control
+in the module, then the range it moves over (**From**, **To**). The LFO sweeps it at its
+**Rate** and shape; the Follower follows the level of the sound cabled into it, with its
+**Attack** and **Release**. A dotted line shows the module it moves; turned off, the control
+goes back to its own value.
+
+To connect, drag from a port to another or click one and then the other. Right-click a port
+to disconnect it. Click a cable to select it and set its gain. Every change applies live:
+**Ctrl+Z** undoes and **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes.
+
+| On the patch | |
+|---|---|
+| Pan | middle-drag, or hold **Space** and drag |
+| Zoom | **Ctrl**+scroll |
+| Show everything | **Home** |
+| Go somewhere | click or drag on the minimap (bottom right, while modules are out of view) |
+| Select several | drag a box on empty space; **Shift** adds to the selection |
+| Move selected | drag, or arrows (**Shift** for bigger steps) |
+| Resize | drag the grip in the corner of a plugin, Meter, Note or Vocoder module; double-click it for the usual width |
+| Duplicate / delete | **Ctrl+D**, or **Alt**+drag to carry a copy / **Delete** |
+| Value bars | drag (**Shift** for fine steps), double-click or **Enter** to type a value, **Ctrl**+click to reset, arrows when focused |
+
+Module positions, widths, collapsed modules and the view are saved in `desktop.toml` next to
+`config.toml`.
+
+**Soundboard** tabs open from a Soundboard module (**Open pads**). Click a pad to play it;
+while it plays, its pad fills up as it goes. Open its actions with right-click or Shift+F10 to
+edit its emoji, color, level or board. Banks are the tiles above the pads: organize clips in
+named banks and drag pads within or between banks. Add WAV, MP3, OGG, or FLAC files to the
+active bank with **Add clips…** or by dropping them onto the window. Repeated presses start
+independent instances by default; set **Pressing again** in the pad editor to restart or
+toggle instead.
+
+The strip at the top sets the board's **Level** (the same as its module on the Patch), a
+**Next play** level added to the pads you play next, and the **Fade time** used by **Fade**
+and **Fade all**. **Now playing** on the left has a card per instance: click or drag on its
+waveform to seek, and pause, loop, fade, stop or set its level. Drag the edge between Now
+playing and the pads to resize it. Long files stream from disk, so you can play from two
+positions in the same file.
+
+**Settings** holds what is not part of the patch: when your microphone opens (only while
+needed, or always) and which channel of a stereo mic Mico uses; the tempo and time signature
+tempo-synced plugins follow; the installed plugins per
+format, the folders searched and **Rescan**; Mico Picks and how to install the missing ones;
+the session (devices, connection, latency, apps, warnings) with diagnostics, the log level
+and a copyable report; and **Reset patch layout**.
+
+An **Application** module goes silent when its app stops playing and reconnects when it
+starts again; the app keeps playing through its normal output too. Mico prefers the saved
+window or stream title when the app publishes one.
 
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
@@ -91,7 +133,8 @@ If a call is using Mico Mic when you close the window, Mico asks first and lets 
 
 ### Effects
 
-**Add section → Plugin…** puts a plugin on your voice before it reaches the call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
+**Add** a plugin on the Patch and put it on the **Microphone → Mico Mic** cable (drop it
+on the cable, or **•••** → **Put on a cable**) to process your voice before it reaches the call. Mico ships **Input Sensitivity**, a voice gate like Discord's: drag the threshold on the
 level bar so your voice is green and the background noise stays yellow (silenced). Press
 **Test mic** to tune it before a call.
 
@@ -102,7 +145,7 @@ effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to ins
 works.
 
 You can also add the native Linux **Vital VST3** instrument and use it as the carrier
-for a **voice vocoder** in Routing. See [Using Vital as a voice vocoder](docs/plugins.md#using-vital-as-a-voice-vocoder).
+for a **voice vocoder** on the Patch. See [Using Vital as a voice vocoder](docs/plugins.md#using-vital-as-a-voice-vocoder).
 
 ### The command line (`mico`)
 
@@ -111,14 +154,20 @@ mico import file1.mp3 file2.wav      # add clips (copied into the library)
 mico list                            # list clips
 mico play airhorn                    # play by name, id or unique prefix ("air")
 mico stop                            # stop all clips (or: mico stop airhorn)
+mico playing                         # sounds playing now, with their IDs
+mico transport 3 fade 2              # fade one of them out over 2 s (also: pause, seek…)
 mico mute mic                        # toggle mic mute (also: on / off; clips; monitor)
 mico level clips -6                  # clip volume in the call, in dB
 mico level                           # show all levels
 mico devices                         # list microphones and outputs
 mico mic <device-name>               # choose the real mic ("default" or "none" also work)
 mico monitor <device-name>           # where you hear clips
-mico set airhorn --gain -3 --route mic --retrigger toggle
+mico set airhorn --gain -3 --board board-private --retrigger toggle
+mico node                            # the patch: nodes, levels and cables
+mico node set board --gain -6        # a node's level in dB (also: on / off; --pan, --name)
 mico status                          # what's going on
+mico settings --mic-open always      # keep the real mic open (default: on-demand)
+mico settings --tempo 90 --meter 3/4 # the clock tempo-synced plugins follow
 mico plugins                         # installed effect plugins
 mico fx add "Input Sensitivity"      # add an effect (mico fx: list them with their controls)
 mico fx set input-sensitivity threshold -45
@@ -175,13 +224,14 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | | |
 |---|---|
 | PipeWire backend (virtual mic, mic capture, headphone monitor) | ✅ |
-| Soundboard: import, play, stop, per-clip volume / route / retrigger | ✅ |
+| Soundboard: import, play, stop, per-clip volume / board / retrigger | ✅ |
 | Loudness normalisation of clips, output limiter (no clipping) | ✅ |
 | Survives mic unplug/replug and PipeWire restarts | ✅ |
 | CLI (`mico`) and window (`mico-gui`) | ✅ |
 | Verified in Chrome via automated test (raw, Meet-style processing, WebRTC) | ✅ |
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
+| macOS: Core Audio backend, Mico Mic driver, `.dmg` (runs on Apple silicon; no app capture or plugin windows yet) | 🧪 preview |
 | Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
@@ -209,6 +259,12 @@ Binaries end up in `target/release/`: `mico-gui`, `mico`, `micod`, `micod-pipewi
 the same directory: `micod` looks for its helpers next to itself. LV2 support uses `liblilv`
 at run time if it is installed (no build dependency).
 
+**macOS (preview)**: Rust and the Xcode command line tools are enough
+(`xcode-select --install`); `cargo build --release` builds `micod-coreaudio` instead of
+`micod-pipewire`, and the Mico Mic driver (`libmico_mic_driver.dylib`). The driver only works
+inside its bundle: `sh scripts/package-macos.sh` makes the `.dmg` with one installer for the
+app and the driver. The app ships lilv, so LV2 plugins need no Homebrew.
+
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
 into `target/devroot` and sets up the environment for the current shell only (run it again in
 every new terminal), so `cargo build` works without installing anything system-wide.
@@ -235,6 +291,7 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-core` | real-time mixing engine (no I/O): voices, gains, limiter, effect slots |
 | `mico-clip` | decoding, resampling to 48 kHz, loudness measurement |
 | `mico-backend`, `mico-backend-pipewire` | sound-server integration |
+| `mico-backend-coreaudio`, `mico-mic-driver` | macOS: Core Audio backend and the Mico Mic driver (preview) |
 | `mico-soundboard` | the clip library: import, background loading, play / stop through the engine |
 | `mico-daemon` | `micod`: state, settings, socket server |
 | `mico-ipc` | the socket protocol (JSON lines) |
@@ -250,6 +307,9 @@ Files:
 - clip library: `~/.local/share/mico/library.toml`, with the clips in
   `~/.local/share/mico/clips/`
 - decoded-audio and plugin-scan cache: `~/.cache/mico/` (safe to delete)
+
+On macOS the same files live in `~/Library/Application Support/mico/` and
+`~/Library/Caches/mico/`, and the socket in `$TMPDIR/mico/`.
 
 ## License
 

@@ -2,7 +2,8 @@
 //!
 //! Implement [`Plugin`] and export the library with [`export_clap!`]. The result is a `cdylib`
 //! that any CLAP host loads (Mico, Bitwig, Reaper, Carla…). Supported: one main audio input
-//! and output with `CHANNELS` channels, float/stepped parameters, latency reporting.
+//! and output with `CHANNELS` channels, float/stepped parameters, latency reporting, and
+//! (with `HAS_STATE`) state beyond the parameters, saved and restored by the host.
 //! Parameter changes are applied at the start of each block.
 //!
 //! ```ignore
@@ -13,27 +14,37 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use clap_sys;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_param_value, clap_input_events,
-    clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON,
+    CLAP_EVENT_PARAM_VALUE, clap_event_midi, clap_event_note, clap_event_param_value,
+    clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{
     CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_MONO, CLAP_PORT_STEREO,
     clap_audio_port_info, clap_plugin_audio_ports,
 };
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_plugin_latency};
+use clap_sys::ext::note_ports::{
+    CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI, clap_note_port_info,
+    clap_plugin_note_ports,
+};
 use clap_sys::ext::params::{
     CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED, clap_param_info,
     clap_plugin_params,
 };
+use clap_sys::ext::state::{CLAP_EXT_STATE, clap_host_state, clap_plugin_state};
+use clap_sys::ext::tail::{CLAP_EXT_TAIL, clap_plugin_tail};
 use clap_sys::host::clap_host;
 use clap_sys::id::{CLAP_INVALID_ID, clap_id};
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{
     CLAP_PROCESS_CONTINUE, CLAP_PROCESS_ERROR, clap_process, clap_process_status,
 };
+use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 /// One parameter.
@@ -76,7 +87,82 @@ pub trait Plugin: Sized + Send + 'static {
     fn latency(&self) -> u32 {
         0
     }
+    /// Frames of output that may follow silent input (a delay's buffer, a reverb's decay);
+    /// `u32::MAX` for endless. Hosts keep processing that long after the input falls silent.
+    fn tail(&self) -> u32 {
+        0
+    }
     fn reset(&mut self) {}
+
+    /// The plugin keeps state beyond its parameters: it gets a [`StateCell`] to keep it in
+    /// (see [`Plugin::attach_state`]) and the host saves and restores it.
+    const HAS_STATE: bool = false;
+    /// Called after [`Plugin::new`] with the state the host restored (empty if none).
+    fn attach_state(&mut self, _state: StateCell) {}
+
+    /// An instrument: no audio input, a note input instead (see [`Plugin::note`]).
+    const INSTRUMENT: bool = false;
+    /// A note starts (`velocity` > 0, 0..1) or ends (0) at the start of the block.
+    fn note(&mut self, _key: u8, _velocity: f32) {}
+    /// The host's tempo (BPM), before each block that has one.
+    fn tempo(&mut self, _bpm: f64) {}
+}
+
+/// A plugin's saved state, shared between the plugin and the host. Set it when the state
+/// changes (not on every block: it allocates); the host is told to save it.
+#[derive(Clone, Default)]
+pub struct StateCell {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Changed since the host was last told (on the main thread).
+    dirty: Arc<AtomicBool>,
+    host: Option<HostPtr>,
+}
+
+#[derive(Clone, Copy)]
+struct HostPtr(*const clap_host);
+// SAFETY: the host outlives the plugin; only its thread-safe `request_callback` is called
+// off the main thread.
+unsafe impl Send for HostPtr {}
+unsafe impl Sync for HostPtr {}
+
+impl StateCell {
+    pub fn get(&self) -> Vec<u8> {
+        self.bytes.lock().map(|b| b.clone()).unwrap_or_default()
+    }
+
+    pub fn set(&self, bytes: Vec<u8>) {
+        if let Ok(mut b) = self.bytes.lock() {
+            *b = bytes;
+        }
+        self.dirty.store(true, Ordering::Release);
+        if let Some(HostPtr(host)) = self.host {
+            // SAFETY: valid host; `request_callback` is [thread-safe].
+            unsafe {
+                if let Some(f) = (*host).request_callback {
+                    f(host);
+                }
+            }
+        }
+    }
+
+    /// On the main thread: tells the host the state changed, if it did.
+    fn tell_host(&self) {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(HostPtr(host)) = self.host {
+            // SAFETY: valid host, main thread.
+            unsafe {
+                let ext = (*host)
+                    .get_extension
+                    .map_or(ptr::null(), |g| g(host, CLAP_EXT_STATE.as_ptr()))
+                    .cast::<clap_host_state>();
+                if let Some(mark) = ext.as_ref().and_then(|e| e.mark_dirty) {
+                    mark(host);
+                }
+            }
+        }
+    }
 }
 
 #[repr(transparent)]
@@ -85,13 +171,15 @@ pub struct SyncPtrs(pub [*const c_char; 3]);
 unsafe impl Sync for SyncPtrs {}
 
 pub static FEATURES: SyncPtrs = SyncPtrs([c"audio-effect".as_ptr(), c"mono".as_ptr(), ptr::null()]);
+static STEREO_FEATURES: SyncPtrs =
+    SyncPtrs([c"audio-effect".as_ptr(), c"stereo".as_ptr(), ptr::null()]);
 
 #[repr(transparent)]
 pub struct SyncDesc(pub clap_plugin_descriptor);
 // SAFETY: points to static data only.
 unsafe impl Sync for SyncDesc {}
 
-pub const fn descriptor(i: &Info) -> SyncDesc {
+pub const fn descriptor(i: &Info, channels: u32) -> SyncDesc {
     SyncDesc(clap_plugin_descriptor {
         clap_version: CLAP_VERSION,
         id: i.id.as_ptr(),
@@ -102,7 +190,11 @@ pub const fn descriptor(i: &Info) -> SyncDesc {
         support_url: i.url.as_ptr(),
         version: i.version.as_ptr(),
         description: i.description.as_ptr(),
-        features: FEATURES.0.as_ptr(),
+        features: if channels == 2 {
+            STEREO_FEATURES.0.as_ptr()
+        } else {
+            FEATURES.0.as_ptr()
+        },
     })
 }
 
@@ -118,6 +210,7 @@ struct Instance<P: Plugin> {
     _host: *const clap_host,
     values: Vec<f64>,
     dsp: Option<P>,
+    state: StateCell,
 }
 
 fn inst<'a, P: Plugin>(p: *const clap_plugin) -> &'a mut Instance<P> {
@@ -140,11 +233,15 @@ pub fn create<P: Plugin>(desc: &'static SyncDesc, host: *const clap_host) -> *co
             reset: Some(reset::<P>),
             process: Some(process::<P>),
             get_extension: Some(get_extension::<P>),
-            on_main_thread: Some(on_main_thread),
+            on_main_thread: Some(on_main_thread::<P>),
         },
         _host: host,
         values: P::PARAMS.iter().map(|p| p.default).collect(),
         dsp: None,
+        state: StateCell {
+            host: Some(HostPtr(host)),
+            ..StateCell::default()
+        },
     });
     let raw = Box::into_raw(b);
     // SAFETY: raw is a valid, leaked Box until `destroy`.
@@ -172,6 +269,9 @@ unsafe extern "C" fn activate<P: Plugin>(
     for (k, v) in P::PARAMS.iter().zip(&i.values) {
         d.set_param(k.id, *v);
     }
+    if P::HAS_STATE {
+        d.attach_state(i.state.clone());
+    }
     i.dsp = Some(d);
     true
 }
@@ -187,7 +287,9 @@ unsafe extern "C" fn reset<P: Plugin>(p: *const clap_plugin) {
         d.reset();
     }
 }
-unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {}
+unsafe extern "C" fn on_main_thread<P: Plugin>(p: *const clap_plugin) {
+    inst::<P>(p).state.tell_host();
+}
 
 fn apply_events<P: Plugin>(i: &mut Instance<P>, ev: *const clap_input_events) {
     // SAFETY: the host's event list is valid during the call.
@@ -203,8 +305,35 @@ fn apply_events<P: Plugin>(i: &mut Instance<P>, ev: *const clap_input_events) {
         let Some(hdr) = (unsafe { h.as_ref() }) else {
             continue;
         };
-        if hdr.space_id != CLAP_CORE_EVENT_SPACE_ID || hdr.type_ != CLAP_EVENT_PARAM_VALUE {
+        if hdr.space_id != CLAP_CORE_EVENT_SPACE_ID {
             continue;
+        }
+        match hdr.type_ {
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
+                let e = unsafe { &*h.cast::<clap_event_note>() };
+                let on = hdr.type_ == CLAP_EVENT_NOTE_ON;
+                if let (Some(d), Ok(key)) = (i.dsp.as_mut(), u8::try_from(e.key)) {
+                    d.note(
+                        key.min(127),
+                        if on { e.velocity.max(1e-3) as f32 } else { 0.0 },
+                    );
+                }
+                continue;
+            }
+            CLAP_EVENT_MIDI => {
+                let e = unsafe { &*h.cast::<clap_event_midi>() };
+                let (status, key, vel) = (e.data[0] & 0xf0, e.data[1] & 0x7f, e.data[2] & 0x7f);
+                if let Some(d) = i.dsp.as_mut() {
+                    match status {
+                        0x90 => d.note(key, f32::from(vel) / 127.0),
+                        0x80 => d.note(key, 0.0),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            CLAP_EVENT_PARAM_VALUE => {}
+            _ => continue,
         }
         let e = unsafe { &*h.cast::<clap_event_param_value>() };
         if let Some(idx) = P::PARAMS.iter().position(|p| p.id == e.param_id) {
@@ -229,22 +358,36 @@ unsafe extern "C" fn process<P: Plugin>(
     let Some(d) = i.dsp.as_mut() else {
         return CLAP_PROCESS_ERROR;
     };
-    if pr.audio_inputs_count < 1 || pr.audio_outputs_count < 1 {
+    // SAFETY: the transport is valid during the call when present.
+    if let Some(t) = unsafe { pr.transport.as_ref() }
+        && t.flags & clap_sys::events::CLAP_TRANSPORT_HAS_TEMPO != 0
+    {
+        d.tempo(t.tempo);
+    }
+    if (!P::INSTRUMENT && pr.audio_inputs_count < 1) || pr.audio_outputs_count < 1 {
         return CLAP_PROCESS_ERROR;
     }
     let n = pr.frames_count as usize;
-    // SAFETY: the host provides CHANNELS channels of n frames on port 0.
+    // SAFETY: the host provides CHANNELS channels of n frames on port 0 (outputs, and inputs
+    // for effects).
     unsafe {
-        let ib = &*pr.audio_inputs;
         let ob = &*pr.audio_outputs;
-        let ch = (P::CHANNELS.min(ib.channel_count).min(ob.channel_count)) as usize;
-        let mut ins: [&[f32]; 8] = [&[]; 8];
+        let ch = (P::CHANNELS.min(ob.channel_count)) as usize;
         let mut outs: [&mut [f32]; 8] = Default::default();
-        for c in 0..ch.min(8) {
-            ins[c] = std::slice::from_raw_parts(*ib.data32.add(c), n);
-            outs[c] = std::slice::from_raw_parts_mut(*ob.data32.add(c), n);
+        for (c, o) in outs.iter_mut().enumerate().take(ch.min(8)) {
+            *o = std::slice::from_raw_parts_mut(*ob.data32.add(c), n);
         }
-        d.process(&ins[..ch], &mut outs[..ch]);
+        if P::INSTRUMENT {
+            d.process(&[], &mut outs[..ch]);
+        } else {
+            let ib = &*pr.audio_inputs;
+            let ch = ch.min(ib.channel_count as usize);
+            let mut ins: [&[f32]; 8] = [&[]; 8];
+            for (c, i) in ins.iter_mut().enumerate().take(ch.min(8)) {
+                *i = std::slice::from_raw_parts(*ib.data32.add(c), n);
+            }
+            d.process(&ins[..ch], &mut outs[..ch]);
+        }
     }
     CLAP_PROCESS_CONTINUE
 }
@@ -355,17 +498,37 @@ unsafe extern "C" fn params_flush<P: Plugin>(
     apply_events(inst::<P>(p), ev);
 }
 
-unsafe extern "C" fn ports_count(_p: *const clap_plugin, _input: bool) -> u32 {
-    1
+unsafe extern "C" fn ports_count<P: Plugin>(_p: *const clap_plugin, input: bool) -> u32 {
+    u32::from(!(input && P::INSTRUMENT))
+}
+unsafe extern "C" fn note_ports_count<P: Plugin>(_p: *const clap_plugin, input: bool) -> u32 {
+    u32::from(input && P::INSTRUMENT)
+}
+unsafe extern "C" fn note_ports_get<P: Plugin>(
+    _p: *const clap_plugin,
+    index: u32,
+    input: bool,
+    info: *mut clap_note_port_info,
+) -> bool {
+    if !(input && P::INSTRUMENT && index == 0) {
+        return false;
+    }
+    // SAFETY: the host passes storage for one port.
+    let info = unsafe { &mut *info };
+    info.id = 0;
+    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    copy_str(&mut info.name, "Notes");
+    true
 }
 
 unsafe extern "C" fn ports_get<P: Plugin>(
     _p: *const clap_plugin,
     idx: u32,
-    _input: bool,
+    input: bool,
     out: *mut clap_audio_port_info,
 ) -> bool {
-    if idx != 0 {
+    if idx != 0 || (input && P::INSTRUMENT) {
         return false;
     }
     // SAFETY: host struct.
@@ -387,10 +550,70 @@ unsafe extern "C" fn latency_get<P: Plugin>(p: *const clap_plugin) -> u32 {
     inst::<P>(p).dsp.as_ref().map_or(0, |d| d.latency())
 }
 
+unsafe extern "C" fn tail_get<P: Plugin>(p: *const clap_plugin) -> u32 {
+    inst::<P>(p).dsp.as_ref().map_or(0, |d| d.tail())
+}
+
 struct Exts {
     params: clap_plugin_params,
     ports: clap_plugin_audio_ports,
     latency: clap_plugin_latency,
+    tail: clap_plugin_tail,
+    state: clap_plugin_state,
+    note_ports: clap_plugin_note_ports,
+}
+
+unsafe extern "C" fn state_save<P: Plugin>(
+    p: *const clap_plugin,
+    out: *const clap_ostream,
+) -> bool {
+    let bytes = inst::<P>(p).state.get();
+    // SAFETY: the host's stream is valid during the call.
+    let Some(write) = (unsafe { out.as_ref() }).and_then(|o| o.write) else {
+        return false;
+    };
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        // SAFETY: `rest` is valid for its length.
+        let n = unsafe { write(out, rest.as_ptr().cast(), rest.len() as u64) };
+        if n <= 0 {
+            return false;
+        }
+        rest = &rest[n as usize..];
+    }
+    true
+}
+
+unsafe extern "C" fn state_load<P: Plugin>(
+    p: *const clap_plugin,
+    input: *const clap_istream,
+) -> bool {
+    // SAFETY: the host's stream is valid during the call.
+    let Some(read) = (unsafe { input.as_ref() }).and_then(|i| i.read) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        // SAFETY: `buf` is valid for its length.
+        let n = unsafe { read(input, buf.as_mut_ptr().cast(), buf.len() as u64) };
+        if n < 0 || bytes.len() > 64 << 20 {
+            return false;
+        }
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n as usize]);
+    }
+    let i = inst::<P>(p);
+    if let Ok(mut b) = i.state.bytes.lock() {
+        *b = bytes;
+    }
+    // an active plugin sees the new state through its cell
+    if let Some(d) = i.dsp.as_mut() {
+        d.attach_state(i.state.clone());
+    }
+    true
 }
 
 trait HasExts {
@@ -408,11 +631,22 @@ impl<P: Plugin> HasExts for P {
             flush: Some(params_flush::<P>),
         },
         ports: clap_plugin_audio_ports {
-            count: Some(ports_count),
+            count: Some(ports_count::<P>),
             get: Some(ports_get::<P>),
         },
         latency: clap_plugin_latency {
             get: Some(latency_get::<P>),
+        },
+        tail: clap_plugin_tail {
+            get: Some(tail_get::<P>),
+        },
+        state: clap_plugin_state {
+            save: Some(state_save::<P>),
+            load: Some(state_load::<P>),
+        },
+        note_ports: clap_plugin_note_ports {
+            count: Some(note_ports_count::<P>),
+            get: Some(note_ports_get::<P>),
         },
     };
 }
@@ -431,6 +665,12 @@ unsafe extern "C" fn get_extension<P: Plugin>(
         (&e.ports as *const clap_plugin_audio_ports).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&e.latency as *const clap_plugin_latency).cast()
+    } else if id == CLAP_EXT_TAIL {
+        (&e.tail as *const clap_plugin_tail).cast()
+    } else if id == CLAP_EXT_NOTE_PORTS && P::INSTRUMENT {
+        (&e.note_ports as *const clap_plugin_note_ports).cast()
+    } else if id == CLAP_EXT_STATE && P::HAS_STATE {
+        (&e.state as *const clap_plugin_state).cast()
     } else {
         ptr::null()
     }
@@ -466,11 +706,11 @@ macro_rules! export_clap {
             static EXPORTS: &[$crate::Export] = &[$(
                 $crate::Export {
                     desc: {
-                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO);
+                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO, <$p as $crate::Plugin>::CHANNELS);
                         &D
                     },
                     create: |h| {
-                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO);
+                        static D: $crate::SyncDesc = $crate::descriptor(&<$p as $crate::Plugin>::INFO, <$p as $crate::Plugin>::CHANNELS);
                         $crate::create::<$p>(&D, h)
                     },
                 },

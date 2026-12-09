@@ -7,13 +7,14 @@ use std::sync::Arc;
 use common::*;
 use mico_core::dsp::{LimiterConfig, db_to_lin};
 use mico_core::engine::{
-    Command, EngineConfig, Event, GainTarget, Retrigger, Route, Source, VoiceKey, new_engine,
+    Command, EngineConfig, Event, MUTE_RAMP_FRAMES, Retrigger, Source, VoiceKey, new_engine,
 };
+use mico_graph::{CALL, Endpoint, HEADPHONES, MIC};
 
 const LAT: usize = 72; // default limiter lookahead
 
 fn harness() -> Harness {
-    Harness::new(new_engine(EngineConfig::default()))
+    engine_with(unity())
 }
 
 fn play(key: u64, clip: Arc<mico_core::clip::ClipData>) -> Command {
@@ -23,7 +24,7 @@ fn play(key: u64, clip: Arc<mico_core::clip::ClipData>) -> Command {
         source: clip.into(),
         gain: 1.0,
         retrigger: Retrigger::Restart,
-        route: Route::BOTH,
+        board: 0,
     }
 }
 
@@ -74,33 +75,30 @@ fn clip_reaches_mic_and_monitor_then_is_returned() {
 }
 
 #[test]
-fn routes_select_destination() {
-    let mut h = harness();
-    let c = clip(1, vec![0.5; 1000]);
+fn boards_select_destination() {
+    let patch = with_private();
+    let private = board(&patch, "private");
+    let mut h = engine_with(patch.clone());
     h.send(Command::Play {
         key: VoiceKey(1),
         playback: 0,
-        source: c.clone().into(),
+        source: clip(1, vec![0.5; 1000]).into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
-        route: Route::MONITOR_ONLY,
+        board: private,
     });
     h.run_silent(2000, 256);
     assert_eq!(peak(&h.out.mic[0]), 0.0);
     assert!(peak(&h.out.mon[0]) > 0.49);
+}
 
-    let mut h = harness();
-    h.send(Command::Play {
-        key: VoiceKey(1),
-        playback: 0,
-        source: c.into(),
-        gain: 1.0,
-        retrigger: Retrigger::Overlap,
-        route: Route::MIC_ONLY,
-    });
+#[test]
+fn the_default_patch_puts_clips_lower_in_your_headphones() {
+    let mut h = Harness::new(new_engine(EngineConfig::default()));
+    h.send(play(1, clip(1, vec![0.5; 2000])));
     h.run_silent(2000, 256);
-    assert!(peak(&h.out.mic[0]) > 0.49);
-    assert_eq!(peak(&h.out.mon[0]), 0.0);
+    assert!((peak(&h.out.mic[0]) - 0.5 * db_to_lin(-3.0)).abs() < 1e-4);
+    assert!((peak(&h.out.mon[0]) - 0.5 * db_to_lin(-6.0)).abs() < 1e-4);
 }
 
 #[test]
@@ -139,7 +137,7 @@ fn retrigger_overlap_stacks_voices() {
             source: c.clone().into(),
             gain: 1.0,
             retrigger: Retrigger::Overlap,
-            route: Route::BOTH,
+            board: 0,
         });
     }
     h.run_silent(1024, 256);
@@ -157,7 +155,7 @@ fn retrigger_toggle_stops_playing_voice() {
         source: Source::Clip(Arc::clone(c)),
         gain: 1.0,
         retrigger: Retrigger::Toggle,
-        route: Route::BOTH,
+        board: 0,
     };
     h.send(toggle(&c));
     h.run_silent(512, 256);
@@ -232,7 +230,7 @@ fn request_dropped_when_no_slot_is_free() {
         source: c.clone().into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
-        route: Route::BOTH,
+        board: 0,
     });
     h.send(Command::Play {
         key: VoiceKey(2),
@@ -240,7 +238,7 @@ fn request_dropped_when_no_slot_is_free() {
         source: c.clone().into(),
         gain: 1.0,
         retrigger: Retrigger::Overlap,
-        route: Route::BOTH,
+        board: 0,
     });
     h.run_silent(256, 256);
     assert!(h.events.contains(&Event::VoiceDropped {
@@ -258,16 +256,16 @@ fn request_dropped_when_no_slot_is_free() {
 fn mute_ramps_and_unmute_restores() {
     let mut h = harness();
     let mic = vec![0.5f32; 4800];
-    h.send(Command::SetMute {
-        target: GainTarget::MicIn,
-        muted: true,
-    });
+    let mic_slot = slot(&unity(), MIC);
+    let set = |on: f32| Command::SetSlot {
+        slot: mic_slot,
+        gains: [on; 2],
+        ramp_frames: MUTE_RAMP_FRAMES,
+    };
+    h.send(set(0.0));
     h.run(&mic, 480);
     assert_eq!(peak(&h.out.mic[0][LAT + 480..]), 0.0);
-    h.send(Command::SetMute {
-        target: GainTarget::MicIn,
-        muted: false,
-    });
+    h.send(set(1.0));
     h.run(&mic, 480);
     assert!((h.out.mic[0].last().unwrap() - 0.5).abs() < 1e-6);
 }
@@ -275,9 +273,9 @@ fn mute_ramps_and_unmute_restores() {
 #[test]
 fn gain_changes_are_ramped() {
     let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::Master,
-        linear: 0.5,
+    h.send(Command::SetSlot {
+        slot: slot(&unity(), CALL),
+        gains: [0.5; 2],
         ramp_frames: 960,
     });
     h.run(&vec![0.5f32; 4800], 100);
@@ -307,13 +305,10 @@ fn mic_presence_fades_instead_of_cutting() {
 }
 
 #[test]
-fn monitor_can_include_dry_mic() {
-    let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::MicToMonitor,
-        linear: 1.0,
-        ramp_frames: 0,
-    });
+fn hearing_yourself_is_a_cable() {
+    let mut patch = unity();
+    patch.connect(&Endpoint::new(MIC, "out"), &Endpoint::new(HEADPHONES, "in"));
+    let mut h = engine_with(patch);
     h.run(&vec![0.3f32; 2400], 256);
     assert!((h.out.mon[0][2000] - 0.3).abs() < 1e-6);
 }
@@ -352,7 +347,7 @@ fn garbage_queue_overflow_parks_values_instead_of_freeing() {
             source: c.clone().into(),
             gain: 1.0,
             retrigger: Retrigger::Overlap,
-            route: Route::BOTH,
+            board: 0,
         })
         .unwrap();
     }
@@ -398,9 +393,9 @@ fn meters_report_levels() {
 #[test]
 fn non_finite_gains_are_sanitised() {
     let mut h = harness();
-    h.send(Command::SetGain {
-        target: GainTarget::MicIn,
-        linear: f32::NAN,
+    h.send(Command::SetSlot {
+        slot: slot(&unity(), MIC),
+        gains: [f32::NAN, f32::INFINITY],
         ramp_frames: 10,
     });
     h.send(Command::Play {
@@ -409,7 +404,7 @@ fn non_finite_gains_are_sanitised() {
         source: clip(1, vec![0.5; 100]).into(),
         gain: f32::INFINITY,
         retrigger: Retrigger::Restart,
-        route: Route::BOTH,
+        board: 0,
     });
     h.run(&vec![0.5f32; 1000], 100);
     assert!(h.out.all_finite());

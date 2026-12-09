@@ -53,9 +53,29 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  macos:
+    name: Package macOS (Apple silicon and Intel)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, sign ad hoc, and check the disk image
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then export RELEASE_TAG="$GITHUB_REF_NAME"; fi
+          sh scripts/package-macos.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mico-macos
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
   release:
-    name: Publish Linux downloads
-    needs: [gallery, binaries]
+    name: Publish downloads
+    needs: [gallery, binaries, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -67,12 +87,18 @@ jobs:
         with:
           name: mico-linux-x86_64
           path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mico-macos
+          path: dist
       - name: Verify and publish the tagged release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
+          for f in mico-macos-*.dmg.sha256; do sha256sum -c "$f"; done
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Mico $GITHUB_REF_NAME" --generate-notes --latest \
-            mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS
+            mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS \
+            mico-macos-*.dmg mico-macos-*.dmg.sha256

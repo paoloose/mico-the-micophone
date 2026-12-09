@@ -95,6 +95,8 @@ pub struct Fx {
     changed: bool,
     log_file: Option<PathBuf>,
     plugin_state_dir: Option<PathBuf>,
+    /// Tempo (BPM), beats per bar and beat unit, sent to every host.
+    transport: (f64, u8, u8),
     editor_errors: Vec<(String, String)>,
 }
 
@@ -132,6 +134,7 @@ impl Fx {
             changed: true,
             log_file: None,
             plugin_state_dir: None,
+            transport: (120.0, 4, 4),
             editor_errors: Vec::new(),
         })
     }
@@ -139,6 +142,23 @@ impl Fx {
     /// Sends the host's (and its plugins') stderr to this file instead of the daemon's stderr.
     pub fn set_log_file(&mut self, p: PathBuf) {
         self.log_file = Some(p);
+    }
+
+    /// The musical clock tempo-synced plugins follow.
+    pub fn set_transport(&mut self, bpm: f64, beats_per_bar: u8, beat_unit: u8) {
+        self.transport = (bpm, beats_per_bar, beat_unit);
+        if self.host.is_some() {
+            self.send_transport();
+        }
+    }
+
+    fn send_transport(&mut self) {
+        let (bpm, beats_per_bar, beat_unit) = self.transport;
+        self.send(ToHost::Transport {
+            bpm,
+            beats_per_bar,
+            beat_unit,
+        });
     }
 
     pub fn set_plugin_state_dir(&mut self, path: PathBuf) {
@@ -553,6 +573,49 @@ impl Fx {
         Ok(())
     }
 
+    /// A modulated value for a control (from an LFO or Follower): sent to the running plugin,
+    /// not kept as the control's own value.
+    pub fn modulate(&mut self, id: &str, key: &str, value: f32) -> Result<(), String> {
+        let i = self.index_of(id)?;
+        let e = &self.effects[i];
+        let p = e
+            .info
+            .as_ref()
+            .ok_or("the effect has not loaded yet")?
+            .params
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or_else(|| format!("no control '{key}'"))?;
+        if !value.is_finite() {
+            return Err("value must be a number".into());
+        }
+        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
+        self.send(ToHost::Set {
+            id: id.to_string(),
+            key: key.to_string(),
+            value: v,
+        });
+        Ok(())
+    }
+
+    /// Sends a control's own value again (it is no longer modulated).
+    pub fn restore_param(&mut self, id: &str, key: &str) -> Result<(), String> {
+        let i = self.index_of(id)?;
+        let e = &self.effects[i];
+        let k = e
+            .info
+            .as_ref()
+            .and_then(|info| info.params.iter().position(|p| p.key == key))
+            .ok_or_else(|| format!("no control '{key}'"))?;
+        let value = e.values.get(k).copied().ok_or("no value")?;
+        self.send(ToHost::Set {
+            id: id.to_string(),
+            key: key.to_string(),
+            value,
+        });
+        Ok(())
+    }
+
     pub fn set_param(&mut self, id: &str, key: &str, value: f32) -> Result<(), String> {
         let i = self.index_of(id)?;
         let e = &mut self.effects[i];
@@ -604,7 +667,7 @@ impl Fx {
             return Err("MIDI note and velocity must be between 0 and 127".into());
         }
         if !e.info.as_ref().is_some_and(|info| info.note_input) {
-            return Err("this plugin is not a VST3 instrument".into());
+            return Err("this plugin is not an instrument (it has no note input)".into());
         }
         if !e.spec.enabled || !matches!(e.status, mico_ipc::EffectStatus::Running) {
             return Err("the instrument is not running".into());
@@ -738,7 +801,9 @@ impl Fx {
                         return Err(std::io::Error::last_os_error());
                     }
                 }
-                // the host dies with the daemon
+                // the host dies with the daemon (elsewhere it exits when the control socket
+                // closes)
+                #[cfg(target_os = "linux")]
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                 Ok(())
             });
@@ -777,6 +842,7 @@ impl Fx {
             sample_rate: mico_core::ENGINE_RATE,
             max_block: mico_core::MAX_BLOCK as u32,
         });
+        self.send_transport();
         for i in 0..self.effects.len() {
             if let Some(m) = self.add_msg(i) {
                 self.effects[i].loading = true;

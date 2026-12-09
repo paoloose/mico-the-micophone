@@ -11,9 +11,7 @@ use std::sync::Arc;
 use common::*;
 use mico_core::clip::ClipData;
 use mico_core::dsp::{LimiterConfig, db_to_lin};
-use mico_core::engine::{
-    Command, EngineConfig, GainTarget, Retrigger, Route, VoiceKey, new_engine,
-};
+use mico_core::engine::{Command, MUTE_RAMP_FRAMES, Retrigger, VoiceKey};
 use mico_core::fx::Processor;
 use mico_core::fx::builtin::{Gain, Limiter};
 use proptest::prelude::*;
@@ -25,7 +23,7 @@ enum Op {
         clip: u8,
         gain_db: f32,
         retrigger: u8,
-        route: u8,
+        board: u8,
     },
     Stop(u8),
     StopAll,
@@ -51,7 +49,7 @@ enum Op {
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (0u8..6, 0u8..5, -24.0f32..12.0, 0u8..3, 0u8..3)
-            .prop_map(|(key, clip, gain_db, retrigger, route)| Op::Play { key, clip, gain_db, retrigger, route }),
+            .prop_map(|(key, clip, gain_db, retrigger, board)| Op::Play { key, clip, gain_db, retrigger, board }),
         2 => (0u8..6).prop_map(Op::Stop),
         1 => Just(Op::StopAll),
         2 => (0u8..6, -60.0f32..12.0, 0u16..4000).prop_map(|(target, db, ramp)| Op::Gain { target, db, ramp }),
@@ -86,14 +84,15 @@ enum Action {
 }
 
 fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Action {
-    let target = |t: u8| GainTarget::ALL[t as usize % 6];
+    // the gain slots of the unity patch: mic, board, Mico Mic, headphones
+    let target = |t: u8| u16::from(t % 4);
     match *op {
         Op::Play {
             key,
             clip,
             gain_db,
             retrigger,
-            route,
+            board,
         } => Action::Send(Command::Play {
             key: VoiceKey(key as u64),
             playback: 0,
@@ -101,7 +100,8 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Action {
             gain: db_to_lin(gain_db),
             retrigger: [Retrigger::Restart, Retrigger::Overlap, Retrigger::Toggle]
                 [retrigger as usize % 3],
-            route: [Route::BOTH, Route::MIC_ONLY, Route::MONITOR_ONLY][route as usize % 3],
+            // board 1 is not in the patch: its clips are silent but still played
+            board: board % 2,
         }),
         Op::Stop(k) => Action::Send(Command::Stop {
             key: VoiceKey(k as u64),
@@ -111,14 +111,15 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Action {
             target: t,
             db,
             ramp,
-        } => Action::Send(Command::SetGain {
-            target: target(t),
-            linear: db_to_lin(db),
+        } => Action::Send(Command::SetSlot {
+            slot: target(t),
+            gains: [db_to_lin(db); 2],
             ramp_frames: ramp as u32,
         }),
-        Op::Mute { target: t, muted } => Action::Send(Command::SetMute {
-            target: target(t),
-            muted,
+        Op::Mute { target: t, muted } => Action::Send(Command::SetSlot {
+            slot: target(t),
+            gains: [if muted { 0.0 } else { 1.0 }; 2],
+            ramp_frames: MUTE_RAMP_FRAMES,
         }),
         Op::MicPresent(p) => Action::Send(Command::SetMicPresent(p)),
         Op::Graph {
@@ -136,7 +137,7 @@ fn to_command(op: &Op, clips: &[Arc<ClipData>]) -> Action {
                 }
                 _ => Some(Box::new(Limiter::default())),
             };
-            let on = ["mic-call", "board-call", "call-out", "board-headphones"][cable as usize % 4];
+            let on = ["mic-call", "board-call", "board-headphones", "mic-call"][cable as usize % 4];
             match processor {
                 Some(p) => Action::Graph {
                     lane: Some((slot, p)),
@@ -159,7 +160,7 @@ fn render(
     cuts: &BTreeSet<usize>,
 ) -> (Rendered, Vec<Arc<ClipData>>) {
     let clips = clips();
-    let mut h = Harness::new(new_engine(EngineConfig::default()));
+    let mut h = engine_with(unity());
     let mut bounds: BTreeSet<usize> = cuts
         .iter()
         .copied()

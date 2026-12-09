@@ -2112,6 +2112,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mach2"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1b95cd5421ec55b445b5ae102f5ea0e768de1f82bd3001e11f426c269c3aea"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2155,6 +2164,21 @@ dependencies = [
  "rtrb",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mico-backend-coreaudio"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "mico-backend",
+ "mico-core",
+ "mico-mic-driver",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2215,6 +2239,7 @@ dependencies = [
  "ebur128",
  "hound",
  "mico-core",
+ "mico-graph",
  "rubato",
  "symphonia",
  "tempfile",
@@ -2259,6 +2284,7 @@ dependencies = [
  "assert_no_alloc",
  "libc",
  "mico-backend",
+ "mico-backend-coreaudio",
  "mico-backend-pipewire",
  "mico-bridge",
  "mico-clip",
@@ -2274,6 +2300,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
+]
+
+[[package]]
+name = "mico-delay"
+version = "0.1.0"
+dependencies = [
+ "mico-clap",
 ]
 
 [[package]]
@@ -2301,6 +2334,7 @@ dependencies = [
  "hound",
  "libc",
  "libloading",
+ "mach2",
  "mico-bridge",
  "mico-clip",
  "mico-core",
@@ -2369,6 +2403,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mico-mic-driver"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mach2",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "mico-soundboard"
 version = "0.1.0"
 dependencies = [
@@ -2376,6 +2421,7 @@ dependencies = [
  "mico-clip",
  "mico-config",
  "mico-core",
+ "mico-graph",
  "mico-ipc",
  "tempfile",
  "tracing",
@@ -2655,6 +2701,26 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "libc",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags 2.13.2",
 ]
 
 [[package]]

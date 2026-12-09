@@ -12,6 +12,7 @@ use mico_bridge::{Catalog, ScanProblem};
 use mico_ipc::{PluginFormat, PluginInfo};
 use serde::{Deserialize, Serialize};
 
+use crate::bundle::{self, Os};
 use crate::{clap, ladspa, lv2, vst3};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,19 +37,17 @@ fn only_extra() -> bool {
     std::env::var_os("MICO_PLUGIN_PATH_ONLY").is_some_and(|v| v == "1")
 }
 
+/// The standard folders for `format` on this platform.
+fn default_dirs(format: PluginFormat) -> Vec<PathBuf> {
+    bundle::default_dirs(Os::current(), format, home().as_deref())
+}
+
 pub fn clap_dirs() -> Vec<PathBuf> {
     if only_extra() {
         return extra_dirs();
     }
     let mut d = split_env("CLAP_PATH");
-    if let Some(h) = home() {
-        d.push(h.join(".clap"));
-    }
-    d.extend(
-        ["/usr/lib/clap", "/usr/local/lib/clap", "/usr/lib64/clap"]
-            .iter()
-            .map(PathBuf::from),
-    );
+    d.extend(default_dirs(PluginFormat::Clap));
     d.extend(extra_dirs());
     d
 }
@@ -59,19 +58,7 @@ pub fn ladspa_dirs() -> Vec<PathBuf> {
     }
     let mut d = split_env("LADSPA_PATH");
     if d.is_empty() {
-        if let Some(h) = home() {
-            d.push(h.join(".ladspa"));
-        }
-        d.extend(
-            [
-                "/usr/lib/ladspa",
-                "/usr/local/lib/ladspa",
-                "/usr/lib64/ladspa",
-                "/usr/lib/x86_64-linux-gnu/ladspa",
-            ]
-            .iter()
-            .map(PathBuf::from),
-        );
+        d = default_dirs(PluginFormat::Ladspa);
     }
     d.extend(extra_dirs());
     d
@@ -85,19 +72,7 @@ pub fn prepare_lv2_path() {
         split_env("LV2_PATH")
     };
     if d.is_empty() && !only_extra() {
-        if let Some(h) = home() {
-            d.push(h.join(".lv2"));
-        }
-        d.extend(
-            [
-                "/usr/local/lib/lv2",
-                "/usr/lib/lv2",
-                "/usr/lib64/lv2",
-                "/usr/lib/x86_64-linux-gnu/lv2",
-            ]
-            .iter()
-            .map(PathBuf::from),
-        );
+        d = default_dirs(PluginFormat::Lv2);
     }
     // MICO_PLUGIN_PATH bundles are loaded one by one (see lv2::world)
     if let Ok(v) = std::env::join_paths(d) {
@@ -128,7 +103,7 @@ pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
     for d in clap_dirs() {
         let mut files = Vec::new();
         walk(&d, 4, &mut files, &|p| {
-            p.is_file() && p.extension().is_some_and(|e| e == "clap")
+            bundle::is_candidate(Os::current(), PluginFormat::Clap, p)
         });
         for f in files {
             let canon = f.canonicalize().unwrap_or(f.clone());
@@ -140,7 +115,7 @@ pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
     for d in ladspa_dirs() {
         let mut files = Vec::new();
         walk(&d, 0, &mut files, &|p| {
-            p.is_file() && p.extension().is_some_and(|e| e == "so")
+            bundle::is_candidate(Os::current(), PluginFormat::Ladspa, p)
         });
         for f in files {
             let canon = f.canonicalize().unwrap_or(f.clone());
@@ -152,7 +127,7 @@ pub fn candidates() -> Vec<(PluginFormat, PathBuf)> {
     for d in vst3_dirs() {
         let mut bundles = Vec::new();
         walk(&d, 4, &mut bundles, &|p| {
-            p.extension().is_some_and(|e| e == "vst3")
+            bundle::is_candidate(Os::current(), PluginFormat::Vst3, p)
         });
         for bundle in bundles {
             let canon = bundle.canonicalize().unwrap_or(bundle.clone());
@@ -169,16 +144,17 @@ fn vst3_dirs() -> Vec<PathBuf> {
         return extra_dirs();
     }
     let mut dirs = split_env("VST3_PATH");
-    if let Some(home) = home() {
-        dirs.push(home.join(".vst3"));
-    }
-    dirs.extend(
-        ["/usr/lib/vst3", "/usr/local/lib/vst3", "/usr/lib64/vst3"]
-            .into_iter()
-            .map(PathBuf::from),
-    );
+    dirs.extend(default_dirs(PluginFormat::Vst3));
     dirs.extend(extra_dirs());
     dirs
+}
+
+/// Keeps the first of repeated folders.
+fn dedup(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    dirs.into_iter()
+        .filter(|d| seen.insert(d.clone()))
+        .collect()
 }
 
 /// Scans one file in this process (used by the `--scan-file` child).
@@ -267,6 +243,18 @@ fn scan_in_child(exe: &Path, format: PluginFormat, path: &Path) -> Result<Vec<Pl
 /// Scans everything, reusing `cache_path` entries for files that did not change.
 pub fn scan_all(exe: &Path, cache_path: Option<&Path>) -> Catalog {
     let mut cat = Catalog::default();
+    let shown = |dirs: Vec<PathBuf>| dirs.iter().map(|d| d.display().to_string()).collect();
+    let mut lv2 = split_env("LV2_PATH");
+    lv2.extend(extra_dirs());
+    cat.folders = [
+        ("clap", clap_dirs()),
+        ("lv2", lv2),
+        ("ladspa", ladspa_dirs()),
+        ("vst3", vst3_dirs()),
+    ]
+    .into_iter()
+    .map(|(f, dirs)| (f.to_string(), shown(dedup(dirs))))
+    .collect();
     let old: Cache = cache_path
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())

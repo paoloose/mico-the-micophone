@@ -29,6 +29,17 @@ pub fn load(
     load_instance(reference, path, params, None).map(|(effect, _)| effect)
 }
 
+/// [`load`] with the instance's saved state in `state` (VST3 and CLAP); also says whether
+/// a saved state was restored.
+pub fn load_with_state(
+    reference: &str,
+    path: &str,
+    params: &BTreeMap<String, f32>,
+    state: std::path::PathBuf,
+) -> Result<(Box<dyn Effect>, bool), String> {
+    load_instance(reference, path, params, Some(state))
+}
+
 fn load_instance(
     reference: &str,
     path: &str,
@@ -58,13 +69,18 @@ fn load_instance(
         return Ok((Box::new(plugin), restored_state));
     }
     let initial: HashMap<String, f32> = params.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    if format == PluginFormat::Clap {
+        let e = clap::ClapEffect::load(Path::new(path), rest, &initial, state)?;
+        let restored = e.restored_state();
+        return Ok((Box::new(e), restored));
+    }
     let mut e: Box<dyn Effect> = match format {
-        PluginFormat::Clap => Box::new(clap::ClapEffect::load(Path::new(path), rest, &initial)?),
+        PluginFormat::Clap => unreachable!("CLAP is loaded with its state"),
         PluginFormat::Ladspa => Box::new(ladspa::LadspaEffect::load(Path::new(path), rest)?),
-        PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path))?),
+        PluginFormat::Lv2 => Box::new(lv2::load(rest, Path::new(path), state)?),
         PluginFormat::Vst3 => unreachable!("VST3 is loaded with its state"),
     };
-    if format != PluginFormat::Clap {
+    {
         let keys: Vec<String> = e.info().params.iter().map(|p| p.key.clone()).collect();
         for (i, k) in keys.iter().enumerate() {
             if let Some(v) = initial.get(k) {
@@ -73,75 +89,6 @@ fn load_instance(
         }
     }
     Ok((e, false))
-}
-
-/// Real-time priority asked for (rtkit's usual maximum is 20).
-const RT_PRIORITY: i32 = 20;
-/// CPU time a real-time thread may use without sleeping before the kernel stops it; rtkit
-/// requires a limit no higher than its own (200 ms by default).
-const RT_TIME_US: u64 = 200_000;
-
-fn is_realtime() -> bool {
-    // SAFETY: querying our own thread's policy.
-    let policy = unsafe { libc::sched_getscheduler(0) } & !libc::SCHED_RESET_ON_FORK;
-    policy == libc::SCHED_FIFO || policy == libc::SCHED_RR
-}
-
-/// Asks rtkit (the system service PipeWire uses) to make this thread real-time.
-fn rtkit(tid: i64) -> bool {
-    let pid = std::process::id().to_string();
-    let tid = tid.to_string();
-    let prio = RT_PRIORITY.to_string();
-    let quiet = |c: &mut std::process::Command| {
-        c.stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    quiet(std::process::Command::new("busctl").args([
-        "--system",
-        "call",
-        "org.freedesktop.RealtimeKit1",
-        "/org/freedesktop/RealtimeKit1",
-        "org.freedesktop.RealtimeKit1",
-        "MakeThreadRealtimeWithPID",
-        "ttu",
-        &pid,
-        &tid,
-        &prio,
-    ])) || quiet(std::process::Command::new("dbus-send").args([
-        "--system",
-        "--print-reply",
-        "--dest=org.freedesktop.RealtimeKit1",
-        "/org/freedesktop/RealtimeKit1",
-        "org.freedesktop.RealtimeKit1.MakeThreadRealtimeWithPID",
-        &format!("uint64:{pid}"),
-        &format!("uint64:{tid}"),
-        &format!("uint32:{prio}"),
-    ]))
-}
-
-/// Best effort real-time priority for the calling thread: directly (needs an rtprio limit)
-/// or through rtkit. Sets a CPU-time limit first, so a runaway plugin gets stopped by the
-/// kernel instead of freezing the desktop.
-fn try_realtime() -> bool {
-    // SAFETY: plain syscalls on our own process/thread.
-    unsafe {
-        let lim = libc::rlimit {
-            rlim_cur: RT_TIME_US,
-            rlim_max: RT_TIME_US,
-        };
-        libc::setrlimit(libc::RLIMIT_RTTIME, &lim);
-        let p = libc::sched_param {
-            sched_priority: RT_PRIORITY,
-        };
-        if libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &p) == 0 {
-            return true;
-        }
-    }
-    // SAFETY: gettid has no preconditions.
-    let tid = unsafe { libc::gettid() } as i64;
-    rtkit(tid) && is_realtime()
 }
 
 struct Entry {
@@ -219,7 +166,7 @@ pub fn run() -> Result<(), String> {
             .name("mico-fx-audio".into())
             .spawn(move || {
                 clap::mark_audio_thread();
-                let rt = try_realtime();
+                let rt = crate::realtime::try_realtime();
                 let _ = rt_tx.send(rt);
                 region.set_flags(FLAG_RUNNING | if rt { FLAG_REALTIME } else { 0 });
                 let mut lanes = Lanes::new();
@@ -284,7 +231,11 @@ pub fn run() -> Result<(), String> {
     let mut lanes: Vec<Vec<String>> = vec![Vec::new(); MAX_LANES];
     let mut last_latency = [0u32; MAX_LANES];
     loop {
-        let msg = rx.recv_timeout(Duration::from_millis(20));
+        let editor_open = entries
+            .values()
+            .any(|entry| entry.main.as_ref().is_some_and(|main| main.editor_open()));
+        let timeout = Duration::from_millis(if editor_open { 4 } else { 20 });
+        let msg = rx.recv_timeout(timeout);
         match msg {
             Ok(Some(m)) => match m {
                 ToHost::Hello { .. } => {}
@@ -316,9 +267,14 @@ pub fn run() -> Result<(), String> {
                     send(&mut writer, &FromHost::Loading { id: id.clone() });
                     // the daemon blames this plugin if we die before answering
                     region.set_current(Some(tel));
-                    let state = state_root
-                        .as_deref()
-                        .and_then(|root| crate::vst3::instance_path(root, &id, &plugin));
+                    let state = state_root.as_deref().and_then(|root| {
+                        crate::vst3::instance_path(root, &id, &plugin).or_else(|| {
+                            let format = plugin.split(':').next()?;
+                            matches!(format, "clap" | "lv2")
+                                .then(|| crate::state_file::path(root, &id, format))
+                                .flatten()
+                        })
+                    });
                     let loaded = load_instance(&plugin, &path, &params, state);
                     region.set_current(None);
                     match loaded {
@@ -441,6 +397,11 @@ pub fn run() -> Result<(), String> {
                         return Err("effects host note queue full".into());
                     }
                 }
+                ToHost::Transport {
+                    bpm,
+                    beats_per_bar,
+                    beat_unit,
+                } => crate::transport::set(bpm, beats_per_bar, beat_unit),
                 ToHost::OpenEditor { id } => {
                     region.set_current(entries.get(&id).map(|e| e.tel));
                     let result = entries

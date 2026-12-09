@@ -156,14 +156,16 @@ impl Chain {
     }
 
     /// Runs the chain over stereo `io` in place, writing telemetry to `region`. Slots that
-    /// finished fading out are stopped and handed to `retire`.
+    /// finished fading out are stopped and handed to `retire`. Returns the chain's tail: how
+    /// long it may still sound after silent input (the sum of its running effects').
     pub fn process(
         &mut self,
         io: [&mut [f32]; 2],
         sidechain: Option<[&[f32]; 2]>,
         region: &Region,
         retire: &mut dyn FnMut(Box<Slot>),
-    ) {
+    ) -> u32 {
+        let mut tail = 0u32;
         let [l, r] = io;
         let n = l.len().min(r.len()).min(MAX_BLOCK);
         let step = 1.0 / FADE_SAMPLES;
@@ -181,6 +183,7 @@ impl Chain {
                 continue;
             }
             region.set_current(Some(s.tel));
+            tail = tail.saturating_add(s.effect.tail());
             let nm = s.effect.info().meters.len().min(MAX_METERS);
             self.a[0][..n].copy_from_slice(&l[..n]);
             self.a[1][..n].copy_from_slice(&r[..n]);
@@ -224,6 +227,7 @@ impl Chain {
             s.effect.stop();
             retire(s);
         }
+        tail
     }
 
     /// Stops every effect and hands them back (shutdown).
@@ -375,7 +379,8 @@ impl Lanes {
         retire: &mut dyn FnMut(Box<Slot>),
     ) {
         if let Some(c) = self.lanes.get_mut(k) {
-            c.process(io, sidechain, region, retire);
+            let tail = c.process(io, sidechain, region, retire);
+            region.lane(k).set_chain_tail(tail);
         }
     }
 

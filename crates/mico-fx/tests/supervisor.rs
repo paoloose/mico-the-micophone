@@ -30,6 +30,8 @@ fn env() -> &'static Env {
                 "mico-fx-host",
                 "-p",
                 "mico-fx-testplugins",
+                "-p",
+                "mico-delay",
             ])
             .current_dir(&root)
             .status()
@@ -40,11 +42,16 @@ fn env() -> &'static Env {
             .unwrap_or_else(|| root.join("target"));
         let dir = std::env::temp_dir().join(format!("mico-fx-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(
-            target.join("debug/libmico_fx_testplugins.so"),
-            dir.join("mico-tests.clap"),
-        )
-        .unwrap();
+        let lib = |name: &str| {
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            target.join(format!("debug/lib{name}.{ext}"))
+        };
+        std::fs::copy(lib("mico_fx_testplugins"), dir.join("mico-tests.clap")).unwrap();
+        std::fs::copy(lib("mico_delay"), dir.join("mico-delay.clap")).unwrap();
         Env {
             exe: target.join("debug/mico-fx-host"),
             dir,
@@ -136,6 +143,31 @@ impl Driver {
 
     fn latency(&self) -> usize {
         self.p.latency() as usize
+    }
+
+    /// Runs `blocks` blocks of a constant `value` (both sides); returns the left output.
+    fn run_const(&mut self, fx: &mut Fx, blocks: usize, value: f32) -> Vec<f32> {
+        let mut outs = Vec::new();
+        for _ in 0..blocks {
+            let (mut l, mut r) = ([value; 256], [value; 256]);
+            {
+                let mut chans: [&mut [f32]; 2] = [&mut l, &mut r];
+                let mut b = AudioBlock::new(&mut chans, 256);
+                let ctx = ProcessContext {
+                    frames: 256,
+                    frame_clock: self.clock,
+                    sidechain: None,
+                    routed_sidechain: None,
+                };
+                self.p.process(&mut b, &ctx);
+            }
+            outs.extend_from_slice(&l);
+            self.clock += 256;
+            fx.poll();
+            // real time (256 frames at 48 kHz)
+            std::thread::sleep(Duration::from_micros(5333));
+        }
+        outs
     }
 }
 
@@ -307,4 +339,124 @@ fn a_hanging_plugin_is_killed_and_the_mic_stays_alive() {
     }
     assert!(restarted, "{:?}", fx.info()[0].status);
     fx.shutdown();
+}
+
+#[test]
+fn clap_plugin_state_survives_a_host_crash() {
+    let state = tempfile::tempdir().unwrap();
+    let mut fx = fx();
+    fx.set_plugin_state_dir(state.path().to_path_buf());
+    let id = add(&mut fx, "clap:mico.test.latch");
+    let mut d = Driver::new(&fx);
+    // quiet input only (the ramp of `wait_status` would latch it)
+    let start = Instant::now();
+    while fx
+        .info()
+        .first()
+        .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "not running");
+        d.run_const(&mut fx, 10, 0.2);
+    }
+    let out = d.run_const(&mut fx, 40, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.2, "passes audio before latching");
+    d.run_const(&mut fx, 10, 0.9);
+    let out = d.run_const(&mut fx, 40, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.0, "latched");
+    let file = state.path().join(format!("{id}-clap.state"));
+    let start = Instant::now();
+    while !file.is_file() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "state never saved"
+        );
+        d.run_const(&mut fx, 10, 0.2);
+    }
+
+    let pid = fx.host_pid().expect("a host");
+    // SAFETY: the effects host this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let start = Instant::now();
+    while fx.host_pid().is_none_or(|p| p == pid)
+        || fx
+            .info()
+            .first()
+            .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "host not restarted"
+        );
+        d.run_const(&mut fx, 10, 0.2);
+    }
+    let out = d.run_const(&mut fx, 100, 0.2);
+    assert_eq!(*out.last().unwrap(), 0.0, "still latched after the restart");
+}
+
+#[test]
+fn plugins_follow_the_tempo_set_in_mico() {
+    let mut fx = fx();
+    fx.set_transport(90.0, 4, 4);
+    add(&mut fx, "clap:mico.test.tempo");
+    let mut d = Driver::new(&fx);
+    let start = Instant::now();
+    while fx
+        .info()
+        .first()
+        .is_none_or(|e| e.status != EffectStatus::Running)
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "not running");
+        d.run_const(&mut fx, 10, 0.0);
+    }
+    let out = d.run_const(&mut fx, 60, 0.0);
+    assert!(
+        (out.last().unwrap() - 0.09).abs() < 1e-6,
+        "{}",
+        out.last().unwrap()
+    );
+    // a change reaches the running host
+    fx.set_transport(140.0, 3, 4);
+    let out = d.run_const(&mut fx, 60, 0.0);
+    assert!(
+        (out.last().unwrap() - 0.14).abs() < 1e-6,
+        "{}",
+        out.last().unwrap()
+    );
+}
+
+#[test]
+fn a_delay_plays_out_what_it_holds_after_the_input_falls_silent() {
+    // longer than the second of silence after which an idle lane stops waking the host
+    const DELAY_MS: f32 = 1500.0;
+    let mut fx = fx();
+    let id = add(&mut fx, "clap:site.paoloose.apps.mico.delay");
+    let mut d = Driver::new(&fx);
+    assert!(wait_status(
+        &mut fx,
+        &mut d,
+        |s| *s == EffectStatus::Running,
+        5
+    ));
+    fx.set_param(&id, "Time", DELAY_MS).unwrap();
+    d.run_const(&mut fx, 40, 0.0);
+    assert!(fx.stats(0).wet.load(Ordering::Relaxed), "processed audio");
+
+    // a short burst, then silence for longer than the delay plus the idle second
+    let burst = d.run_const(&mut fx, 20, 0.5);
+    let after = d.run_const(&mut fx, 700, 0.0);
+    let out: Vec<f32> = burst.into_iter().chain(after).collect();
+    let at = (DELAY_MS * 48.0) as usize + d.latency();
+    let heard = out[at..at + 20 * 256]
+        .iter()
+        .filter(|x| (**x - 0.5).abs() < 1e-3);
+    assert!(
+        heard.count() > 19 * 256,
+        "the burst comes out {DELAY_MS} ms later"
+    );
+    assert!(
+        out[..at - 256].iter().all(|x| x.abs() < 1e-6),
+        "and not before"
+    );
+    // then, with nothing left to play, the lane rests
+    assert!(!fx.stats(0).wet.load(Ordering::Relaxed), "idle afterwards");
 }

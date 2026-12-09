@@ -1,15 +1,11 @@
-//! Plugin sections and generic
-//! controls built from each plugin's description (and the Discord-style threshold bar), the
-//! plugin inspector windows, "Test mic" and the plugin picker.
+//! Plugin controls built from each plugin's description (and the Discord-style threshold
+//! bar), shown inside plugin modules and in their own windows, and "Test mic".
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText, Ui, Vec2};
-use mico_ipc::{
-    EffectInfo, EffectStatus, ParamInfo, ParamKind, PluginFormat, PluginList, PluginPick, Request,
-    Widget,
-};
+use mico_ipc::{EffectInfo, EffectStatus, ParamInfo, ParamKind, PluginList, Request, Widget};
 
 use crate::app::MicoApp;
 use crate::{icons::Icon, theme};
@@ -22,10 +18,6 @@ const SEND_EVERY: Duration = Duration::from_millis(30);
 pub struct EffectsState {
     pub effects: Vec<EffectInfo>,
     pub plugins: Option<PluginList>,
-    pub picker_open: bool,
-    pub query: String,
-    format: Option<PluginFormat>,
-    focus_search: bool,
     /// "Test mic" is on (this window holds the mic open).
     pub testing: bool,
     /// Effects whose controls are open in their own window.
@@ -113,81 +105,8 @@ fn status_line(e: &EffectInfo) -> Option<(String, Color32)> {
     }
 }
 
-fn pick_row(
-    ui: &mut Ui,
-    list: &PluginList,
-    pick: &PluginPick,
-    chosen: &mut Option<Request>,
-    install_url: &mut Option<String>,
-) {
-    let installed = list.installed(&pick.reference);
-    ui.push_id(&pick.reference, |ui| {
-        egui::Frame::new()
-            .fill(theme::CONTROL.gamma_multiply(0.6))
-            .corner_radius(8)
-            .inner_margin(egui::Margin::same(9))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| match installed {
-                    Some(plugin) if plugin.unsupported.is_none() => {
-                        if ui
-                            .add(egui::Button::new(&pick.name).right_text("Add"))
-                            .on_hover_text(&pick.reference)
-                            .clicked()
-                        {
-                            *chosen = Some(Request::AddEffect {
-                                plugin: pick.reference.clone(),
-                            });
-                        }
-                        if !pick.presets.is_empty() {
-                            ui.menu_button("Presets", |ui| {
-                                for preset in &pick.presets {
-                                    if ui.button(&preset.name).clicked() {
-                                        *chosen = Some(Request::AddEffectWithPreset {
-                                            plugin: pick.reference.clone(),
-                                            preset: preset.id.clone(),
-                                        });
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    _ => {
-                        ui.label(RichText::new(&pick.name).strong());
-                        if installed.is_none() && !list.scanning && !pick.sources.is_empty() {
-                            ui.menu_button("How to install", |ui| {
-                                for source in &pick.sources {
-                                    if let Some(url) = source.https_url()
-                                        && ui
-                                            .button(&source.label)
-                                            .on_hover_text(url.as_str())
-                                            .clicked()
-                                    {
-                                        *install_url = Some(url.into());
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                    }
-                });
-                ui.label(&pick.description);
-                let detail = format!("{} · tested {}", pick.publisher, pick.tested_version);
-                ui.label(RichText::new(detail).small().color(theme::DIM));
-                if let Some(reason) = installed.and_then(|plugin| plugin.unsupported.as_deref()) {
-                    ui.label(RichText::new(reason).small().color(theme::WARN));
-                } else if installed.is_none() && !list.scanning {
-                    let message = if pick.bundled {
-                        "Install the bundled effect with Mico, then rescan."
-                    } else {
-                        "Rescan after installing."
-                    };
-                    ui.label(RichText::new(message).small().color(theme::DIM));
-                }
-            });
-    });
-}
+/// Above this many controls, a plugin's controls start folded.
+const MANY_PARAMS: usize = 64;
 
 impl MicoApp {
     fn send_param(&mut self, id: &str, key: &str, value: f32, force: bool) {
@@ -270,7 +189,11 @@ impl MicoApp {
                 }
                 (_, kind) => {
                     ui.spacing_mut().slider_width = (ui.available_width() - 90.0).max(60.0);
-                    let mut s = egui::Slider::new(&mut v, p.min..=p.max).trailing_fill(true);
+                    // a typed value may go past the slider's end, up to the real maximum
+                    let end = p.slider_max.unwrap_or(p.max).clamp(p.min, p.max);
+                    let mut s = egui::Slider::new(&mut v, p.min..=end)
+                        .trailing_fill(true)
+                        .clamping(egui::SliderClamping::Never);
                     if kind == ParamKind::Int || kind == ParamKind::Enum {
                         s = s.integer();
                     }
@@ -280,7 +203,27 @@ impl MicoApp {
                     if !p.unit.is_empty() {
                         s = s.suffix(format!(" {}", p.unit));
                     }
-                    let r = ui.add(s);
+                    let editable_time = p.unit == "ms" && kind == ParamKind::Float;
+                    if editable_time {
+                        s = s
+                            .custom_formatter(|value, _| (value as f32).to_string())
+                            .custom_parser(|text| {
+                                let text = text.trim();
+                                let value: f64 = text
+                                    .strip_suffix("ms")
+                                    .unwrap_or(text)
+                                    .trim()
+                                    .parse()
+                                    .ok()?;
+                                value.is_finite().then_some(value)
+                            })
+                            .update_while_editing(false);
+                    }
+                    let mut r = ui.add(s);
+                    if editable_time {
+                        r = r.on_hover_text("Click the value to type a time in milliseconds");
+                    }
+                    v = v.clamp(p.min, p.max);
                     changed = r.changed();
                     release = r.drag_stopped() || (r.changed() && !r.dragged());
                 }
@@ -291,51 +234,6 @@ impl MicoApp {
                 *x = v;
             }
             self.send_param(&id, &p.key, v, release);
-        }
-    }
-
-    /// Opens the plugin picker (adds to the end of the mic path).
-    pub fn open_picker(&mut self) {
-        self.fx.picker_open = true;
-        self.fx.query.clear();
-        self.fx.format = None;
-        self.fx.focus_search = true;
-        self.link.send(Request::ListPlugins);
-    }
-
-    pub(crate) fn set_effect_enabled(&mut self, id: &str, on: bool) {
-        if let Some(e) = self.fx.effects.iter_mut().find(|x| x.id == id) {
-            e.enabled = on;
-        }
-        self.link.send(Request::SetEffectEnabled {
-            effect: id.to_string(),
-            on,
-        });
-    }
-
-    pub(crate) fn remove_effect(&mut self, id: &str) {
-        self.link.send(Request::RemoveEffect {
-            effect: id.to_string(),
-        });
-    }
-
-    /// Where a plugin added from the Workspace goes: the end of the mic path.
-    pub fn add_destination(&self) -> String {
-        if let Some(cable) = &self.patchbay.insert_on {
-            return self.patchbay.destination(cable).map_or_else(
-                || "Cable no longer exists".into(),
-                |name| format!("Insert on {name}"),
-            );
-        }
-        if let Some(destination) = self.patchbay.workspace_destination() {
-            return destination;
-        }
-        match self.fx.effects.last() {
-            Some(e) => format!(
-                "Adds after {}, before Mico Mic",
-                self.section_title(&crate::desktop::SectionId::Plugin(e.id.clone()))
-            ),
-            None => "Effects go on your mic. Instruments play in headphones.".to_string(),
         }
     }
 
@@ -358,11 +256,6 @@ impl MicoApp {
                 on: self.fx.testing,
             });
         }
-    }
-
-    /// A plugin section's body: status, bypass note and the plugin's controls.
-    pub(crate) fn plugin_section(&mut self, ui: &mut Ui, effect: &str) {
-        self.plugin_controls(ui, effect);
     }
 
     pub(crate) fn plugin_controls(&mut self, ui: &mut Ui, effect: &str) {
@@ -393,8 +286,10 @@ impl MicoApp {
                     }
                 }
             };
-            if e.native_editor && !e.params.is_empty() {
-                ui.collapsing("Plugin parameters", rows);
+            // a plugin with hundreds of controls (Vital) keeps them folded; the rest show
+            // them in the module
+            if e.params.len() > MANY_PARAMS {
+                ui.collapsing(format!("Plugin parameters ({})", e.params.len()), rows);
             } else {
                 rows(ui);
             }
@@ -406,24 +301,23 @@ impl MicoApp {
         if !running {
             self.fx.instrument_notes.remove(&effect.id);
         }
-        let graph = self.patchbay.graph();
+        let graph = self.patch.graph();
         let source = graph
             .and_then(|graph| graph.node(&effect.id))
             .is_some_and(|node| node.kind.is_plugin_source());
         let has_vocoder = graph.is_some_and(|graph| {
             graph.links_from(&effect.id).any(|link| {
                 link.to.port == "carrier"
-                    && graph
-                        .node(&link.to.node)
-                        .is_some_and(|node| node.kind == mico_graph::NodeKind::Vocoder)
+                    && graph.node(&link.to.node).is_some_and(|node| {
+                        matches!(node.kind, mico_graph::NodeKind::Vocoder { .. })
+                    })
             })
         });
         if source && !has_vocoder && ui.button("Set up voice vocoder").clicked() {
-            self.patchbay.select_vocoder_for = Some(effect.id.clone());
             self.link.send(Request::AddVoiceVocoder {
                 effect: effect.id.clone(),
             });
-            self.view = crate::shell::View::Routing;
+            self.view = crate::shell::View::Patch;
         }
         ui.add_enabled_ui(running, |ui| {
             ui.horizontal(|ui| {
@@ -479,7 +373,11 @@ impl MicoApp {
     pub(crate) fn inspector_windows(&mut self, ctx: &egui::Context) {
         let open: Vec<String> = self.fx.inspectors.iter().cloned().collect();
         for id in open {
-            let title = self.section_title(&crate::desktop::SectionId::Plugin(id.clone()));
+            let title = self
+                .patch
+                .graph()
+                .and_then(|g| g.node(&id))
+                .map_or_else(|| id.clone(), |n| n.title().to_string());
             let mut close = false;
             let closed = crate::shell::native_window(
                 ctx,
@@ -504,242 +402,5 @@ impl MicoApp {
                 self.fx.inspectors.remove(&id);
             }
         }
-    }
-
-    pub(crate) fn plugin_picker(&mut self, ctx: &egui::Context) {
-        if !self.fx.picker_open {
-            return;
-        }
-        let mut open = true;
-        let mut chosen = None;
-        let mut install_url = None;
-        let destination = self.add_destination();
-        let closed = crate::shell::native_window(
-            ctx,
-            "picker",
-            "Add plugin — Mico",
-            [480.0, 560.0],
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Add plugin").size(17.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if Icon::Close.button(ui, "Close").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                egui::Frame::new()
-                    .fill(theme::ACCENT.gamma_multiply(0.10))
-                    .stroke(egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.4)))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&destination).color(theme::TEXT))
-                            .on_hover_text(
-                                "Choose the plugin to add at this point in the signal path",
-                            );
-                    });
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(Icon::Search.image(ui, theme::DIM, 14.0));
-                    let search = ui.add(
-                        egui::TextEdit::singleline(&mut self.fx.query)
-                            .hint_text("Search plugins")
-                            .desired_width((ui.available_width() - 148.0).max(86.0)),
-                    );
-                    search.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search plugins")
-                    });
-                    if std::mem::take(&mut self.fx.focus_search) {
-                        search.request_focus();
-                    }
-                    egui::ComboBox::from_id_salt("plugin-format")
-                        .selected_text(self.fx.format.map_or("All formats", PluginFormat::label))
-                        .width(87.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.fx.format, None, "All formats");
-                            for format in [
-                                PluginFormat::Clap,
-                                PluginFormat::Lv2,
-                                PluginFormat::Ladspa,
-                                PluginFormat::Vst3,
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.fx.format,
-                                    Some(format),
-                                    format.label(),
-                                );
-                            }
-                        });
-                    if Icon::Redo.button(ui, "Rescan").clicked() {
-                        self.link.send(Request::RescanPlugins);
-                        if let Some(l) = self.fx.plugins.as_mut() {
-                            l.scanning = true;
-                        }
-                    }
-                });
-                let Some(list) = &self.fx.plugins else {
-                    ui.spinner();
-                    return;
-                };
-                if list.scanning {
-                    ui.label(RichText::new("Looking for plugins…").color(theme::DIM));
-                }
-                for (f, why) in &list.unavailable {
-                    ui.label(
-                        RichText::new(format!("{}: {why}", f.to_uppercase())).color(theme::WARN),
-                    );
-                }
-                let q = self.fx.query.to_lowercase();
-                let matches = |text: &str| q.is_empty() || text.to_lowercase().contains(&q);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let pick_refs: HashSet<_> = list
-                        .picks
-                        .iter()
-                        .map(|pick| pick.reference.as_str())
-                        .collect();
-                    let mut shown_picks = false;
-                    for pick in &list.picks {
-                        if self.fx.format.is_some_and(|format| {
-                            pick.reference.split_once(':').map(|(prefix, _)| prefix)
-                                != Some(format.prefix())
-                        }) {
-                            continue;
-                        }
-                        if !matches(&pick.name)
-                            && !matches(&pick.publisher)
-                            && !matches(&pick.reference)
-                            && !list
-                                .installed(&pick.reference)
-                                .is_some_and(|p| matches(&p.name))
-                        {
-                            continue;
-                        }
-                        if !shown_picks {
-                            ui.label(theme::caption("Mico Picks").color(theme::ACCENT));
-                            shown_picks = true;
-                        }
-                        pick_row(ui, list, pick, &mut chosen, &mut install_url);
-                    }
-                    let mut shown_installed = false;
-                    for fmt in [
-                        PluginFormat::Clap,
-                        PluginFormat::Lv2,
-                        PluginFormat::Ladspa,
-                        PluginFormat::Vst3,
-                    ] {
-                        if self.fx.format.is_some_and(|filter| filter != fmt) {
-                            continue;
-                        }
-                        let items: Vec<_> = list
-                            .plugins
-                            .iter()
-                            .filter(|p| p.format == fmt)
-                            .filter(|p| self.patchbay.insert_on.is_none() || p.audio_inputs > 0)
-                            .filter(|p| !pick_refs.contains(p.reference.as_str()))
-                            .filter(|p| matches(&p.name))
-                            .collect();
-                        if items.is_empty() {
-                            continue;
-                        }
-                        if !shown_installed && !list.picks.is_empty() {
-                            ui.add_space(5.0);
-                            ui.label(theme::caption("Other installed plugins"));
-                        }
-                        shown_installed = true;
-                        ui.add_space(4.0);
-                        ui.label(theme::caption(fmt.label()));
-                        for p in items {
-                            match &p.unsupported {
-                                None => {
-                                    let r = ui
-                                        .add(
-                                            egui::Button::new(&p.name).frame(false).right_text(
-                                                RichText::new(&p.vendor).color(theme::DIM),
-                                            ),
-                                        )
-                                        .on_hover_text(if p.note_input && p.audio_inputs == 0 {
-                                            "Add instrument and monitor it in headphones"
-                                        } else {
-                                            &p.reference
-                                        });
-                                    if r.clicked() {
-                                        chosen = Some(Request::AddEffect {
-                                            plugin: p.reference.clone(),
-                                        });
-                                    }
-                                }
-                                Some(why) => {
-                                    ui.label(RichText::new(&p.name).color(theme::DIM))
-                                        .on_hover_text(format!(
-                                            "Mico cannot use this plugin: {why}"
-                                        ));
-                                }
-                            }
-                        }
-                    }
-                    if !shown_picks && !shown_installed && !list.scanning {
-                        ui.label(RichText::new("No matching plugins.").color(theme::DIM));
-                    }
-                });
-            },
-        );
-        if closed {
-            open = false;
-        }
-        if let Some(request) = chosen {
-            if let Some(cable) = self.patchbay.insert_on.take() {
-                let (plugin, preset) = match request {
-                    Request::AddEffect { plugin } => (plugin, None),
-                    Request::AddEffectWithPreset { plugin, preset } => (plugin, Some(preset)),
-                    _ => unreachable!("picker only adds plugins"),
-                };
-                let list = self.fx.plugins.as_ref();
-                let name = list
-                    .and_then(|l| l.installed(&plugin))
-                    .map_or(plugin.as_str(), |p| &p.name)
-                    .to_owned();
-                let params = preset
-                    .as_ref()
-                    .and_then(|preset| {
-                        list?
-                            .picks
-                            .iter()
-                            .find(|p| p.reference == plugin)?
-                            .presets
-                            .iter()
-                            .find(|p| &p.id == preset)
-                    })
-                    .map(|p| p.values.clone())
-                    .unwrap_or_default();
-                let sidechain = list
-                    .and_then(|l| l.installed(&plugin))
-                    .is_some_and(|info| info.sidechain_inputs > 0);
-                if let Err(e) = self
-                    .patchbay
-                    .insert(&cable, plugin, sidechain, &name, params)
-                {
-                    self.toast(e);
-                }
-            } else {
-                self.link.send(request);
-            }
-            open = false;
-        }
-        if !open {
-            self.patchbay.insert_on = None;
-        }
-        if let Some(url) = install_url {
-            match std::process::Command::new("xdg-open").arg(url).spawn() {
-                Ok(mut browser) => {
-                    std::thread::spawn(move || {
-                        let _ = browser.wait();
-                    });
-                }
-                Err(e) => self.toast(format!("Could not open the browser: {e}")),
-            }
-        }
-        self.fx.picker_open = open;
     }
 }
