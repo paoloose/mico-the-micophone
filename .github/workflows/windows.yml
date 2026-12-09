@@ -1,13 +1,15 @@
 name: Windows
 
-# Mico on Windows. Today: the proof that Mico Mic works through usbip-win2 (a USB audio
-# device Mico serves over USB/IP, attached by Microsoft-signed drivers); see
-# docs/adr/0003-windows-virtual-mic.md.
+# Mico on Windows: the workspace's lints and tests on Windows, and the proof that Mico Mic
+# works through usbip-win2 (a USB audio device Mico serves over USB/IP, attached by
+# Microsoft-signed drivers; see docs/adr/0003-windows-virtual-mic.md).
 
 on:
   push:
     paths:
-      - 'crates/mico-usbip-mic/**'
+      - 'crates/**'
+      - 'plugins/**'
+      - 'Cargo.lock'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
@@ -19,6 +21,18 @@ env:
   USBIP_SHA256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
 
 jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace
+
   proof:
     runs-on: windows-2025
     timeout-minutes: 30
