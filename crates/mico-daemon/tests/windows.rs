@@ -11,17 +11,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use mico_backend_wasapi::{AppOutputPolicy, OutputOverrides};
 use mico_graph::{CALL, Graph, Link, Node, NodeKind};
 use mico_ipc::{Client, GraphInfo, Request, Response};
 use mico_testkit::signal::{glitches, sine, tone_db, tone_span};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, IAudioCaptureClient,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, EDataFlow, IAudioCaptureClient,
     IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture,
+    eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
 };
 
 const CLIP_HZ: f32 = 880.0;
@@ -51,6 +54,24 @@ struct Daemon {
     socket: PathBuf,
     /// Its home, kept until the log is read (dropped after the fields above).
     home: tempfile::TempDir,
+    _com: Com,
+}
+
+struct Com;
+
+impl Com {
+    fn init() -> Self {
+        // SAFETY: the test runs its Windows audio calls on this thread.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.unwrap();
+        Self
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        // SAFETY: balances the successful initialization on the test thread.
+        unsafe { CoUninitialize() };
+    }
 }
 
 impl Daemon {
@@ -98,13 +119,12 @@ impl Drop for Daemon {
     }
 }
 
-fn mico_mic() -> IMMDevice {
+fn endpoint(flow: EDataFlow, name_fragment: &str) -> Option<IMMDevice> {
     // SAFETY: COM calls on this thread's apartment; results checked.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let e: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
-        let all = e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).unwrap();
+        let all = e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE).unwrap();
         for i in 0..all.GetCount().unwrap() {
             let d = all.Item(i).unwrap();
             let name = d
@@ -113,11 +133,22 @@ fn mico_mic() -> IMMDevice {
                 .GetValue(&PKEY_Device_FriendlyName)
                 .unwrap()
                 .to_string();
-            if name.contains("Mico Mic") {
-                return d;
+            if name.contains(name_fragment) {
+                return Some(d);
             }
         }
-        panic!("no Mico Mic endpoint");
+        None
+    }
+}
+
+fn mico_sink_id() -> Option<String> {
+    let device = endpoint(eRender, "(Mico)")?;
+    // SAFETY: Windows allocates the endpoint identifier and transfers ownership to us.
+    unsafe {
+        let id = device.GetId().ok()?;
+        let value = id.to_string().ok();
+        CoTaskMemFree(Some(id.0.cast()));
+        value
     }
 }
 
@@ -129,7 +160,9 @@ fn record(secs: f32, during: impl FnOnce()) -> Vec<f32> {
 
 /// [`record`], or why recording stopped (the endpoint went away).
 fn try_record(secs: f32, during: impl FnOnce()) -> windows::core::Result<Vec<f32>> {
-    let d = mico_mic();
+    let d = endpoint(eCapture, "Mico Mic").ok_or_else(|| {
+        windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "no Mico Mic endpoint")
+    })?;
     let fmt = WAVEFORMATEX {
         wFormatTag: 3,
         nChannels: 2,
@@ -199,6 +232,7 @@ fn status(c: &mut Client) -> mico_ipc::Status {
 
 /// Starts the real daemon in a fresh home and connects to it.
 fn start() -> (Daemon, Client) {
+    let com = Com::init();
     let bin = mico_testkit::bins::mico_bin_dir();
     let home = tempfile::tempdir().unwrap();
     // as in the Linux tests: no microphone or headphones, clips at their own level
@@ -221,10 +255,19 @@ fn start() -> (Daemon, Client) {
         log: home.path().join("state/micod.log"),
         socket: home.path().join("run/micod.sock"),
         home,
+        _com: com,
     };
     let mut c = connect(&daemon.socket, Duration::from_secs(120));
     let s = status(&mut c);
     assert_eq!(s.backend, "wasapi", "{s:?}");
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            status(&mut c).virtual_mic_available == Some(true)
+                && endpoint(eCapture, "Mico Mic").is_some()
+        }),
+        "Mico Mic did not become available\n{}",
+        daemon.log()
+    );
     (daemon, c)
 }
 
@@ -331,6 +374,48 @@ fn a_clip_reaches_an_app_recording_mico_mic() {
 }
 
 #[test]
+fn a_detached_usb_microphone_is_reported_and_reattached() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (daemon, mut c) = start();
+    let usbip = std::env::var_os("MICO_USBIP")
+        .unwrap_or_else(|| r"C:\Program Files\USBip\usbip.exe".into());
+    let port = std::env::var("MICO_USBIP_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(3240);
+    let list = Command::new(&usbip).arg("port").output().unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let active = mico_backend_wasapi::plan::ports_of(&String::from_utf8_lossy(&list.stdout), port);
+    let [port] = active.as_slice() else {
+        panic!("expected one Mico USB port: {list:?}");
+    };
+    let detached = Command::new(&usbip)
+        .args(["detach", "-p", port])
+        .output()
+        .unwrap();
+    assert!(detached.status.success(), "{detached:?}");
+    assert!(
+        wait_until(Duration::from_secs(8), || status(&mut c)
+            .virtual_mic_available
+            == Some(false)),
+        "Mico did not report the missing endpoint\n{}",
+        daemon.log()
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            status(&mut c).virtual_mic_available == Some(true)
+                && endpoint(eCapture, "Mico Mic").is_some()
+        }),
+        "Mico did not recover its endpoint\n{}",
+        daemon.log()
+    );
+    shut_down(daemon, c);
+}
+
+#[test]
 fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
     if !enabled() {
         return;
@@ -359,6 +444,7 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
             let _ = self.0.wait();
         }
     }
+    let player_pid = player.id();
     let _player = Kill(&mut player);
 
     let mut application = None;
@@ -374,6 +460,32 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
         routing(&mut c).applications,
         daemon.log()
     );
+    let policy = AppOutputPolicy::open().expect("Windows audio policy");
+    let before = policy
+        .get(player_pid)
+        .expect("read the player's initial output");
+    let sink = OutputOverrides::both(&mico_sink_id().expect("Mico's silent speaker"));
+    assert_ne!(
+        before, sink,
+        "the player started with a stale Mico override"
+    );
+    struct Restore<'a> {
+        policy: &'a AppOutputPolicy,
+        pid: u32,
+        before: &'a OutputOverrides,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            if self.policy.get(self.pid).ok().as_ref() != Some(self.before) {
+                let _ = self.policy.set(self.pid, self.before);
+            }
+        }
+    }
+    let _restore = Restore {
+        policy: &policy,
+        pid: player_pid,
+        before: &before,
+    };
     let mut graph = routing(&mut c).graph;
     graph.nodes.push(Node::new(
         "player",
@@ -409,9 +521,11 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
     );
     eprintln!("the app in Mico Mic: {level:.1} dBFS (played at {APP_DB})");
     assert!(
-        wait_until(Duration::from_secs(5), || daemon
-            .log()
-            .contains("playing only to Mico")),
+        wait_until(Duration::from_secs(5), || policy
+            .get(player_pid)
+            .ok()
+            .as_ref()
+            == Some(&sink)),
         "the app was not moved to Mico App Sink\n{}",
         daemon.log()
     );
@@ -423,9 +537,11 @@ fn an_application_reaches_mico_mic_and_only_to_mico_moves_it() {
     }
     apply(&mut c, graph);
     assert!(
-        wait_until(Duration::from_secs(5), || daemon
-            .log()
-            .contains("plays to its usual output again")),
+        wait_until(Duration::from_secs(5), || policy
+            .get(player_pid)
+            .ok()
+            .as_ref()
+            == Some(&before)),
         "the app was not moved back\n{}",
         daemon.log()
     );

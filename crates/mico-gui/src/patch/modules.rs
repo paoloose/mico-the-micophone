@@ -808,6 +808,9 @@ impl MicoApp {
                 let apps = self.consumers();
                 ui.horizontal(|ui| {
                     let (dot, text) = match apps {
+                        _ if self.virtual_mic_unavailable() => {
+                            (theme::WARN, "Unavailable in Windows".to_string())
+                        }
                         0 => (theme::DIM, "No app is listening".to_string()),
                         1 => (theme::LIVE, "On air · 1 app".to_string()),
                         n => (theme::LIVE, format!("On air · {n} apps")),

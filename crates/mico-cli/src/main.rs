@@ -332,10 +332,14 @@ fn print_clips(clips: &[ClipInfo]) {
 }
 
 fn print_status(s: &Status) {
-    println!(
-        "Virtual mic:  {}  ({} app(s) using it)",
-        s.virtual_mic, s.consumers
-    );
+    if s.virtual_mic_available == Some(false) {
+        println!("Virtual mic:  {}  (unavailable)", s.virtual_mic);
+    } else {
+        println!(
+            "Virtual mic:  {}  ({} app(s) using it)",
+            s.virtual_mic, s.consumers
+        );
+    }
     println!(
         "Microphone:   {}{}",
         s.mic

@@ -32,3 +32,9 @@ mod usb;
 
 #[cfg(windows)]
 pub use backend::WasapiBackend;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use ledger::OutputOverrides;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use policy::Policy as AppOutputPolicy;

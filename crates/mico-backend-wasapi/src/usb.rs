@@ -1,8 +1,8 @@
 //! Mico Mic's USB device: served over USB/IP on this machine, attached by usbip-win2.
 //!
-//! The device takes its audio from the Mico Mic feed the engine fills. Attaching is done once
-//! at start (after detaching what a crashed daemon may have left attached); when the daemon
-//! ends, its connection closes and Windows removes the device.
+//! The device takes its audio from the Mico Mic feed the engine fills. The backend attaches
+//! it at start and retries if the driver drops its connection. When the daemon ends, the
+//! connection closes and Windows removes the device.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -72,8 +72,14 @@ impl MicoDevice {
                 format!("cannot serve Mico Mic on port {port} (is another Mico running?): {e}")
             })?;
         let device = Self { server, port };
-        device.detach_stale();
-        usbip(&[
+        device.attach()?;
+        Ok(device)
+    }
+
+    pub fn attach(&self) -> Result<(), String> {
+        self.detach_stale();
+        let port = self.port;
+        let result = usbip(&[
             "attach",
             "-r",
             "127.0.0.1",
@@ -81,10 +87,14 @@ impl MicoDevice {
             &port.to_string(),
             "-b",
             BUSID,
-        ])
-        .or_else(|_| usbip(&["attach", "-r", "127.0.0.1", "-b", BUSID]))?;
+        ]);
+        if port == DEFAULT_PORT {
+            result.or_else(|_| usbip(&["attach", "-r", "127.0.0.1", "-b", BUSID]))?;
+        } else {
+            result?;
+        }
         tracing::info!(port, "Mico Mic attached through usbip-win2");
-        Ok(device)
+        Ok(())
     }
 
     /// Detaches Mico's device where a daemon that did not end cleanly left it.

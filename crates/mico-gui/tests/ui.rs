@@ -74,6 +74,7 @@ fn status(consumers: u32, warnings: Vec<String>) -> Status {
         server: "PipeWire 1.6.9".into(),
         virtual_mic: "Mico Mic".into(),
         virtual_mic_node: "mico_mic".into(),
+        virtual_mic_available: None,
         mic: Some(dev(
             "alsa_input.snowball",
             "Blue Snowball",

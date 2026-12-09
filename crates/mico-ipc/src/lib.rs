@@ -514,6 +514,9 @@ pub struct Status {
     /// Name other apps show.
     pub virtual_mic: String,
     pub virtual_mic_node: String,
+    /// Endpoint availability when the backend reports it independently of the audio server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_mic_available: Option<bool>,
     /// The real microphone in use (None = none available).
     pub mic: Option<Device>,
     /// The monitor output in use.
