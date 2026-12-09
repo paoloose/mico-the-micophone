@@ -103,6 +103,20 @@ struct State {
     idle_tick: Option<TickSide>,
     running: Option<(Running, Aggregate, mico_backend::MicChannelMode)>,
     reported: Reported,
+    /// Applications being captured, by source key.
+    captures: std::collections::BTreeMap<String, AppCapture>,
+    reported_apps: Option<Vec<mico_backend::Application>>,
+    /// Numbers the capture aggregates apart.
+    next_capture: u32,
+    warned_no_taps: bool,
+}
+
+/// One captured application: what its tap holds, and the engine feed it fills.
+struct AppCapture {
+    capture: crate::taps::Capture,
+    slot: usize,
+    objects: Vec<u32>,
+    muted: bool,
 }
 
 impl State {
@@ -204,13 +218,14 @@ impl State {
             BackendRequest::SetMonitor(s) => self.cfg.monitor = s,
             BackendRequest::SetMicChannelMode(m) => self.cfg.mic_channel_mode = m,
             BackendRequest::SetMicOpen(o) => self.cfg.mic_open = o,
-            BackendRequest::SetApplications(apps, _exclusive) => {
-                if !apps.is_empty() {
-                    tracing::warn!("application capture is not available on macOS yet");
-                }
+            BackendRequest::SetApplications(apps, exclusive) => {
                 self.cfg.application_sources = apps;
+                self.cfg.exclusive_applications = exclusive;
             }
-            BackendRequest::Refresh => self.reported = Reported::default(),
+            BackendRequest::Refresh => {
+                self.reported = Reported::default();
+                self.reported_apps = None;
+            }
             BackendRequest::Shutdown => {}
         }
     }
@@ -230,6 +245,93 @@ impl State {
                 tracing::error!(error = %e, "Mico Mic is unavailable");
             }
         }
+        self.reconcile_applications();
+    }
+
+    /// Lists the apps playing audio and keeps one tap per application source: rebuilt when
+    /// the app's processes or "Only to Mico" change, removed when the source goes.
+    fn reconcile_applications(&mut self) {
+        if !crate::taps::available() {
+            if !self.cfg.application_sources.is_empty() && !self.warned_no_taps {
+                self.warned_no_taps = true;
+                tracing::warn!("capturing applications needs macOS 14.2 or later");
+            }
+            return;
+        }
+        let processes = crate::taps::processes();
+        let apps = mico_backend::apps::applications(&processes);
+        if self.reported_apps.as_ref() != Some(&apps) {
+            self.reported_apps = Some(apps.clone());
+            self.emit(BackendEvent::Applications(apps));
+        }
+        let wanted: std::collections::BTreeMap<String, (Vec<u32>, bool, String)> = self
+            .cfg
+            .application_sources
+            .iter()
+            .filter_map(|source| {
+                let objects = mico_backend::apps::objects_of(&processes, source);
+                let key = source.source_key();
+                let muted = self.cfg.exclusive_applications.contains(&key);
+                (!objects.is_empty()).then(|| (key, (objects, muted, source.name.clone())))
+            })
+            .collect();
+        // drop what changed or went away (the next poll builds the new one)
+        let stale: Vec<String> = self
+            .captures
+            .iter()
+            .filter(|(key, c)| {
+                wanted
+                    .get(*key)
+                    .is_none_or(|(objects, muted, _)| *objects != c.objects || *muted != c.muted)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            if let Some(c) = self.captures.remove(&key) {
+                drop(c.capture);
+                self.tick_ctl.clear_application_feed(c.slot);
+            }
+        }
+        for (key, (objects, muted, name)) in wanted {
+            if self.captures.contains_key(&key) {
+                continue;
+            }
+            let Some(slot) = (0..mico_backend::rt::MAX_APPLICATION_STREAMS)
+                .find(|s| !self.captures.values().any(|c| c.slot == *s))
+            else {
+                break;
+            };
+            let Some(feed) = self.tick_ctl.new_application_feed(slot, key.clone()) else {
+                break;
+            };
+            self.next_capture += 1;
+            match crate::taps::Capture::start(&objects, muted, &name, feed, self.next_capture) {
+                Ok(capture) => {
+                    tracing::info!(app = %name, muted, "capturing application");
+                    self.captures.insert(
+                        key,
+                        AppCapture {
+                            capture,
+                            slot,
+                            objects,
+                            muted,
+                        },
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, app = %name, "cannot capture application");
+                    self.tick_ctl.clear_application_feed(slot);
+                }
+            }
+        }
+    }
+
+    /// Stops every application capture.
+    fn clear_applications(&mut self) {
+        for (_, c) in std::mem::take(&mut self.captures) {
+            drop(c.capture);
+            self.tick_ctl.clear_application_feed(c.slot);
+        }
     }
 }
 
@@ -248,6 +350,10 @@ fn run(
         idle_tick: Some(tick),
         running: None,
         reported: Reported::default(),
+        captures: Default::default(),
+        reported_apps: None,
+        next_capture: 0,
+        warned_no_taps: false,
     };
 
     crate::hal::claim_driver();
@@ -284,6 +390,7 @@ fn run(
             next_poll = Instant::now() + POLL;
         }
     }
+    state.clear_applications();
     state.halt();
     state.tick_ctl.collect();
     Ok(())

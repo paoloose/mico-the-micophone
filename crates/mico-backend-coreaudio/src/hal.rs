@@ -55,7 +55,7 @@ impl std::fmt::Display for Status {
     }
 }
 
-fn check(status: i32) -> Result<(), Status> {
+pub(crate) fn check(status: i32) -> Result<(), Status> {
     if status == 0 {
         Ok(())
     } else {
@@ -74,11 +74,11 @@ fn address(
     }
 }
 
-const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
-const GLOBAL: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal;
+pub(crate) const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
+pub(crate) const GLOBAL: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal;
 
 /// Reads a plain-data property.
-fn get<T: Copy + Default>(
+pub(crate) fn get<T: Copy + Default>(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope,
@@ -206,7 +206,7 @@ fn transport(device: AudioObjectID) -> Transport {
 }
 
 /// Reads a property holding an array of AudioObjectIDs.
-fn get_ids(
+pub(crate) fn get_ids(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope,
@@ -307,7 +307,7 @@ pub fn claim_driver() {
     }
 }
 
-fn cf_key(key: &CStr) -> CFRetained<CFString> {
+pub(crate) fn cf_key(key: &CStr) -> CFRetained<CFString> {
     CFString::from_str(key.to_str().expect("ASCII key"))
 }
 
@@ -482,7 +482,7 @@ impl IoState {
 
 /// # Safety
 /// `list` must be a valid AudioBufferList with `mNumberBuffers` inline buffers.
-unsafe fn buffers(list: &AudioBufferList) -> &[AudioBuffer] {
+pub(crate) unsafe fn buffers(list: &AudioBufferList) -> &[AudioBuffer] {
     // SAFETY: per the contract.
     unsafe {
         std::slice::from_raw_parts(
@@ -506,7 +506,7 @@ unsafe fn buffers_mut(list: &mut AudioBufferList) -> &mut [AudioBuffer] {
 
 /// # Safety
 /// `b.mData` must hold `b.mDataByteSize` bytes of f32 samples (or be null).
-unsafe fn samples(b: &AudioBuffer) -> &[f32] {
+pub(crate) unsafe fn samples(b: &AudioBuffer) -> &[f32] {
     if b.mData.is_null() {
         return &[];
     }

@@ -14,6 +14,8 @@ pub mod plan;
 mod backend;
 #[cfg(target_os = "macos")]
 mod hal;
+#[cfg(target_os = "macos")]
+mod taps;
 
 #[cfg(target_os = "macos")]
 pub use backend::CoreAudioBackend;
