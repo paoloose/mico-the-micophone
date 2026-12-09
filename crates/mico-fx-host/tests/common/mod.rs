@@ -41,5 +41,9 @@ pub fn lv2_bundle_src() -> PathBuf {
 
 /// The Input Sensitivity plugin library (built by [`testplugins`]).
 pub fn input_sensitivity() -> PathBuf {
-    testplugins().with_file_name("libmico_input_sensitivity.so")
+    testplugins().with_file_name(format!(
+        "{}mico_input_sensitivity{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ))
 }
