@@ -145,7 +145,7 @@ fn a_wrong_bus_id_is_refused() {
 fn the_host_reads_the_descriptors_and_opens_the_mic() {
     let server = start();
     let mut h = Host::attach(&server);
-    assert!(server.status().connected.load(Ordering::Relaxed));
+    assert!(server.status().connected.load(Ordering::Acquire));
     let (status, dev) = h.control([0x80, 6, 0, 1, 0, 0, 18, 0]);
     assert_eq!((status, dev.len()), (0, 18));
     let (_, head) = h.control([0x80, 6, 0, 2, 0, 0, 9, 0]);
@@ -281,9 +281,10 @@ fn a_detached_host_can_attach_again() {
         assert!(server.status().mic_open.load(Ordering::Relaxed));
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    while server.status().connected.load(Ordering::Relaxed) && Instant::now() < deadline {
+    while server.status().connected.load(Ordering::Acquire) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(!server.status().connected.load(Ordering::Acquire));
     assert!(!server.status().mic_open.load(Ordering::Relaxed));
     let mut h = Host::attach(&server);
     assert_eq!(h.control([0x80, 6, 0, 1, 0, 0, 18, 0]).0, 0);

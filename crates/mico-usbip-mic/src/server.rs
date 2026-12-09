@@ -191,8 +191,10 @@ fn serve(mut conn: TcpStream, source: &SharedSource, status: &Arc<Status>) -> io
             }
             let mut v = OpHeader::reply(OP_REP_IMPORT, 0);
             v.extend(record.encode(false));
+            // The host can act on the successful import as soon as it receives this reply.
+            // Publish the attachment first. The accept loop resets it if the write fails.
+            status.connected.store(true, Ordering::Release);
             conn.write_all(&v)?;
-            status.connected.store(true, Ordering::Relaxed);
             urbs(conn, source.clone(), status.clone())
         }
         _ => Ok(()),

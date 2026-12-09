@@ -271,7 +271,7 @@ impl State {
         if endpoints_changed {
             self.snapshot = crate::devices::snapshot(&self.enumerator);
         }
-        let attached = self.device.status().connected.load(Ordering::Relaxed);
+        let attached = self.device.status().connected.load(Ordering::Acquire);
         let mut consumers = if attached {
             self.snapshot.own(Flow::Capture).map_or(0, |mic| {
                 crate::devices::recording(&self.enumerator, &mic.id)
