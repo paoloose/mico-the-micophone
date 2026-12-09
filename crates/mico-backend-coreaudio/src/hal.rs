@@ -100,7 +100,7 @@ pub(crate) fn get<T: Copy + Default>(
     Ok(value)
 }
 
-fn set<T: Copy>(
+pub(crate) fn set<T: Copy>(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope,
