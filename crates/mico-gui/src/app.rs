@@ -346,6 +346,12 @@ impl MicoApp {
         self.status.as_ref().map_or(0, |s| s.consumers)
     }
 
+    pub(crate) fn virtual_mic_unavailable(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.virtual_mic_available == Some(false))
+    }
+
     /// Turns Mico off; the window keeps showing the "off" screen.
     pub fn power_off(&mut self) {
         self.link.set_power(false);

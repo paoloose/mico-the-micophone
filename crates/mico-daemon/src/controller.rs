@@ -76,6 +76,7 @@ pub struct Controller {
     restart_at: Option<Instant>,
     backoff: Duration,
     server: String,
+    virtual_mic_available: Option<bool>,
     clients: HashMap<ClientId, Client>,
     devices: Vec<DeviceInfo>,
     applications: Vec<mico_backend::Application>,
@@ -292,6 +293,8 @@ impl Controller {
         );
         let managed_revision = mico_config::plugins::revision(&opts.paths.plugins_dir);
         let (engine, rt) = new_engine(Self::engine_config(&config));
+        let virtual_mic_available =
+            (opts.backend == mico_backend::BackendKind::Wasapi).then_some(false);
         let mut c = Self {
             opts,
             start,
@@ -304,6 +307,7 @@ impl Controller {
             restart_at: None,
             backoff: Duration::from_millis(500),
             server: String::new(),
+            virtual_mic_available,
             clients: HashMap::new(),
             devices: Vec::new(),
             applications: Vec::new(),
@@ -512,6 +516,10 @@ impl Controller {
             if let Some(b) = self.backend.take() {
                 b.shutdown();
             }
+            if let Some(available) = &mut self.virtual_mic_available {
+                *available = false;
+                self.consumers = 0;
+            }
             self.restart_at = Some(Instant::now() + self.backoff);
             self.state_dirty = true;
         }
@@ -553,6 +561,12 @@ impl Controller {
     fn backend_event(&mut self, e: BackendEvent) {
         match e {
             BackendEvent::Ready { server } => self.server = server,
+            BackendEvent::VirtualMicAvailable(available) => {
+                self.virtual_mic_available = Some(available);
+                if !available {
+                    self.consumers = 0;
+                }
+            }
             BackendEvent::Devices(d) => {
                 self.devices = d;
                 self.broadcast(
@@ -587,6 +601,10 @@ impl Controller {
             }
             BackendEvent::Consumers(n) => self.consumers = n,
             BackendEvent::Disconnected { reason } => {
+                if let Some(available) = &mut self.virtual_mic_available {
+                    *available = false;
+                    self.consumers = 0;
+                }
                 self.applications.clear();
                 self.broadcast(
                     Topic::State,
@@ -1140,6 +1158,12 @@ impl Controller {
         if self.backend.is_none() {
             w.push("Not connected to the sound server; retrying.".into());
         }
+        if self.virtual_mic_available == Some(false) {
+            w.push(format!(
+                "{}. Check Windows Sound settings and usbip-win2.",
+                self.virtual_mic_unavailable()
+            ));
+        }
         if self.mic.is_none() && self.config.audio.mic != "none" {
             w.push(match self.config.audio.mic.as_str() {
                 "default" => "No microphone found.".to_string(),
@@ -1161,6 +1185,7 @@ impl Controller {
             server: self.server.clone(),
             virtual_mic: self.config.audio.virtual_mic_name.clone(),
             virtual_mic_node: BackendConfig::default().node_name,
+            virtual_mic_available: self.virtual_mic_available,
             mic: self.mic.as_ref().map(device),
             monitor: self.monitor.as_ref().map(device),
             mic_muted: r.muted(MuteTarget::Mic),
@@ -1206,14 +1231,18 @@ impl Controller {
         let running = self.backend.as_ref().is_some_and(|b| !b.is_finished());
         if running {
             add("ok", "Sound server", format!("connected ({})", self.server));
-            add(
-                "ok",
-                "Virtual microphone",
-                format!(
-                    "'{}' exists; {} app(s) using it",
-                    self.config.audio.virtual_mic_name, self.consumers
-                ),
-            );
+            if self.virtual_mic_available == Some(false) {
+                add("fail", "Virtual microphone", self.virtual_mic_unavailable());
+            } else {
+                add(
+                    "ok",
+                    "Virtual microphone",
+                    format!(
+                        "'{}' exists; {} app(s) using it",
+                        self.config.audio.virtual_mic_name, self.consumers
+                    ),
+                );
+            }
         } else {
             add(
                 "fail",
@@ -1336,6 +1365,13 @@ impl Controller {
             }
         }
         v
+    }
+
+    fn virtual_mic_unavailable(&self) -> String {
+        format!(
+            "Windows has no active '{}' endpoint",
+            self.config.audio.virtual_mic_name
+        )
     }
 
     fn fx_doctor(&self) -> serde_json::Value {

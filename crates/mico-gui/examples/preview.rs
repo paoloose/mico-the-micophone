@@ -6,7 +6,8 @@
 //! views), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `player` (a Player with a
 //! playlist), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
-//! plugin in its own window), `editor` (pad editor). Combine them with commas, e.g.
+//! plugin in its own window), `editor` (pad editor), `missingmic` (Windows endpoint unavailable).
+//! Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
 //! instances with different thresholds (the second bypassed). Edits on the Patch apply to a
 //! fake daemon in memory; nothing here touches the sound server.
@@ -194,6 +195,7 @@ impl Fake {
             server: "PipeWire 1.4.2".into(),
             virtual_mic: "Mico Mic".into(),
             virtual_mic_node: "mico_mic".into(),
+            virtual_mic_available: self.has("missingmic").then_some(false),
             mic: Some(dev("snowball", "Blue Snowball Mono", "source", "alsa")),
             monitor: Some(dev("hdmi", "HDMI / DisplayPort", "sink", "alsa")),
             mic_muted: self.has("muted"),

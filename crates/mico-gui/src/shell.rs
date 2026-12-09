@@ -134,6 +134,9 @@ impl MicoApp {
     /// The footer: a quiet, clickable status (opens Session details), messages, Turn off.
     pub(crate) fn footer(&mut self, ui: &mut Ui) {
         let (word, lamp) = match self.link.state() {
+            LinkState::Connected { .. } if self.virtual_mic_unavailable() => {
+                ("Mico Mic unavailable".to_string(), theme::WARN)
+            }
             LinkState::Connected { .. } => match self.consumers() {
                 0 => ("Ready".to_string(), theme::OK),
                 _ => ("On air".to_string(), theme::LIVE),

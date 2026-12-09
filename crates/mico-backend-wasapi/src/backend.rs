@@ -28,9 +28,8 @@ use crate::usb::MicoDevice;
 const POLL: Duration = Duration::from_millis(500);
 /// How often returned ring halves are freed.
 const TICK: Duration = Duration::from_millis(50);
-/// How long Windows may take to make Mico Mic's endpoints after attaching (the first time it
-/// installs the device).
-const ENDPOINTS_WAIT: Duration = Duration::from_secs(60);
+/// Let the driver reattach after a USB interruption before retrying ourselves.
+const ATTACH_RETRY: Duration = Duration::from_secs(5);
 
 /// Handle to a running WASAPI backend thread.
 pub struct WasapiBackend {
@@ -101,6 +100,7 @@ impl Drop for WasapiBackend {
 /// What was last reported, so events go out on changes only.
 #[derive(Default)]
 struct Reported {
+    virtual_mic: Option<bool>,
     devices: Option<Vec<DeviceInfo>>,
     consumers: Option<u32>,
     mic: Option<Option<String>>,
@@ -130,7 +130,7 @@ struct State {
     monitor: Option<Running<String>>,
     reported: Reported,
     enumerator: windows::Win32::Media::Audio::IMMDeviceEnumerator,
-    warned_no_endpoints: bool,
+    next_attach: Instant,
     /// Applications being captured, by source key.
     captures: BTreeMap<String, AppCapture>,
     reported_apps: Option<Vec<mico_backend::Application>>,
@@ -263,20 +263,34 @@ impl State {
     /// Reads the endpoints and makes the streams match.
     fn reconcile(&mut self) {
         let mut snap = crate::devices::snapshot(&self.enumerator);
+        let attached = self.device.status().connected.load(Ordering::Relaxed);
         // the device knows at once when an app opens Mico Mic; Windows' sessions say how many
-        if snap.consumers == 0 && self.device.status().mic_open.load(Ordering::Relaxed) {
+        if !attached {
+            snap.consumers = 0;
+        } else if snap.consumers == 0 && self.device.status().mic_open.load(Ordering::Relaxed) {
             snap.consumers = 1;
         }
         let plan = decide(&self.cfg, &snap);
-        if plan.mico_mic.is_none() && !self.warned_no_endpoints {
-            self.warned_no_endpoints = true;
-            tracing::warn!("Windows has not made Mico Mic's endpoints yet");
+        let available = attached && plan.mico_mic.is_some();
+        if self.reported.virtual_mic != Some(available) {
+            self.reported.virtual_mic = Some(available);
+            self.emit(BackendEvent::VirtualMicAvailable(available));
         }
-        self.report(&plan, snap.consumers);
+        self.report(&plan, if available { snap.consumers } else { 0 });
         self.apply_mic(&plan);
         self.apply_monitor(&plan);
-        self.app_sink = plan.app_sink.clone();
+        self.app_sink = plan.app_sink.filter(|_| available);
         self.reconcile_applications();
+
+        let now = Instant::now();
+        if attached {
+            self.next_attach = now + ATTACH_RETRY;
+        } else if now >= self.next_attach {
+            if let Err(error) = self.device.attach() {
+                tracing::warn!(%error, "cannot reattach Mico Mic");
+            }
+            self.next_attach = Instant::now() + ATTACH_RETRY;
+        }
     }
 
     /// Lists the apps playing audio, keeps one process-loopback capture per application
@@ -341,7 +355,7 @@ impl State {
                     );
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, app = %name, "cannot capture application (needs Windows 10 build 20348 or later)");
+                    tracing::warn!(error = %e, app = %name, "cannot capture application (requires Windows build 20348 or later)");
                     self.tick_ctl.clear_application_feed(slot);
                 }
             }
@@ -504,29 +518,19 @@ fn run(
         monitor: None,
         reported: Reported::default(),
         enumerator,
-        warned_no_endpoints: false,
+        next_attach: Instant::now() + ATTACH_RETRY,
         captures: BTreeMap::new(),
         reported_apps: None,
         names: HashMap::new(),
         app_sink: None,
         routing_policy,
     };
-    // Windows makes the endpoints a moment after attaching (longer the first time)
-    let deadline = Instant::now() + ENDPOINTS_WAIT;
-    while crate::devices::snapshot(&state.enumerator)
-        .own(crate::plan::Flow::Capture)
-        .is_none()
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    state.reconcile();
     let _ = ready.send(Ok(()));
     state.emit(BackendEvent::Ready {
         server: "Windows Audio".into(),
     });
 
-    let mut next_poll = Instant::now() + POLL;
+    let mut next_poll = Instant::now();
     loop {
         match rx.recv_timeout(TICK) {
             Ok(BackendRequest::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,

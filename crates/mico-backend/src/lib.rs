@@ -165,10 +165,12 @@ pub const PID_PROP: &str = "mico.pid";
 /// Notifications from a backend to the daemon.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
-    /// Connected; the virtual mic exists.
+    /// Connected to the audio server.
     Ready {
         server: String,
     },
+    /// The virtual endpoint appeared or disappeared independently of the audio server.
+    VirtualMicAvailable(bool),
     /// The device list changed.
     Devices(Vec<DeviceInfo>),
     Applications(Vec<Application>),
