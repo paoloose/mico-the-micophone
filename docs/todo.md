@@ -88,8 +88,6 @@ counted. See `docs/development.md` for checking it on a Mac.
       checked against Apple's constants at compile time.
 - [x] Application capture through Core Audio process taps (macOS 14.2+), with Only to Mico
   (muted taps).
-- [ ] Windows: application capture through WASAPI process loopback, sharing
-  `mico_backend::apps` (processes grouped into apps) with macOS.
 - [x] Plugins: macOS folders and bundles for VST3, CLAP, LV2 and LADSPA (`bundle.rs`, tested
       with bundle folders); VST3 `bundleEntry` with a `CFBundleRef`; lilv built into
       Mico.app (`scripts/macos/build-lilv.sh`); RNNoise bundled; picks download per platform.
@@ -108,7 +106,38 @@ counted. See `docs/development.md` for checking it on a Mac.
 - [ ] If the aggregate cannot be built at start-up (a headphone device refusing to join),
       the daemon exits; it should run without that device and say so.
 
-## 7. Housekeeping
+## 7. Windows
+
+Written on Linux (every step passes `scripts/check-windows.sh`) and run on GitHub's Windows
+Server 2025 runners (`.github/workflows/windows.yml`); not yet on a PC. Mico Mic is a USB
+audio device served over USB/IP and attached by the Microsoft-signed usbip-win2
+([ADR 0003](adr/0003-windows-virtual-mic.md)): no driver of Mico's own, no signing.
+
+- [x] The workspace builds for Windows: Unix sockets (`uds_windows`), `%APPDATA%` /
+      `%LOCALAPPDATA%` / `%TEMP%`, the effects bridge with inherited handles (pipes, a file
+      mapping, an event) and a kill-on-close job, `try_lock`, console control events, the
+      launcher waiting for its variant, `.exe` helpers.
+- [x] Mico Mic (`mico-usbip-mic`): USB Audio Class 1 descriptors, the USB/IP protocol, URBs
+      paced in real time; checked against Linux's own client and on Windows (a tone records
+      exactly).
+- [x] WASAPI backend (`micod-wasapi`): the engine on its own clock, the mic and headphones as
+      event-driven streams with drift correction (`mico_backend::drift`), the mic open while an
+      app records Mico Mic, hot-plug by polling.
+- [x] Application capture through process loopback, sharing `mico_backend::apps` with macOS;
+      Only to Mico through the per-app output setting, undone on stop and after a crash.
+- [x] Plugins: Windows folders for VST3, CLAP, LV2, LADSPA; VST3 modules; CLAP editors in a
+      Win32 window; Mico Picks for `windows-x86_64` (RNNoise LV2).
+- [x] Installer (Inno Setup): Mico, usbip-win2 when missing, Start menu, start at sign-in.
+- [ ] A test pass on a real PC: microphone, headphones, latency, plugin windows, the
+      installer's screens, SmartScreen.
+- [ ] LV2 on Windows: build lilv (meson, MSVC) and ship `lilv-0.dll` next to the host.
+- [ ] VST3 plugin windows (an HWND frame, as the CLAP window).
+- [ ] A pid.codes product id for the device (it uses the test id `1209:0001`).
+- [ ] `mico record` on Windows (it uses `pw-record`).
+- [ ] Device changes by notification (`IMMNotificationClient`) instead of polling.
+- [ ] Windows on ARM64.
+
+## 8. Housekeeping
 
 - [ ] Screen-reader bounds on the canvas (egui reports AccessKit bounds without the Scene
       transform; fix upstream or work around).

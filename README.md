@@ -26,6 +26,14 @@ Published binaries are built on Debian 12 (glibc 2.36). The portable directory a
 the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
+**Windows (preview, Windows 10 2004 or later, x64)**: run `mico-windows-x86_64-setup.exe`
+from the release. It installs Mico and, if needed, the free
+[usbip-win2](https://github.com/vadimgrn/usbip-win2) driver package, which Microsoft signed:
+Mico Mic appears as a USB microphone, with no driver of Mico's own and nothing to turn off in
+Windows' security settings. Installing needs an administrator once, and USB devices pause for
+a moment while the driver installs. The installer is not signed, so Windows SmartScreen may ask
+once: **More info ▸ Run anyway**.
+
 Then open Google Meet or Discord, go to the audio settings and choose **Mico Mic** as the
 microphone.
 
@@ -155,6 +163,11 @@ On macOS (14.2 or later) Mico records apps through Core Audio process taps; the 
 macOS asks to allow Mico to record **System Audio** (Privacy & Security). An app counts with
 its helpers (a browser's tabs play from helper processes), and is listed while it plays.
 
+On Windows Mico records apps with process loopback (Windows 10 build 20348 or later; Windows
+11). An app counts with its helper processes. **Only to Mico** sends the app to **Speakers
+(Mico)**, a speaker that plays nothing, through the same per-app setting as Windows' Volume
+mixer; unchecked, or when Mico stops, the app goes back to where it played before.
+
 **Turning it off.** Use **Turn off** in the bottom-right corner, or close the window. Either way
 Mico stops and Mico Mic disappears; apps that were using it fall back to another microphone.
 If a call is using Mico Mic when you close the window, Mico asks first and lets you
@@ -261,6 +274,7 @@ copy report). Set `MICO_LOG=debug` before starting `micod` to log more from the 
 | PulseAudio-only systems (e.g. stock Ubuntu 22.04) | ⏳ planned |
 | Global shortcuts inside the app | ⏳ planned |
 | macOS: Core Audio backend, Mico Mic driver, `.dmg` (runs on Apple silicon; no app capture or plugin windows yet) | 🧪 preview |
+| Windows: WASAPI backend, Mico Mic over usbip-win2, app capture, Only to Mico, installer (tested on Windows CI; VST3 plugin windows and LV2 not yet) | 🧪 preview |
 | Linux x86-64 release packages (.deb, .rpm, portable tar.gz) | ✅ |
 | Effects: Input Sensitivity gate, any CLAP / LV2 / LADSPA plugin, crash-isolated | ✅ |
 
@@ -294,6 +308,11 @@ at run time if it is installed (no build dependency).
 inside its bundle: `sh scripts/package-macos.sh` makes the `.dmg` with one installer for the
 app and the driver. The app ships lilv, so LV2 plugins need no Homebrew.
 
+**Windows (preview)**: Rust with the MSVC toolchain (Visual Studio Build Tools) is enough;
+`cargo build --release` builds `micod-wasapi`. Mico Mic needs usbip-win2 installed. On Windows
+`powershell scripts/package-windows.ps1` makes the installer (it needs Inno Setup 6). From
+Linux, `sh scripts/check-windows.sh` lints the whole workspace for Windows.
+
 **No sudo?** On Debian-based systems, `. scripts/devroot-env.sh` downloads the PipeWire headers
 into `target/devroot` and sets up the environment for the current shell only (run it again in
 every new terminal), so `cargo build` works without installing anything system-wide.
@@ -321,6 +340,7 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-clip` | decoding, resampling to 48 kHz, loudness measurement |
 | `mico-backend`, `mico-backend-pipewire` | sound-server integration |
 | `mico-backend-coreaudio`, `mico-mic-driver` | macOS: Core Audio backend and the Mico Mic driver (preview) |
+| `mico-backend-wasapi`, `mico-usbip-mic` | Windows: WASAPI backend, and Mico Mic as a USB audio device over USB/IP (preview) |
 | `mico-soundboard` | the clip library: import, background loading, play / stop through the engine |
 | `mico-daemon` | `micod`: state, settings, socket server |
 | `mico-ipc` | the socket protocol (JSON lines) |
@@ -338,7 +358,9 @@ Files:
 - decoded-audio and plugin-scan cache: `~/.cache/mico/` (safe to delete)
 
 On macOS the same files live in `~/Library/Application Support/mico/` and
-`~/Library/Caches/mico/`, and the socket in `$TMPDIR/mico/`.
+`~/Library/Caches/mico/`, and the socket in `$TMPDIR/mico/`. On Windows settings live in
+`%APPDATA%\mico\`, the clip library and caches in `%LOCALAPPDATA%\mico\`, and the socket in
+`%TEMP%\mico\`.
 
 ## License
 

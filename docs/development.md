@@ -7,6 +7,7 @@ Build requirements are in the [README](../README.md#building).
 ```sh
 sh scripts/check.sh        # fmt, clippy -D warnings, all tests, integration tests with rt-check
 sh scripts/check-macos.sh  # clippy for aarch64-apple-darwin (part of check.sh when installed)
+sh scripts/check-windows.sh  # clippy for x86_64-pc-windows-msvc (part of check.sh when installed)
 ```
 
 With `rustup target add aarch64-apple-darwin` the gate also compile-checks and lints the
@@ -30,6 +31,22 @@ the input device itself plays back. So the daemon hands the call's audio to the 
 shared memory (`mico-mic-driver/src/shared.rs`) and keeps Mico Mic's output silent; the
 loopback only carries audio when the daemon is not running. `e2e.sh` prints both recordings:
 the voice-processing one going quiet is this problem coming back.
+
+**Windows** is checked by GitHub Actions (`.github/workflows/windows.yml`, on every push that
+touches the code), on Windows Server 2025 runners:
+
+| Job | What |
+|---|---|
+| `check` | clippy and every test of the workspace on Windows |
+| `devices` | installs usbip-win2, turns on the Windows Audio service and microphone access, then: the `mico-usbip-mic` proof (Mico Mic and Speakers (Mico) appear, a tone records exactly, the sink takes audio) and `crates/mico-daemon/tests/windows.rs` (the real daemon: a clip reaches an app recording Mico Mic; a PowerShell player is captured, moved Only to Mico and back) |
+| `package` | builds the installer, installs it silently, runs the installed Mico, uninstalls it |
+
+The runners have no microphone or speakers, so a real mic, headphones, plugin windows and the
+installer's screens are checked by hand on a PC. `MICO_WINDOWS_E2E=1` runs the end-to-end
+tests on any Windows machine with usbip-win2 (they attach Mico's device to it).
+`cargo run -p mico-usbip-mic --example serve` serves the device alone, for trying a USB/IP
+client by hand (Linux's own: `vhci-hcd` and `usbip attach -r 127.0.0.1 -b 1-1`, as root; it
+shows up as a sound card while attached).
 
 What the tests cover, cheapest first:
 
