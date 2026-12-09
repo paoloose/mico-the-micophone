@@ -5,7 +5,7 @@
 //! | | Linux | macOS | Windows |
 //! |---|---|---|---|
 //! | CLAP | `.clap` file | `.clap` bundle, binary in `Contents/MacOS` | `.clap` file |
-//! | VST3 | bundle, `Contents/<arch>-linux/<name>.so` | bundle, binary in `Contents/MacOS` | bundle, `Contents/x86_64-win/<name>.vst3`, or a `.vst3` file |
+//! | VST3 | bundle, `Contents/<arch>-linux/<name>.so` | bundle, binary in `Contents/MacOS` | bundle, `Contents/<arch>-win/<name>.vst3`, or a `.vst3` file |
 //! | LV2 | bundle (lilv loads it) | the same (Mico.app ships its own lilv) | the same (Mico ships `lilv-0.dll`) |
 //! | LADSPA | `.so` file | the same, or `.dylib` | `.dll` file |
 
@@ -149,7 +149,16 @@ pub fn binary_path(os: Os, format: PluginFormat, path: &Path) -> Result<PathBuf,
         Os::Windows => {
             let mut name = stem.to_os_string();
             name.push(".vst3");
-            path.join("Contents").join("x86_64-win").join(name)
+            let contents = path.join("Contents");
+            if cfg!(target_arch = "aarch64") {
+                let hybrid = contents.join("arm64x-win").join(&name);
+                if hybrid.is_file() {
+                    return Ok(hybrid);
+                }
+                contents.join("arm64-win").join(name)
+            } else {
+                contents.join("x86_64-win").join(name)
+            }
         }
     };
     if binary.is_file() {
@@ -229,15 +238,28 @@ mod tests {
     }
 
     #[test]
-    fn windows_vst3_bundles_keep_their_binary_under_x86_64_win() {
+    fn windows_vst3_bundles_keep_their_binary_in_the_native_directory() {
         let d = tempfile::tempdir().unwrap();
         let bundle = d.path().join("Surge XT.vst3");
-        let binary = bundle.join("Contents/x86_64-win/Surge XT.vst3");
+        let folder = if cfg!(target_arch = "aarch64") {
+            "arm64-win"
+        } else {
+            "x86_64-win"
+        };
+        let binary = bundle.join("Contents").join(folder).join("Surge XT.vst3");
         touch(&binary);
         assert_eq!(
             binary_path(Os::Windows, PluginFormat::Vst3, &bundle).unwrap(),
             binary
         );
+        if cfg!(target_arch = "aarch64") {
+            let hybrid = bundle.join("Contents/arm64x-win/Surge XT.vst3");
+            touch(&hybrid);
+            assert_eq!(
+                binary_path(Os::Windows, PluginFormat::Vst3, &bundle).unwrap(),
+                hybrid
+            );
+        }
         let lib = d.path().join("plate.dll");
         touch(&lib);
         assert!(is_candidate(Os::Windows, PluginFormat::Ladspa, &lib));

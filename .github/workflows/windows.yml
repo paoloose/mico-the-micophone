@@ -24,13 +24,13 @@ on:
 permissions:
   contents: read
 
-env:
-  USBIP_URL: https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe
-  USBIP_SHA256: 38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeca1a2752a8518a
-
 jobs:
   check:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x86_64, arm64]
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 60
     steps:
       # the files as they are in the repository (tests read some byte for byte)
@@ -38,12 +38,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up native ARM64 Rust
+        if: matrix.cpu == 'arm64'
+        shell: pwsh
+        run: ./scripts/windows/setup-ci-rust.ps1
       - name: Lints
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build lilv (LV2)
         shell: pwsh
         run: |
-          $dll = ./scripts/windows/build-lilv.ps1 target/lilv | Select-Object -Last 1
+          $dll = ./scripts/windows/build-lilv.ps1 target/lilv -Architecture ${{ matrix.cpu == 'arm64' && 'arm64' || 'x64' }} | Select-Object -Last 1
           Split-Path $dll | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast
@@ -56,12 +60,20 @@ jobs:
 
   # attaches Mico's USB device to the runner: the proof, then the real daemon
   devices:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x86_64, arm64]
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up native ARM64 Rust
+        if: matrix.cpu == 'arm64'
+        shell: pwsh
+        run: ./scripts/windows/setup-ci-rust.ps1
 
       - name: Windows version
         shell: pwsh
@@ -75,9 +87,8 @@ jobs:
       - name: Install usbip-win2
         shell: pwsh
         run: |
-          Invoke-WebRequest $env:USBIP_URL -OutFile usbip-setup.exe
-          $hash = (Get-FileHash usbip-setup.exe -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne $env:USBIP_SHA256) { throw "usbip-win2 installer checksum $hash" }
+          . ./scripts/windows/usbip-package.ps1
+          Save-UsbipInstaller -Architecture ${{ matrix.cpu == 'arm64' && 'arm64' || 'x64' }} -Path usbip-setup.exe | Out-Null
           $p = Start-Process -Wait -PassThru -FilePath .\usbip-setup.exe `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=usbip-install.log'
           Get-Content usbip-install.log -Tail 30
@@ -109,13 +120,21 @@ jobs:
 
   # the installer: built, installed silently on the runner, and the installed Mico run
   package:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x86_64, arm64]
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up native ARM64 Rust
+        if: matrix.cpu == 'arm64'
+        shell: pwsh
+        run: ./scripts/windows/setup-ci-rust.ps1
       - name: Build the installer
         shell: pwsh
         run: |
@@ -127,7 +146,7 @@ jobs:
       - name: Install silently
         shell: pwsh
         run: |
-          $p = Start-Process -Wait -PassThru dist\mico-windows-x86_64-setup.exe `
+          $p = Start-Process -Wait -PassThru dist\mico-windows-${{ matrix.cpu }}-setup.exe `
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', '/LOG=install.log'
           if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 60; throw "setup exited with $($p.ExitCode)" }
           $mico = 'C:\Program Files\Mico\mico.exe'
@@ -151,6 +170,6 @@ jobs:
           if ($startup.Mico) { throw 'Mico is still configured to start at sign-in' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mico-windows-x86_64
+          name: mico-windows-${{ matrix.cpu }}
           path: dist/
           if-no-files-found: error
