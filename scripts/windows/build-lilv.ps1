@@ -23,7 +23,8 @@ try {
         $got = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
         if ($got -ne $sha) { throw "checksum mismatch: $url" }
         & 7z x -y "-o$work" $file | Out-Null
-        & 7z x -y "-o$work" ($file -replace '\.xz$', '') | Out-Null
+        # LICENSES/ holds symlinks to COPYING, which 7-Zip refuses on Windows; COPYING is enough
+        & 7z x -y "-o$work" '-xr!LICENSES' ($file -replace '\.xz$', '') | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "cannot unpack $url" }
     }
     Fetch "https://download.drobilla.net/lilv-$lilv.tar.xz" 22feed30bc0f952384a25c2f6f4b04e6d43836408798ed65a8a934c055d5d8ac
