@@ -32,8 +32,19 @@ jobs:
           persist-credentials: false
       - name: Lints
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build lilv (LV2)
+        shell: pwsh
+        run: |
+          $dll = ./scripts/windows/build-lilv.ps1 target/lilv | Select-Object -Last 1
+          Split-Path $dll | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: Tests
         run: cargo test --locked --workspace --no-fail-fast
+      - name: LV2 runs (the LV2 tests skip without lilv)
+        shell: pwsh
+        run: |
+          $out = cargo test --locked -p mico-fx-host --test lv2 -- --nocapture 2>&1 | Out-String
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0 -or $out -match 'skipping') { throw 'the LV2 tests did not run' }
 
   # attaches Mico's USB device to the runner: the proof, then the real daemon
   devices:

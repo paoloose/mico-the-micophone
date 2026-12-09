@@ -24,6 +24,11 @@ try {
     New-Item -ItemType Directory -Force "$app\licenses" | Out-Null
     Copy-Item crates\mico-gui\assets\emoji\Noto-LICENSE, crates\mico-gui\assets\emoji\Unicode-LICENSE "$app\licenses\"
 
+    # lilv for LV2 plugins, next to the effects host
+    $lilv = (& "$PSScriptRoot\windows\build-lilv.ps1" (Join-Path $stage 'lilv') | Select-Object -Last 1)
+    Copy-Item $lilv "$app\lilv-0.dll"
+    Copy-Item (Join-Path (Split-Path $lilv) 'lilv-COPYING') "$app\licenses\lilv-COPYING"
+
     $usbip = Join-Path $stage 'usbip-setup.exe'
     Invoke-WebRequest $UsbipUrl -OutFile $usbip
     $hash = (Get-FileHash $usbip -Algorithm SHA256).Hash.ToLower()
