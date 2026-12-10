@@ -1,11 +1,11 @@
 ---
 /**
- * The home page: Railway's structure (framed hero, chapters threaded on one line, live
- * numbers, a link-dense footer), with Rex's live window, command steps and LED capsules.
- * Each chapter is drawn in one of Mico's cable colours.
+ * The home page: the live window over the visualizer, then one chapter per part of Mico,
+ * joined by a patch cable in the colour of the module kind each is about.
  */
 import Base from '~/layouts/Base.astro';
 import Hero from '~/components/sections/Hero.astro';
+import WorksWith from '~/components/sections/WorksWith.astro';
 import Chapter from '~/components/ui/Chapter.astro';
 import FeatureRow from '~/components/ui/FeatureRow.astro';
 import FeatureList from '~/components/ui/FeatureList.astro';
@@ -14,7 +14,6 @@ import PluginRail from '~/components/sections/PluginRail.astro';
 import CliSteps from '~/components/sections/CliSteps.astro';
 import Platforms from '~/components/sections/Platforms.astro';
 import RegistrySteps from '~/components/sections/RegistrySteps.astro';
-import Stats from '~/components/sections/Stats.astro';
 import BuiltOn from '~/components/sections/BuiltOn.astro';
 import Downloads from '~/components/sections/Downloads.astro';
 import FinalCta from '~/components/sections/FinalCta.astro';
@@ -24,16 +23,17 @@ import { href } from '~/lib/url';
 
 <Base>
   <Hero />
+  <WorksWith />
 
   <Chapter
     id="patch"
     first
-    tag="Patch"
+    label="Patch"
+    glyph="cable"
     color="var(--cable-inputs)"
     title={'Everything you send to a call,\nin one place'}
     text="Your mic, your clips, an app, a noise filter: every box is a module, every cable carries sound. Wire them however you like, and every change is live while you talk."
     link={{ href: docs, label: 'How the Patch works', external: true }}
-    replaces={['VB-Cable', 'Voicemeeter', 'PulseAudio loopbacks']}
   >
     <MediaSlot id="patch-closeup" alt="Mico's Patch: the microphone runs through noise suppression and a gate into Mico Mic." ratio="2 / 1" />
     <FeatureRow
@@ -48,12 +48,12 @@ import { href } from '~/lib/url';
 
   <Chapter
     id="soundboard"
-    tag="Soundboard"
+    label="Soundboard"
+    glyph="pads"
     color="var(--cable-sources)"
     layout="split"
     title={'Clips on pads,\nat a keypress'}
     text="Drop in WAV, MP3, OGG or FLAC files. Give each pad an emoji, a colour and a level, sort them into banks, and fire them from the window, the command line or a desktop shortcut."
-    replaces={['Soundpad', 'Soundux']}
   >
     <FeatureList
       slot="list"
@@ -68,13 +68,12 @@ import { href } from '~/lib/url';
 
   <Chapter
     id="effects"
-    framed
-    tag="Effects"
+    label="Effects"
+    glyph="noise"
     color="var(--cable-effects)"
     title={'Real audio plugins,\none command away'}
     text="Noise suppression, a gate, a compressor, a delay, a synth. Mico runs CLAP, LV2, LADSPA and VST3 plugins, each in its own process: if one crashes, it is turned off and your voice keeps going."
     link={{ href: href('plugins/'), label: 'Browse the plugins' }}
-    replaces={['Krisp', 'NoiseTorch', 'Carla']}
   >
     <PluginRail />
     <FeatureRow
@@ -89,7 +88,8 @@ import { href } from '~/lib/url';
 
   <Chapter
     id="apps"
-    tag="Apps and modulation"
+    label="Apps and modulation"
+    glyph="modulation"
     color="var(--cable-utilities)"
     layout="split"
     title={'Share an app.\nMake controls move.'}
@@ -109,8 +109,8 @@ import { href } from '~/lib/url';
 
   <Chapter
     id="scripts"
-    framed
-    tag="Command line"
+    label="Command line"
+    glyph="terminal"
     color="var(--cable-outputs)"
     title={'A microphone\nyour scripts can drive'}
     text="Everything in the window is also a command. Every command speaks ‑‑json, and starts Mico in milliseconds when it is not running. Bind them to desktop shortcuts."
@@ -121,7 +121,6 @@ import { href } from '~/lib/url';
 
   <RegistrySteps />
   <Platforms />
-  <Stats />
   <BuiltOn />
   <Downloads />
   <FinalCta />

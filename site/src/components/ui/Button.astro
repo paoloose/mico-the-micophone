@@ -28,7 +28,7 @@ const ext = external ? { target: '_blank', rel: 'noopener' } : {};
     align-items: center;
     gap: 0.5em;
     min-height: 2.75rem;
-    padding: 0 1.1rem;
+    padding: 0 1.25rem;
     border: 1px solid transparent;
     border-radius: var(--radius-btn);
     font-size: var(--text-sm);
@@ -47,14 +47,12 @@ const ext = external ? { target: '_blank', rel: 'noopener' } : {};
     transform: translateY(1px);
   }
   .solid {
-    border-color: var(--button-border);
     background: var(--button);
     color: var(--on-button);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 6px 20px -8px color-mix(in srgb, var(--button) 70%, transparent);
   }
+  /* Mico's signal yellow, only as a ring when you point at the main action */
   .solid:hover {
-    background: color-mix(in srgb, var(--button), white 12%);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 8px 28px -6px color-mix(in srgb, var(--button) 80%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--signal) 30%, transparent);
   }
   .soft {
     border-color: var(--button-soft-border);
@@ -62,8 +60,7 @@ const ext = external ? { target: '_blank', rel: 'noopener' } : {};
     color: var(--on-button-soft);
   }
   .soft:hover {
-    border-color: var(--line-strong);
-    background: color-mix(in srgb, var(--button-soft), var(--text) 6%);
+    background: color-mix(in srgb, var(--button-soft), var(--text) 7%);
   }
   .ghost {
     background: transparent;

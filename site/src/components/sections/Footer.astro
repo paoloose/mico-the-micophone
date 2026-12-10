@@ -1,8 +1,7 @@
 ---
 /**
- * Railway's footer: two call-out cards, columns of links, a status pill and a giant dotted
- * wordmark. The wordmark is drawn in LEDs and each letter is a soundboard pad; typing the
- * Konami code puts the page on air.
+ * Links, the status light and a giant wordmark drawn in LEDs, each letter a soundboard pad.
+ * Typing the Konami code puts the page on air.
  */
 import { Icon } from 'astro-icon/components';
 import { cliDocs, docs, pluginDocs, registryIndex, releases, repo } from '~/data/site';
@@ -63,17 +62,6 @@ const letters = [
 
 <footer class="footer" data-footer>
   <div class="wrap">
-    <div class="callouts">
-      <a href={href('plugins/contribute/')} class="callout">
-        <span>Know a plugin that belongs in Mico?</span>
-        <span class="go">Add it <Icon name="ph:arrow-up-right" aria-hidden="true" /></span>
-      </a>
-      <a href={repo} class="callout">
-        <span>Mico is free software, made in the open.</span>
-        <span class="go">Star it on GitHub <Icon name="ph:arrow-up-right" aria-hidden="true" /></span>
-      </a>
-    </div>
-
     <div class="cols">
       {
         columns.map((c) => (
@@ -173,52 +161,12 @@ const letters = [
     margin-top: var(--s-9);
     overflow: hidden;
   }
-  .callouts {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s-4);
-  }
-  @media (max-width: 48rem) {
-    .callouts {
-      grid-template-columns: 1fr;
-    }
-  }
-  .callout {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s-4);
-    padding: var(--s-5);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    background: var(--raised);
-    font-size: var(--text-sm);
-    text-decoration: none;
-    transition: border-color var(--t-fast);
-  }
-  .callout:hover {
-    border-color: var(--line-strong);
-  }
-  .go {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35em;
-    flex: none;
-    padding: 0.4rem 0.8rem;
-    border: 1px solid var(--button-soft-border);
-    border-radius: var(--radius-pill);
-    color: var(--text);
-    font-size: var(--text-xs);
-  }
-  .go :global(svg) {
-    width: 0.9rem;
-    height: 0.9rem;
-  }
   .cols {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--s-6);
     padding-block: var(--s-8) var(--s-6);
+    border-top: 1px solid var(--line);
   }
   @media (max-width: 48rem) {
     .cols {

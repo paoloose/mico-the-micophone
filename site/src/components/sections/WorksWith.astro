@@ -1,5 +1,5 @@
 ---
-/** Railway's logo grid at the bottom of the hero: here, the apps Mico Mic shows up in. */
+/** A quiet, moving line of the apps Mico Mic shows up in. */
 import { Icon } from 'astro-icon/components';
 
 const apps = [
@@ -16,64 +16,68 @@ const apps = [
 ];
 ---
 
-<div class="works">
-  <p class="visually-hidden">Mico Mic shows up as a microphone in any app, including:</p>
-  <ul>
-    {
-      apps.map((a) => (
-        <li>
-          <Icon name={a.icon} aria-hidden="true" />
-          <span>{a.name}</span>
-        </li>
-      ))
-    }
-  </ul>
-</div>
+<section class="works" aria-label="Apps Mico Mic shows up in">
+  <p>Shows up as a microphone in every app</p>
+  <div class="track">
+    <ul>
+      {
+        [...apps, ...apps].map((a, i) => (
+          <li aria-hidden={i >= apps.length ? 'true' : undefined}>
+            <Icon name={a.icon} aria-hidden="true" />
+            <span>{a.name}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</section>
 
 <style>
   .works {
-    position: relative;
-    border-top: 1px solid rgb(255 255 255 / 0.08);
-    background: rgb(13 12 19 / 0.55);
-    backdrop-filter: blur(6px);
+    display: grid;
+    gap: var(--s-5);
+    padding-block: var(--s-4) var(--s-7);
+    text-align: center;
+  }
+  p {
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+  .track {
+    overflow: hidden;
+    mask: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
   }
   ul {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    display: flex;
+    gap: var(--s-8);
+    width: max-content;
     margin: 0;
     padding: 0;
     list-style: none;
+    animation: scroll 50s linear infinite;
   }
-  @media (max-width: 48rem) {
-    ul {
-      grid-template-columns: repeat(2, 1fr);
-    }
+  .track:hover ul {
+    animation-play-state: paused;
   }
   li {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
     gap: var(--s-2);
-    min-height: 5.5rem;
-    border-right: 1px solid rgb(255 255 255 / 0.08);
-    border-bottom: 1px solid rgb(255 255 255 / 0.08);
-    color: rgb(247 247 248 / 0.75);
-    font-size: var(--text-md);
-    font-weight: 560;
-    transition: color var(--t-med), background-color var(--t-med);
+    color: var(--faint);
+    font-weight: 520;
+    white-space: nowrap;
+    transition: color var(--t-med);
   }
   li:hover {
-    color: #fff;
-    background: rgb(255 255 255 / 0.03);
-  }
-  li:nth-child(5n) {
-    border-right: 0;
-  }
-  li:nth-last-child(-n + 5) {
-    border-bottom: 0;
+    color: var(--text);
   }
   li :global(svg) {
-    width: 1.5rem;
-    height: 1.5rem;
+    width: 1.35rem;
+    height: 1.35rem;
+  }
+  @keyframes scroll {
+    to {
+      transform: translateX(calc(-50% - var(--s-8) / 2));
+    }
   }
 </style>

@@ -1,188 +1,147 @@
 ---
 /**
- * A chapter of the page, threaded on a patch cable (Railway threads its chapters on a rail).
- * The cable runs down the left in the chapter's colour, with an LED capsule riding it while
- * you scroll. `layout="stack"` puts a wide panel under the words; `split` puts it beside them.
+ * A chapter of the home page. A thin patch cable in the chapter's colour joins it to the next,
+ * with a port where it starts; an LED capsule names what the chapter is about.
+ * `layout="stack"` puts a wide panel under the words; `split` puts it beside them.
  */
 import { Icon } from 'astro-icon/components';
+import LedGlyph from './LedGlyph.astro';
+import type { GlyphName } from '~/lib/glyphs';
 
 interface Props {
   id: string;
-  tag: string;
+  label: string;
+  glyph: GlyphName;
   color: string;
   title: string;
   text: string;
   link?: { href: string; label: string; external?: boolean };
   layout?: 'stack' | 'split';
-  framed?: boolean;
-  replaces?: string[];
   first?: boolean;
 }
-const { id, tag, color, title, text, link, layout = 'stack', framed = false, replaces, first = false } = Astro.props;
-const lines = title.split('\n');
+const { id, label, glyph, color, title, text, link, layout = 'stack', first = false } = Astro.props;
 ---
 
-<section class:list={['chapter', layout, { frame: framed, first }]} id={id} style={`--c:${color}; --tint:${color}`} aria-labelledby={`${id}-title`}>
+<section class:list={['chapter', layout, { first }]} id={id} style={`--c:${color}`} aria-labelledby={`${id}-title`}>
   <div class="wrap grid">
-    <div class="track" aria-hidden="true">
-      <span class="cable"></span>
-      <span class="capsule">{Array.from({ length: 9 }, (_, i) => <i style={`--i:${i}`} />)}</span>
-      <span class="node"></span>
-    </div>
+    <div class="cable" aria-hidden="true"><span class="port"></span></div>
     <div class="words">
-      <p class="tag">{tag}</p>
-      <h2 id={`${id}-title`}>{lines.map((l, i) => (i ? [<br />, l] : l))}</h2>
-      <p class="text">
-        {text}
-        {
-          link && (
-            <a href={link.href} {...(link.external ? { target: '_blank', rel: 'noopener' } : {})}>
-              {link.label}
-              <Icon name="ph:arrow-right" aria-hidden="true" />
-            </a>
-          )
-        }
+      <p class="label">
+        <LedGlyph glyph={glyph} color={color} size={40} />
+        <span>{label}</span>
       </p>
+      <h2 id={`${id}-title`}>{title}</h2>
+      <p class="text">{text}</p>
+      {
+        link && (
+          <a class="more" href={link.href} {...(link.external ? { target: '_blank', rel: 'noopener' } : {})}>
+            {link.label}
+            <Icon name={link.external ? 'ph:arrow-up-right' : 'ph:arrow-right'} aria-hidden="true" />
+          </a>
+        )
+      }
       {layout === 'split' && <div class="list"><slot name="list" /></div>}
     </div>
     <div class="panel"><slot /></div>
     {Astro.slots.has('features') && <div class="features"><slot name="features" /></div>}
-    {
-      replaces && (
-        <p class="replaces">
-          <Icon name="ph:swap" aria-hidden="true" />
-          <span>Does the job of</span>
-          {replaces.map((r) => (
-            <span class="r">{r}</span>
-          ))}
-        </p>
-      )
-    }
   </div>
 </section>
 
 <style>
   .chapter {
-    padding-block: var(--s-9) var(--s-8);
-  }
-  .chapter.frame {
-    margin-block: var(--s-4);
+    padding-block: var(--s-9) var(--s-7);
   }
   .grid {
     display: grid;
-    grid-template-columns: 4.5rem minmax(0, 1fr);
-    column-gap: var(--s-4);
+    grid-template-columns: 3rem minmax(0, 1fr);
+    column-gap: var(--s-5);
     row-gap: var(--s-7);
   }
   .split .grid {
-    grid-template-columns: 4.5rem minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: 3rem minmax(0, 1fr) minmax(0, 1.05fr);
     column-gap: var(--s-7);
     align-items: start;
   }
   @media (max-width: 52rem) {
     .grid,
     .split .grid {
-      grid-template-columns: 2rem minmax(0, 1fr);
+      grid-template-columns: 1.25rem minmax(0, 1fr);
       column-gap: var(--s-3);
     }
   }
 
-  /* the cable */
-  .track {
-    position: relative;
-    align-self: stretch;
-    grid-column: 1;
-    grid-row: 1 / span 6;
-    justify-self: center;
-    width: 1.25rem;
-    margin-top: calc(-1 * var(--s-9));
-  }
+  /* the patch cable: a thin line in the chapter's colour, a port where the chapter begins */
   .cable {
-    position: absolute;
-    left: 50%;
-    top: 0;
-    bottom: calc(-1 * var(--s-8));
-    width: 3px;
-    translate: -50% 0;
-    border-radius: 2px;
-    background: linear-gradient(180deg, color-mix(in srgb, var(--c) 30%, transparent), var(--c) 18%, color-mix(in srgb, var(--c) 55%, transparent));
-    box-shadow: 0 0 12px color-mix(in srgb, var(--c) 40%, transparent);
+    position: relative;
+    grid-column: 1;
+    grid-row: 1 / span 4;
+    align-self: stretch;
+    justify-self: center;
+    width: 2px;
+    margin-top: calc(1.25rem - var(--s-9));
+    margin-bottom: calc(-1 * var(--s-7));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--c) 25%, transparent), color-mix(in srgb, var(--c) 70%, transparent) 14%, color-mix(in srgb, var(--c) 35%, transparent));
   }
   .first .cable {
-    background: linear-gradient(180deg, transparent, var(--c) 20%, color-mix(in srgb, var(--c) 55%, transparent));
+    margin-top: 1.25rem;
+    background: linear-gradient(180deg, var(--c), color-mix(in srgb, var(--c) 35%, transparent));
   }
-  .capsule {
-    position: sticky;
-    top: 42vh;
-    display: grid;
-    gap: 3px;
-    justify-items: center;
-    width: 1.25rem;
-    margin-top: var(--s-6);
-    padding: 6px 0;
-    border-radius: var(--radius-pill);
-    background: linear-gradient(180deg, #2a2838, #12111a);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.15), 0 0 0 1px color-mix(in srgb, var(--c) 60%, #000), 0 0 18px color-mix(in srgb, var(--c) 45%, transparent);
-    z-index: 1;
-  }
-  .capsule i {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--c);
-    box-shadow: 0 0 5px var(--c);
-    animation: level 1.6s var(--ease-in-out) infinite alternate;
-    animation-delay: calc(var(--i) * -170ms);
-  }
-  @keyframes level {
-    from {
-      opacity: 0.18;
-      box-shadow: none;
-    }
-  }
-  .node {
+  .port {
     position: absolute;
     left: 50%;
-    top: calc(var(--s-9) + 0.55rem);
-    width: 0.9rem;
-    height: 0.9rem;
-    translate: -50% 0;
+    top: calc(var(--s-9) - 1.25rem + 0.25rem);
+    width: 0.85rem;
+    height: 0.85rem;
+    translate: -50% -50%;
     border-radius: 50%;
     background: var(--page);
-    box-shadow: 0 0 0 2.5px var(--c);
+    box-shadow: 0 0 0 2px var(--c), 0 0 12px color-mix(in srgb, var(--c) 50%, transparent);
+  }
+  .first .port {
+    top: 0;
   }
 
   .words {
     grid-column: 2;
     display: grid;
     align-content: start;
+    justify-items: start;
     gap: var(--s-4);
     max-width: 36rem;
+  }
+  .label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-3);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 520;
   }
   h2 {
     font-size: var(--text-2xl);
   }
   .text {
     color: var(--muted);
-    font-size: var(--text-md);
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
   }
-  .text a {
+  .more {
     display: inline-flex;
     align-items: center;
     gap: 0.3em;
-    margin-left: 0.3em;
     color: var(--text);
+    font-size: var(--text-sm);
     font-weight: 540;
     text-decoration: none;
   }
-  .text a :global(svg) {
+  .more :global(svg) {
     width: 0.95em;
     height: 0.95em;
   }
   .list {
-    margin-top: var(--s-4);
+    width: 100%;
+    margin-top: var(--s-3);
   }
-
   .panel {
     grid-column: 2 / -1;
   }
@@ -201,28 +160,5 @@ const lines = title.split('\n');
   }
   .features {
     grid-column: 2 / -1;
-  }
-  .replaces {
-    grid-column: 2 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--s-2) var(--s-4);
-    padding-top: var(--s-5);
-    border-top: 1px solid var(--line);
-    color: var(--muted);
-    font-size: var(--text-sm);
-  }
-  .replaces > :global(svg) {
-    width: 1.1rem;
-    height: 1.1rem;
-    color: var(--c);
-  }
-  .replaces span:nth-of-type(1) {
-    color: var(--text);
-    font-weight: 540;
-  }
-  .r {
-    color: var(--faint);
   }
 </style>
