@@ -1,0 +1,398 @@
+---
+import { getCollection, render } from 'astro:content';
+import { Icon } from 'astro-icon/components';
+import Base from '~/layouts/Base.astro';
+import Button from '~/components/ui/Button.astro';
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import LedGlyph from '~/components/ui/LedGlyph.astro';
+import { repo } from '~/data/site';
+import { categories, formats, platformNames } from '~/lib/categories';
+import { colorFor, glyphFor, osFamilies, osIcon, osLabel, type Plugin } from '~/lib/plugins';
+import { href } from '~/lib/url';
+import '~/styles/prose.css';
+
+export async function getStaticPaths() {
+  const plugins = await getCollection('plugins');
+  return plugins.map((plugin) => ({ params: { id: plugin.id }, props: { plugin } }));
+}
+
+const { plugin } = Astro.props as { plugin: Plugin };
+const p = plugin.data;
+const { Content } = await render(plugin);
+const os = osFamilies(p);
+const folder = `${repo}/tree/main/plugins/${p.id}`;
+const kindText = {
+  crate: 'Written for Mico. Built from the source in its folder by Mico’s CI.',
+  mirror: 'The publisher’s own build, copied byte for byte to Mico’s GitHub release and checked against its SHA-256.',
+  external: 'Not redistributable: install it from your package manager or the publisher’s site.',
+}[p.kind];
+---
+
+<Base title={p.name} description={`${p.name} by ${p.publisher}: ${p.summary}`}>
+  <article class="wrap page" style={`--accent:${colorFor(p)}`}>
+    <a class="back" href={href('plugins/')}><Icon name="ph:arrow-left" aria-hidden="true" />All plugins</a>
+
+    <header class="hero">
+      <LedGlyph glyph={glyphFor(p)} color={colorFor(p)} size={104} />
+      <div>
+        <p class="cat"><i aria-hidden="true"></i>{categories[p.category].label}</p>
+        <h1>{p.name}</h1>
+        <p class="summary">{p.summary}</p>
+        <p class="by">
+          by {p.publisher} · version {p.version} · {formats[p.format]}
+        </p>
+      </div>
+    </header>
+
+    <div class="layout">
+      <div class="main">
+        <section class="install" aria-labelledby="install-title">
+          <h2 id="install-title" class="visually-hidden">Install</h2>
+          {
+            p.bundled ? (
+              <div class="box ok">
+                <Icon name="ph:check-circle" aria-hidden="true" />
+                <div>
+                  <p class="strong">Ships with Mico</p>
+                  <p>On the Patch, type <strong>{p.name}</strong> and press Enter, or pick it from Add.</p>
+                </div>
+              </div>
+            ) : p.kind === 'external' ? (
+              <div class="box">
+                <p class="strong">Install it yourself, then run <code>mico plugins --rescan</code></p>
+                <ul class="links">
+                  {p.links.map((l) => (
+                    <li>
+                      {l.command ? <CopyCommand command={l.command} /> : null}
+                      <a href={l.url} target="_blank" rel="noopener">
+                        {l.label}
+                        <Icon name="ph:arrow-up-right" aria-hidden="true" />
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div class="box">
+                <p class="strong">Install from a terminal</p>
+                <CopyCommand command={`mico plugin install ${p.id}`} />
+                <p class="alt">Or in the window: Add on the Patch, find {p.name} and click Install.</p>
+              </div>
+            )
+          }
+        </section>
+        <div class="prose readme">
+          <Content />
+        </div>
+      </div>
+
+      <aside class="side" aria-label="Details">
+        <dl>
+          <div>
+            <dt>Platforms</dt>
+            <dd class="os">
+              {
+                os.length ? (
+                  os.map((o) => (
+                    <span>
+                      <Icon name={osIcon[o]} aria-hidden="true" />
+                      {osLabel[o]}
+                    </span>
+                  ))
+                ) : (
+                  <span>See the publisher</span>
+                )
+              }
+            </dd>
+          </div>
+          <div>
+            <dt>License</dt>
+            <dd>{p.license}</dd>
+          </div>
+          <div>
+            <dt>Source</dt>
+            <dd>{kindText}</dd>
+          </div>
+          <div>
+            <dt>Reference</dt>
+            <dd><code class="ref">{p.reference}</code></dd>
+          </div>
+          {
+            p.presets.length > 0 && (
+              <div>
+                <dt>Presets</dt>
+                <dd>{p.presets.map((pr) => pr.name).join(', ')}</dd>
+              </div>
+            )
+          }
+        </dl>
+        <div class="side-links">
+          <a href={p.homepage} target="_blank" rel="noopener"><Icon name="ph:house" aria-hidden="true" />Homepage</a>
+          <a href={folder} target="_blank" rel="noopener"><Icon name="simple-icons:github" aria-hidden="true" />plugins/{p.id}</a>
+          <a href={`${repo}/edit/main/plugins/${p.id}/README.md`} target="_blank" rel="noopener"><Icon name="ph:pencil-simple" aria-hidden="true" />Edit this page</a>
+        </div>
+      </aside>
+    </div>
+
+    {
+      p.artifacts.length > 0 && (
+        <section class="builds" aria-labelledby="builds-title">
+          <h2 id="builds-title">Builds</h2>
+          <p>Mico downloads these, checks the SHA-256 and installs only the plugin files inside.</p>
+          <div class="table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Platform</th>
+                  <th scope="col">File</th>
+                  <th scope="col">SHA-256</th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.artifacts.map((a) => (
+                  <tr>
+                    <td>{platformNames[a.platform]}</td>
+                    <td>
+                      <a href={a.url}>{a.asset}</a>
+                    </td>
+                    <td>
+                      <code title={a.sha256}>{a.sha256}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )
+    }
+  </article>
+</Base>
+
+<style>
+  .page {
+    padding-top: var(--s-6);
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+  }
+  .back:hover {
+    color: var(--text);
+  }
+  .back :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .hero {
+    display: flex;
+    gap: var(--s-6);
+    align-items: center;
+    padding: var(--s-7) 0;
+  }
+  @media (max-width: 40rem) {
+    .hero {
+      flex-direction: column;
+      align-items: start;
+    }
+  }
+  .cat {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5em;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .cat i {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  h1 {
+    margin: var(--s-2) 0 var(--s-3);
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  .summary {
+    max-width: 36rem;
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+    color: var(--muted);
+  }
+  .by {
+    margin-top: var(--s-3);
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 20rem;
+    gap: var(--s-8);
+    align-items: start;
+  }
+  @media (max-width: 60rem) {
+    .layout {
+      grid-template-columns: 1fr;
+    }
+  }
+  .box {
+    display: grid;
+    gap: var(--s-3);
+    padding: var(--s-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--raised);
+  }
+  .box.ok {
+    grid-template-columns: auto 1fr;
+    align-items: start;
+  }
+  .box.ok > :global(svg) {
+    width: 1.5rem;
+    height: 1.5rem;
+    color: var(--ok);
+  }
+  .strong {
+    font-weight: 560;
+  }
+  .box p:not(.strong),
+  .alt {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .links {
+    display: grid;
+    gap: var(--s-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .links li {
+    display: grid;
+    gap: var(--s-2);
+  }
+  .links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    font-size: var(--text-sm);
+  }
+  .links a :global(svg) {
+    width: 0.9em;
+    height: 0.9em;
+  }
+  .readme {
+    margin-top: var(--s-7);
+  }
+  .side {
+    position: sticky;
+    top: 5.5rem;
+    display: grid;
+    gap: var(--s-5);
+  }
+  dl {
+    display: grid;
+    gap: var(--s-4);
+  }
+  dl div {
+    display: grid;
+    gap: var(--s-1);
+    padding-bottom: var(--s-4);
+    border-bottom: 1px solid var(--line);
+  }
+  dt {
+    color: var(--faint);
+    font-size: var(--text-xs);
+  }
+  dd {
+    font-size: var(--text-sm);
+  }
+  .os {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-3);
+  }
+  .os span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+  }
+  .os :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .ref {
+    font-size: 0.75rem;
+    word-break: break-all;
+    color: var(--muted);
+  }
+  .side-links {
+    display: grid;
+    gap: var(--s-2);
+  }
+  .side-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+  }
+  .side-links a:hover {
+    color: var(--text);
+  }
+  .side-links :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .builds {
+    margin-top: var(--s-9);
+  }
+  .builds h2 {
+    font-size: var(--text-xl);
+  }
+  .builds > p {
+    margin: var(--s-2) 0 var(--s-5);
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .table {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+  }
+  th,
+  td {
+    padding: var(--s-3) var(--s-4);
+    text-align: left;
+    white-space: nowrap;
+  }
+  th {
+    color: var(--faint);
+    font-weight: 500;
+    font-size: var(--text-xs);
+    border-bottom: 1px solid var(--line);
+  }
+  tr + tr td {
+    border-top: 1px solid var(--line);
+  }
+  td code {
+    display: inline-block;
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--muted);
+    font-size: 0.75rem;
+    vertical-align: bottom;
+  }
+</style>

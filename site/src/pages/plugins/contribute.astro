@@ -1,0 +1,56 @@
+---
+import { Content } from '../../../../plugins/README.md';
+import { Icon } from 'astro-icon/components';
+import Base from '~/layouts/Base.astro';
+import Button from '~/components/ui/Button.astro';
+import { repo } from '~/data/site';
+import { href } from '~/lib/url';
+import '~/styles/prose.css';
+---
+
+<Base title="Add a plugin" description="How to add a plugin to Mico's registry: a folder in the repository, reviewed in a pull request.">
+  <article class="wrap page">
+    <a class="back" href={href('plugins/')}><Icon name="ph:arrow-left" aria-hidden="true" />All plugins</a>
+    <div class="prose guide">
+      <Content />
+    </div>
+    <div class="actions">
+      <Button href={`${repo}/fork`} icon="ph:git-fork" external>Fork the repository</Button>
+      <Button href={`${repo}/tree/main/plugins`} variant="soft" iconEnd="ph:arrow-up-right" external>Browse plugins/</Button>
+    </div>
+  </article>
+</Base>
+
+<style>
+  .page {
+    padding-top: var(--s-6);
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+  }
+  .back :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .guide {
+    margin-top: var(--s-6);
+    max-width: 46rem;
+  }
+  .guide :global(h1) {
+    margin-bottom: var(--s-5);
+    color: var(--text);
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-3);
+    margin-top: var(--s-8);
+  }
+</style>

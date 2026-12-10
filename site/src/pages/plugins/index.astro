@@ -1,0 +1,259 @@
+---
+import { getCollection } from 'astro:content';
+import { Icon } from 'astro-icon/components';
+import Base from '~/layouts/Base.astro';
+import PluginCard from '~/components/plugins/PluginCard.astro';
+import Button from '~/components/ui/Button.astro';
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import { categories, formats } from '~/lib/categories';
+import { osFamilies, osIcon, osLabel, sortPlugins } from '~/lib/plugins';
+import { href } from '~/lib/url';
+
+const plugins = sortPlugins(await getCollection('plugins'));
+const usedCategories = [...new Set(plugins.map((p) => p.data.category))];
+const usedFormats = [...new Set(plugins.map((p) => p.data.format))];
+---
+
+<Base title="Plugins" description="Every plugin in Mico's registry: noise suppression, gates, compressors, delays and instruments you can install with one command.">
+  <section class="wrap top">
+    <div class="head">
+      <h1>Plugins</h1>
+      <p>
+        Effects and instruments reviewed for Mico. Install them from the Patch’s Add menu, or from a terminal.
+        Builds come from Mico’s GitHub release and are checked before they are installed.
+      </p>
+    </div>
+    <CopyCommand command="mico plugin catalog" class="cmd" />
+  </section>
+
+  <section class="wrap list" aria-label="Plugin list">
+    <form class="filters" role="search" data-filters onsubmit="return false">
+      <label class="search">
+        <Icon name="ph:magnifying-glass" aria-hidden="true" />
+        <span class="visually-hidden">Search plugins</span>
+        <input type="search" name="q" placeholder="Search by name, publisher or tag" autocomplete="off" />
+      </label>
+      <fieldset>
+        <legend class="visually-hidden">Category</legend>
+        <button type="button" class="chip" data-filter="category" data-value="" aria-pressed="true">All</button>
+        {
+          usedCategories.map((c) => (
+            <button type="button" class="chip" data-filter="category" data-value={c} aria-pressed="false" style={`--dot:${categories[c].color}`}>
+              <i aria-hidden="true" />
+              {categories[c].label}
+            </button>
+          ))
+        }
+      </fieldset>
+      <fieldset class="secondary">
+        <legend class="visually-hidden">Format and platform</legend>
+        {
+          usedFormats.map((f) => (
+            <button type="button" class="chip quiet" data-filter="format" data-value={f} aria-pressed="false">
+              {formats[f]}
+            </button>
+          ))
+        }
+        {
+          (['linux', 'macos', 'windows'] as const).map((o) => (
+            <button type="button" class="chip quiet" data-filter="os" data-value={o} aria-pressed="false" aria-label={`Installs on ${osLabel[o]}`}>
+              <Icon name={osIcon[o]} aria-hidden="true" />
+              {osLabel[o]}
+            </button>
+          ))
+        }
+      </fieldset>
+    </form>
+
+    <p class="count" aria-live="polite" data-count>{plugins.length} plugins</p>
+    <div class="grid">
+      {
+        plugins.map((p) => (
+          <div
+            class="cell"
+            data-cell
+            data-category={p.data.category}
+            data-format={p.data.format}
+            data-os={osFamilies(p.data).join(' ')}
+            data-text={[p.data.id, p.data.name, p.data.publisher, p.data.summary, ...p.data.tags].join(' ').toLowerCase()}
+          >
+            <PluginCard plugin={p} />
+          </div>
+        ))
+      }
+    </div>
+    <div class="empty" hidden data-empty>
+      <p>No plugin matches. Know one that should be here?</p>
+      <Button href={href('plugins/contribute/')} variant="soft" icon="ph:git-pull-request">Add it to the registry</Button>
+    </div>
+  </section>
+</Base>
+
+<script>
+  const form = document.querySelector<HTMLFormElement>('[data-filters]')!;
+  const cells = [...document.querySelectorAll<HTMLElement>('[data-cell]')];
+  const count = document.querySelector<HTMLElement>('[data-count]')!;
+  const empty = document.querySelector<HTMLElement>('[data-empty]')!;
+  const state: Record<string, string> = { category: '', format: '', os: '' };
+  const input = form.querySelector<HTMLInputElement>('input[name=q]')!;
+
+  const params = new URLSearchParams(location.search);
+  input.value = params.get('q') ?? '';
+  for (const k of Object.keys(state)) state[k] = params.get(k) ?? '';
+
+  function apply() {
+    const q = input.value.trim().toLowerCase();
+    let shown = 0;
+    for (const c of cells) {
+      const ok =
+        (!q || q.split(/\s+/).every((w) => c.dataset.text!.includes(w))) &&
+        (!state.category || c.dataset.category === state.category) &&
+        (!state.format || c.dataset.format === state.format) &&
+        (!state.os || c.dataset.os!.split(' ').includes(state.os));
+      c.hidden = !ok;
+      if (ok) shown++;
+    }
+    count.textContent = `${shown} ${shown === 1 ? 'plugin' : 'plugins'}`;
+    empty.hidden = shown > 0;
+    for (const b of form.querySelectorAll<HTMLButtonElement>('[data-filter]')) {
+      b.setAttribute('aria-pressed', String(state[b.dataset.filter!] === b.dataset.value));
+    }
+    const url = new URL(location.href);
+    url.search = '';
+    if (q) url.searchParams.set('q', q);
+    for (const [k, v] of Object.entries(state)) if (v) url.searchParams.set(k, v);
+    history.replaceState(null, '', url);
+  }
+
+  form.addEventListener('click', (e) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>('[data-filter]');
+    if (!b) return;
+    const key = b.dataset.filter!;
+    const value = b.dataset.value!;
+    state[key] = state[key] === value && key !== 'category' ? '' : value;
+    apply();
+  });
+  input.addEventListener('input', apply);
+  apply();
+</script>
+
+<style>
+  .top {
+    display: grid;
+    gap: var(--s-5);
+    padding-top: var(--s-8);
+  }
+  .top .head {
+    margin-bottom: 0;
+  }
+  h1 {
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  .cmd {
+    max-width: 26rem;
+  }
+  .list {
+    padding-top: var(--s-7);
+  }
+  .filters {
+    display: grid;
+    gap: var(--s-3);
+    margin-bottom: var(--s-5);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    max-width: 30rem;
+    padding: 0 var(--s-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: var(--raised);
+  }
+  .search:focus-within {
+    border-color: var(--line-strong);
+  }
+  .search :global(svg) {
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--faint);
+  }
+  input {
+    flex: 1;
+    height: 2.75rem;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: var(--text-sm);
+    outline: none;
+  }
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    min-height: 2.1rem;
+    padding: 0 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+  .chip i {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--dot);
+  }
+  .chip :global(svg) {
+    width: 0.9rem;
+    height: 0.9rem;
+  }
+  .chip[aria-pressed='true'] {
+    border-color: transparent;
+    background: var(--cream);
+    color: var(--on-cream);
+  }
+  .chip.quiet[aria-pressed='true'] {
+    background: var(--button-soft);
+    color: var(--text);
+    border-color: var(--line-strong);
+  }
+  .count {
+    margin-bottom: var(--s-4);
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+    gap: var(--s-4);
+  }
+  .cell {
+    display: grid;
+  }
+  .cell[hidden] {
+    display: none;
+  }
+  .empty {
+    display: grid;
+    justify-items: start;
+    gap: var(--s-4);
+    padding: var(--s-7) 0;
+    color: var(--muted);
+  }
+  .empty[hidden] {
+    display: none;
+  }
+</style>

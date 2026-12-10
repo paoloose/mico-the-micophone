@@ -1,0 +1,103 @@
+---
+import Base from '~/layouts/Base.astro';
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import DownloadCards from '~/components/sections/DownloadCards.astro';
+import { installPs1, installSh, releases, repo } from '~/data/site';
+---
+
+<Base title="Download" description="Download Mico for Linux, macOS or Windows, or install it with one line.">
+  <section class="wrap page">
+    <div class="head">
+      <h1>Download Mico</h1>
+      <p>
+        Pick your system, or paste one line into a terminal. The installers check every download against the
+        release’s checksums first.
+      </p>
+    </div>
+
+    <div class="lines">
+      <div>
+        <h2>Linux and macOS</h2>
+        <CopyCommand command={installSh} />
+        <p>Uses apt or dnf when you have sudo, or puts the portable build in ~/.local. On a Mac it runs the installer from the disk image.</p>
+      </div>
+      <div>
+        <h2>Windows, in PowerShell</h2>
+        <CopyCommand command={installPs1} prompt="PS>" />
+        <p>Downloads the setup for your PC, x64 or ARM64, and starts it.</p>
+      </div>
+    </div>
+
+    <DownloadCards detailed />
+
+    <div class="after">
+      <h2>Then</h2>
+      <ol>
+        <li>Open Mico. <strong>Mico Mic</strong> appears in your apps’ microphone lists.</li>
+        <li>In Meet, Discord, Zoom or OBS, choose <strong>Mico Mic</strong> as the microphone.</li>
+        <li>Add clips to the Soundboard, and effects on the Patch.</li>
+      </ol>
+      <p class="more">
+        Older versions are on the <a href={releases}>releases page</a>. To build from source, see the
+        <a href={`${repo}#building`}>read me</a>.
+      </p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .page {
+    padding-top: var(--s-8);
+  }
+  h1 {
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  .lines {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-6);
+    margin-bottom: var(--s-7);
+  }
+  @media (max-width: 56rem) {
+    .lines {
+      grid-template-columns: 1fr;
+    }
+  }
+  .lines > div {
+    display: grid;
+    gap: var(--s-3);
+    align-content: start;
+  }
+  h2 {
+    font-size: var(--text-md);
+    letter-spacing: -0.01em;
+  }
+  .lines p {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .after {
+    display: grid;
+    gap: var(--s-4);
+    max-width: 40rem;
+    margin-top: var(--s-8);
+  }
+  .after h2 {
+    font-size: var(--text-xl);
+  }
+  ol {
+    display: grid;
+    gap: var(--s-2);
+    padding-left: 1.25rem;
+    color: var(--muted);
+  }
+  strong {
+    color: var(--text);
+    font-weight: 560;
+  }
+  .more {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+</style>
