@@ -97,10 +97,13 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS
           for f in mico-macos-*.dmg.sha256; do sha256sum -c "$f"; done
+          # A stable name for the website and install.sh (the versioned one stays too).
+          cp mico-macos-*.dmg mico-macos.dmg
+          sha256sum mico-macos.dmg > mico-macos.dmg.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Mico $GITHUB_REF_NAME" --generate-notes --latest \
             mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS \
-            mico-macos-*.dmg mico-macos-*.dmg.sha256
+            mico-macos-*.dmg mico-macos-*.dmg.sha256 mico-macos.dmg mico-macos.dmg.sha256
 
   publish-windows:
     needs: [release, windows]
