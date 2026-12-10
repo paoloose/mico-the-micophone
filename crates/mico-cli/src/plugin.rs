@@ -23,11 +23,15 @@ fn opts(r: RegistryArgs) -> Options {
 }
 
 fn index(paths: &Paths, r: RegistryArgs) -> std::sync::Arc<mico_registry::Index> {
+    index_from(paths, r).0
+}
+
+fn index_from(paths: &Paths, r: RegistryArgs) -> (std::sync::Arc<mico_registry::Index>, Origin) {
     let (index, origin) = registry::index(&paths.cache_dir, &opts(r));
     if matches!(origin, Origin::Bundled) && !r.offline {
         eprintln!("mico: using the plugin registry built into this Mico");
     }
-    index
+    (index, origin)
 }
 
 fn find<'a>(index: &'a mico_registry::Index, id: &str) -> Res<&'a PluginPick> {
@@ -59,17 +63,38 @@ struct Row<'a> {
     #[serde(flatten)]
     pick: &'a PluginPick,
     status: String,
+    /// bundled, installed, update, available, external or unavailable
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed_version: Option<String>,
+}
+
+impl<'a> Row<'a> {
+    fn new(pick: &'a PluginPick, installed: &Installed) -> Self {
+        let record = installed.plugins.get(&pick.id);
+        let state = if pick.bundled {
+            "bundled"
+        } else {
+            match record {
+                Some(r) if registry::newer(&pick.tested_version, &r.version) => "update",
+                Some(_) => "installed",
+                None if pick.download().is_some() => "available",
+                None if pick.downloads.is_empty() => "external",
+                None => "unavailable",
+            }
+        };
+        Row {
+            pick,
+            status: status(pick, installed),
+            state,
+            installed_version: record.map(|r| r.version.clone()),
+        }
+    }
 }
 
 fn print_list(picks: &[&PluginPick], installed: &Installed, json: bool) {
     if json {
-        let rows: Vec<_> = picks
-            .iter()
-            .map(|pick| Row {
-                pick,
-                status: status(pick, installed),
-            })
-            .collect();
+        let rows: Vec<_> = picks.iter().map(|pick| Row::new(pick, installed)).collect();
         print_json(&rows);
         return;
     }
@@ -175,9 +200,29 @@ pub fn run(paths: &Paths, action: PluginCmd, json: bool) -> Res<()> {
             }
         }
         PluginCmd::Catalog { registry: r } => {
-            let index = index(paths, r);
+            let (index, origin) = index_from(paths, r);
+            let installed = Installed::load(state);
             let all: Vec<_> = index.plugins.iter().collect();
-            print_list(&all, &Installed::load(state), json);
+            if json {
+                // With where it came from, for the window's plugin library.
+                #[derive(Serialize)]
+                struct Catalog<'a> {
+                    source: &'static str,
+                    generated_at: &'a str,
+                    plugins: Vec<Row<'a>>,
+                }
+                print_json(&Catalog {
+                    source: match origin {
+                        Origin::Fetched => "github",
+                        Origin::Cached => "cache",
+                        Origin::Bundled => "bundled",
+                    },
+                    generated_at: &index.generated_at,
+                    plugins: all.iter().map(|p| Row::new(p, &installed)).collect(),
+                });
+            } else {
+                print_list(&all, &installed, false);
+            }
         }
         PluginCmd::Search { query, registry: r } => {
             let index = index(paths, r);
@@ -192,10 +237,7 @@ pub fn run(paths: &Paths, action: PluginCmd, json: bool) -> Res<()> {
             let index = index(paths, r);
             let pick = find(&index, &id)?;
             if json {
-                print_json(&Row {
-                    pick,
-                    status: status(pick, &Installed::load(state)),
-                });
+                print_json(&Row::new(pick, &Installed::load(state)));
                 return Ok(());
             }
             println!("{} · {}", pick.name, pick.publisher);
