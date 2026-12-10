@@ -1,0 +1,112 @@
+---
+/** The stack, drawn as layers (in place of Rex's "built on libghostty" block). */
+const layers = [
+  { name: 'The window', what: 'egui, drawn at your screen’s refresh rate', color: 'var(--cable-outputs)' },
+  { name: 'The Mico engine', what: 'Rust, real time, no allocations on the audio thread', color: 'var(--signal)' },
+  { name: 'Your sound server', what: 'PipeWire · Core Audio · WASAPI', color: 'var(--cable-effects)' },
+];
+---
+
+<section class="section wrap built" aria-labelledby="built-title">
+  <div class="stack" aria-hidden="true">
+    {
+      layers.map((l, i) => (
+        <div class="layer" style={`--c:${l.color}; --i:${i}`}>
+          <span>{l.name}</span>
+        </div>
+      ))
+    }
+  </div>
+  <div class="copy">
+    <h2 id="built-title">Built like an audio tool, because it is one.</h2>
+    <p>
+      Mico mixes in a real-time engine written in Rust and talks straight to your system’s sound server. Its
+      tests run the real daemon against a private sound server and listen to what comes out. The whole thing is
+      free software under the GPL, developed in the open on GitHub.
+    </p>
+    <dl>
+      {
+        layers.map((l) => (
+          <div>
+            <dt>{l.name}</dt>
+            <dd>{l.what}</dd>
+          </div>
+        ))
+      }
+    </dl>
+  </div>
+</section>
+
+<style>
+  .built {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--s-8);
+    align-items: center;
+  }
+  @media (max-width: 60rem) {
+    .built {
+      grid-template-columns: 1fr;
+    }
+  }
+  .stack {
+    position: relative;
+    height: 22rem;
+    perspective: 1200px;
+  }
+  .layer {
+    position: absolute;
+    left: 10%;
+    right: 10%;
+    top: calc(14% + var(--i) * 24%);
+    height: 34%;
+    display: grid;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(160deg, color-mix(in srgb, var(--c) 30%, transparent), transparent 70%),
+      var(--stage);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent),
+      0 30px 50px -30px color-mix(in srgb, var(--c) 70%, transparent);
+    transform: rotateX(58deg) rotateZ(-38deg);
+    color: #f5f5f4;
+    font-weight: 600;
+    transition: transform var(--t-slow) var(--ease-out);
+  }
+  .stack:hover .layer {
+    transform: rotateX(58deg) rotateZ(-38deg) translateZ(calc((1 - var(--i)) * 30px));
+  }
+  .layer span {
+    transform: rotateZ(0deg);
+  }
+  .copy {
+    display: grid;
+    gap: var(--s-4);
+  }
+  h2 {
+    font-size: var(--text-2xl);
+  }
+  .copy p {
+    color: var(--muted);
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+  }
+  dl {
+    display: grid;
+    gap: var(--s-3);
+    margin-top: var(--s-3);
+  }
+  dl div {
+    display: grid;
+    grid-template-columns: 10rem 1fr;
+    gap: var(--s-3);
+    padding-top: var(--s-3);
+    border-top: 1px solid var(--line);
+    font-size: var(--text-sm);
+  }
+  dd {
+    color: var(--muted);
+  }
+</style>

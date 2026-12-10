@@ -1,0 +1,115 @@
+/*
+ * Mico's design tokens. Components read only these semantic names, never raw values.
+ *
+ * The page follows Superlogical's Rex in both themes: ink or white, one grotesk, pill
+ * buttons, cream for selection. Mico's own colours come from the app (crates/mico-gui/src/
+ * theme.rs): the yellow of its accent and LEDs, and one colour per kind of module, which are
+ * the colours of its patch cables. Stages (the app window, terminals, the visualizer) stay
+ * dark in both themes, like the app.
+ */
+:root {
+  /* follows the OS; the footer's switch pins one with data-theme */
+  color-scheme: light dark;
+
+  /* page: light-dark(light, dark) */
+  --page: light-dark(#ffffff, #10120f);
+  --raised: light-dark(#f5f5f4, #161915);
+  --raised-2: light-dark(#eeefed, #1d201c);
+  --line: light-dark(rgb(24 29 22 / 0.09), rgb(245 245 244 / 0.09));
+  --line-strong: light-dark(rgb(24 29 22 / 0.18), rgb(245 245 244 / 0.16));
+  --text: light-dark(#181d16, #f5f5f4);
+  --muted: light-dark(#5f635d, #a3a6a1);
+  --faint: light-dark(#8d918b, #6f736d);
+  --cream: #fff5d9;
+  --on-cream: #2a2412;
+  --selection: light-dark(rgb(242 194 48 / 0.28), rgb(255 245 217 / 0.22));
+
+  /* buttons: solid text colour on the page, inverted */
+  --button: light-dark(#181d16, #f5f5f4);
+  --on-button: light-dark(#f5f5f4, #10120f);
+  --button-soft: light-dark(#f3f4f3, rgb(245 245 244 / 0.08));
+  --on-button-soft: light-dark(#4d514b, #d9dbd7);
+
+  /* the app, in every theme */
+  --stage: #0b0c0b;
+  --app-bg: #141416;
+  --app-canvas: #1a1b1e;
+  --app-dot: #26272b;
+  --app-card: #232427;
+  --app-control: #2c2d31;
+  --app-line: #34363b;
+  --app-text: #e6e6e6;
+  --app-dim: #8a8d93;
+
+  /* signals */
+  --signal: #f2c230;
+  --on-signal: #1a1404;
+  --live: #e84a3c;
+  --ok: #3ccf5a;
+  --led-off: #2a2b2e;
+
+  /* cable colours, by module kind */
+  --cable-inputs: #d98a3a;
+  --cable-sources: #c9a93a;
+  --cable-effects: #3aa6a0;
+  --cable-utilities: #8a6fd1;
+  --cable-outputs: #5aa84f;
+
+  /* type */
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --text-xs: 0.8125rem;   /* 13 */
+  --text-sm: 0.9375rem;   /* 15 */
+  --text-md: 1.0625rem;   /* 17 */
+  --text-lg: clamp(1.1875rem, 1rem + 0.6vw, 1.4375rem);   /* 19 → 23: Rex's large body */
+  --text-xl: clamp(1.5rem, 1.2rem + 1vw, 1.875rem);
+  --text-2xl: clamp(2rem, 1.4rem + 2vw, 2.75rem);          /* section titles, Rex's 44 */
+  --text-3xl: clamp(2.4rem, 1.4rem + 3.2vw, 3.75rem);      /* the hero */
+  --text-giant: clamp(8rem, 30vw, 26rem);                  /* the footer wordmark */
+  --leading-tight: 1.08;
+  --leading-snug: 1.3;
+  --leading-body: 1.5;
+  --tracking-display: -0.035em;
+  --tracking-title: -0.022em;
+
+  /* space: 4 px steps */
+  --s-1: 0.25rem;
+  --s-2: 0.5rem;
+  --s-3: 0.75rem;
+  --s-4: 1rem;
+  --s-5: 1.5rem;
+  --s-6: 2rem;
+  --s-7: 3rem;
+  --s-8: 4rem;
+  --s-9: 6rem;
+  --s-10: 9rem;
+  --measure: 38rem;
+  --page-width: 72rem;
+  --gutter: clamp(1.25rem, 4vw, 2.5rem);
+
+  /* shape */
+  --radius-sm: 6px;
+  --radius-md: 10px;     /* window chrome */
+  --radius-lg: 14px;     /* cards */
+  --radius-xl: 22px;     /* stages */
+  --radius-pill: 999px;
+
+  /* motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --t-fast: 140ms;
+  --t-med: 320ms;
+  --t-slow: 900ms;
+
+  /* depth: only for things that float over the visualizer */
+  --float-shadow: 0 30px 80px -20px light-dark(rgb(24 29 22 / 0.45), rgb(0 0 0 / 0.7)),
+    0 0 0 1px light-dark(rgb(24 29 22 / 0.08), rgb(255 255 255 / 0.06));
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}

@@ -1,0 +1,100 @@
+---
+/** A shell command with a copy button. */
+import { Icon } from 'astro-icon/components';
+
+interface Props {
+  command: string;
+  prompt?: string;
+  class?: string;
+}
+const { command, prompt = '$', class: cls } = Astro.props;
+---
+
+<div class:list={['copy', cls]} data-copy={command}>
+  <code><span class="prompt" aria-hidden="true">{prompt}</span>{command}</code>
+  <button type="button" class="btn" aria-label="Copy command">
+    <Icon name="ph:copy" class="i copy-i" aria-hidden="true" />
+    <Icon name="ph:check" class="i done-i" aria-hidden="true" />
+  </button>
+</div>
+
+<script>
+  document.addEventListener('click', async (e) => {
+    const btn = (e.target as Element).closest('.copy .btn');
+    if (!btn) return;
+    const box = btn.closest<HTMLElement>('.copy')!;
+    try {
+      await navigator.clipboard.writeText(box.dataset.copy ?? '');
+      box.classList.add('copied');
+      btn.setAttribute('aria-label', 'Copied');
+      setTimeout(() => {
+        box.classList.remove('copied');
+        btn.setAttribute('aria-label', 'Copy command');
+      }, 1600);
+    } catch {
+      /* clipboard refused: the text stays selectable */
+    }
+  });
+</script>
+
+<style>
+  .copy {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    min-width: 0;
+    padding: 0.35rem 0.35rem 0.35rem 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: var(--raised);
+    font-size: var(--text-xs);
+  }
+  code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+    color: var(--text);
+  }
+  .prompt {
+    color: var(--faint);
+    margin-right: 0.75ch;
+    user-select: none;
+  }
+  .btn {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 2rem;
+    height: 2rem;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .btn:hover {
+    background: var(--button-soft);
+    color: var(--text);
+  }
+  .i {
+    width: 1rem;
+    height: 1rem;
+    grid-area: 1 / 1;
+    transition: opacity var(--t-fast), transform var(--t-med) var(--ease-out);
+  }
+  .done-i {
+    opacity: 0;
+    transform: scale(0.6);
+    color: var(--ok);
+  }
+  .copied .done-i {
+    opacity: 1;
+    transform: none;
+  }
+  .copied .copy-i {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+</style>

@@ -1,0 +1,149 @@
+---
+/** Rex's "a terminal your agents and scripts can drive", for Mico's CLI. */
+import { Icon } from 'astro-icon/components';
+import { cliDocs } from '~/data/site';
+
+const steps = [
+  {
+    say: 'Find an effect in Mico’s registry.',
+    cmd: 'mico plugin search noise',
+    out: `input-sensitivity     Input Sensitivity: Silence background noise whenever you stop talking. (ships with Mico)
+deepfilternet-ladspa  DeepFilter Mono: Remove noise with a deep neural network, like Krisp, on your own computer. (available)
+rnnoise-lv2           RNNoise: Reduce background noise while keeping speech clear. (available)`,
+  },
+  {
+    say: 'Install it. The download is checked against the registry before it lands.',
+    cmd: 'mico plugin install rnnoise-lv2',
+    out: '/home/you/.local/share/mico/plugins/rnnoise_mono.lv2',
+  },
+  {
+    say: 'Put it on your voice.',
+    cmd: 'mico fx add "RNNoise suppression for voice (Mono, LV2)"',
+  },
+  {
+    say: 'Play a clip into the call.',
+    cmd: 'mico play airhorn',
+  },
+  {
+    say: 'Mute yourself, from a script or a desktop shortcut.',
+    cmd: 'mico mute mic',
+  },
+  {
+    say: 'Follow what happens, as JSON.',
+    cmd: 'mico watch --json',
+  },
+];
+const chips = ['play', 'stop', 'mute', 'level', 'fx', 'route', 'plugin', 'watch', 'doctor'];
+---
+
+<section class="section wrap cli" aria-labelledby="cli-title">
+  <div class="head">
+    <h2 id="cli-title">A microphone your scripts can drive.</h2>
+    <p>
+      Everything in the window is also a command. Every command speaks <code>--json</code>, and starts Mico in
+      milliseconds when it is not running.
+    </p>
+  </div>
+
+  <ol class="steps">
+    {
+      steps.map((s) => (
+        <li>
+          <p class="say">{s.say}</p>
+          <pre class="term"><code><span class="prompt">$ </span>{s.cmd}{s.out && <span class="out">{'\n' + s.out}</span>}</code></pre>
+        </li>
+      ))
+    }
+  </ol>
+
+  <div class="chips">
+    {chips.map((c) => <code>mico {c}</code>)}
+    <a href={cliDocs} class="all">Every command <Icon name="ph:arrow-up-right" aria-hidden="true" /></a>
+  </div>
+</section>
+
+<style>
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s-6) var(--s-6);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+  @media (max-width: 56rem) {
+    .steps {
+      grid-template-columns: 1fr;
+    }
+  }
+  li {
+    display: grid;
+    align-content: start;
+    gap: var(--s-3);
+    counter-increment: step;
+  }
+  .say {
+    display: flex;
+    gap: var(--s-3);
+    align-items: baseline;
+  }
+  .say::before {
+    content: counter(step);
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 50%;
+    background: var(--button-soft);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .term {
+    margin: 0;
+    padding: var(--s-4) var(--s-5);
+    border-radius: var(--radius-lg);
+    background: var(--stage);
+    color: var(--app-text);
+    font-size: var(--text-xs);
+    line-height: 1.65;
+    overflow-x: auto;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+  }
+  .prompt {
+    color: var(--signal);
+    user-select: none;
+  }
+  .out {
+    color: var(--app-dim);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2);
+    margin-top: var(--s-7);
+  }
+  .chips code {
+    padding: 0.3rem 0.7rem;
+    border-radius: var(--radius-pill);
+    background: var(--raised);
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+  .all {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25em;
+    margin-left: var(--s-2);
+    color: var(--text);
+    font-size: var(--text-sm);
+  }
+  .all :global(svg) {
+    width: 0.9em;
+    height: 0.9em;
+  }
+</style>

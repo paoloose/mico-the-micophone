@@ -1,0 +1,273 @@
+---
+/**
+ * Links, the theme switch, and a giant "mico" whose letters are soundboard pads. Typing the
+ * Konami code puts the page on air.
+ */
+import { Icon } from 'astro-icon/components';
+import { cliDocs, docs, pluginDocs, registryIndex, releases, repo } from '~/data/site';
+import { href } from '~/lib/url';
+
+const columns = [
+  {
+    title: 'Mico',
+    links: [
+      { label: 'Download', href: href('download/') },
+      { label: 'Changelog', href: releases },
+      { label: 'Source code', href: repo },
+      { label: 'Report a problem', href: `${repo}/issues` },
+    ],
+  },
+  {
+    title: 'Plugins',
+    links: [
+      { label: 'All plugins', href: href('plugins/') },
+      { label: 'Add a plugin', href: href('plugins/contribute/') },
+      { label: 'Registry index', href: registryIndex },
+      { label: 'Effects guide', href: pluginDocs },
+    ],
+  },
+  {
+    title: 'Learn',
+    links: [
+      { label: 'Read me', href: docs },
+      { label: 'Command line', href: cliDocs },
+      { label: 'Development', href: `${repo}/blob/main/docs/development.md` },
+    ],
+  },
+];
+const letters = [
+  { ch: 'm', pad: '1' },
+  { ch: 'i', pad: '3' },
+  { ch: 'c', pad: '5' },
+  { ch: 'o', pad: '6' },
+];
+---
+
+<footer class="footer" data-footer>
+  <div class="inner">
+    <div class="lead">
+      <p class="onair" data-onair>
+        <span class="led"></span>
+        <span data-onair-label>Off air</span>
+      </p>
+      <p class="note">
+        Free software under the GPL. Built with Rust, egui and PipeWire, by people who wanted an airhorn in their stand-up.
+      </p>
+      <div class="theme" role="radiogroup" aria-label="Theme">
+        <button type="button" role="radio" data-theme-set="system" aria-label="Follow the system"><Icon name="ph:circle-half" /></button>
+        <button type="button" role="radio" data-theme-set="light" aria-label="Light"><Icon name="ph:sun" /></button>
+        <button type="button" role="radio" data-theme-set="dark" aria-label="Dark"><Icon name="ph:moon" /></button>
+      </div>
+    </div>
+    {
+      columns.map((c) => (
+        <nav aria-label={c.title}>
+          <h2>{c.title}</h2>
+          <ul>
+            {c.links.map((l) => (
+              <li>
+                <a href={l.href}>{l.label}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ))
+    }
+  </div>
+  <div class="word" aria-hidden="true">
+    {
+      letters.map((l) => (
+        <button type="button" tabindex="-1" class="letter" data-letter-pad={l.pad}>
+          {l.ch}
+        </button>
+      ))
+    }
+  </div>
+</footer>
+
+<script>
+  import { engine, pads } from '~/lib/audio';
+
+  // theme
+  const root = document.documentElement;
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-theme-set]');
+  const mark = () => {
+    const current = root.dataset.theme ?? 'system';
+    for (const b of buttons) b.setAttribute('aria-checked', String(b.dataset.themeSet === current));
+  };
+  for (const b of buttons) {
+    b.addEventListener('click', () => {
+      const t = b.dataset.themeSet!;
+      if (t === 'system') {
+        delete root.dataset.theme;
+        localStorage.removeItem('mico-theme');
+      } else {
+        root.dataset.theme = t;
+        localStorage.setItem('mico-theme', t);
+      }
+      mark();
+    });
+  }
+  mark();
+
+  // the wordmark plays
+  for (const el of document.querySelectorAll<HTMLButtonElement>('[data-letter-pad]')) {
+    const pad = pads.find((p) => p.key === el.dataset.letterPad)!;
+    el.style.setProperty('--pad', pad.color);
+    el.addEventListener('pointerdown', () => {
+      engine.play(pad);
+      el.classList.remove('lit');
+      void el.offsetWidth;
+      el.classList.add('lit');
+    });
+  }
+
+  // ↑ ↑ ↓ ↓ ← → ← → b a: on air
+  const code = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a'];
+  let at = 0;
+  window.addEventListener('keydown', (e) => {
+    at = e.key === code[at] ? at + 1 : e.key === code[0] ? 1 : 0;
+    if (at < code.length) return;
+    at = 0;
+    const on = root.toggleAttribute('data-onair');
+    document.querySelector('[data-onair-label]')!.textContent = on ? 'On air' : 'Off air';
+    if (on) engine.play(pads[0]!);
+  });
+</script>
+
+<style>
+  .footer {
+    margin-top: var(--s-10);
+    border-top: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .inner {
+    display: grid;
+    grid-template-columns: 1.6fr repeat(3, 1fr);
+    gap: var(--s-6);
+    max-width: var(--page-width);
+    margin: 0 auto;
+    padding: var(--s-8) var(--gutter) var(--s-6);
+  }
+  @media (max-width: 52rem) {
+    .inner {
+      grid-template-columns: 1fr 1fr;
+    }
+    .lead {
+      grid-column: 1 / -1;
+    }
+  }
+  .lead {
+    display: grid;
+    align-content: start;
+    gap: var(--s-4);
+  }
+  .onair {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    font-weight: 560;
+  }
+  .led {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: var(--led-off);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  :global(:root[data-onair]) .led {
+    background: var(--live);
+    box-shadow: 0 0 12px var(--live);
+    animation: blink 1.2s steps(2) infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.55;
+    }
+  }
+  .note {
+    max-width: 24rem;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  h2 {
+    margin-bottom: var(--s-3);
+    font-size: var(--text-sm);
+    font-weight: 560;
+    letter-spacing: 0;
+  }
+  ul {
+    display: grid;
+    gap: var(--s-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  nav a {
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+  }
+  nav a:hover {
+    color: var(--text);
+  }
+  .theme {
+    display: inline-flex;
+    width: fit-content;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+  }
+  .theme button {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--faint);
+    cursor: pointer;
+  }
+  .theme button[aria-checked='true'] {
+    background: var(--button-soft);
+    color: var(--text);
+  }
+  .theme :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .word {
+    display: flex;
+    justify-content: center;
+    margin-bottom: -0.24em;
+    font-size: var(--text-giant);
+    font-weight: 700;
+    line-height: 0.8;
+    letter-spacing: -0.06em;
+  }
+  .letter {
+    padding: 0 0.01em;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--raised-2);
+    cursor: pointer;
+    transition: color var(--t-slow) var(--ease-out), text-shadow var(--t-slow) var(--ease-out);
+  }
+  .letter:hover {
+    color: color-mix(in srgb, var(--raised-2), var(--pad) 25%);
+  }
+  .letter.lit {
+    animation: lit 900ms var(--ease-out);
+  }
+  @keyframes lit {
+    0% {
+      color: var(--pad);
+      text-shadow: 0 0 60px var(--pad);
+    }
+  }
+  :global(:root[data-onair]) .letter {
+    color: color-mix(in srgb, var(--raised-2), var(--live) 30%);
+  }
+</style>

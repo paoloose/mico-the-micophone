@@ -1,0 +1,135 @@
+---
+import { Image } from 'astro:assets';
+import { Icon } from 'astro-icon/components';
+import mark from '~/assets/brand/mico-trim.png';
+import Button from '~/components/ui/Button.astro';
+import { nav, repo } from '~/data/site';
+import { href } from '~/lib/url';
+---
+
+<header class="nav">
+  <div class="inner">
+    <a class="brand" href={href('/')} aria-label="Mico, home">
+      <Image src={mark} alt="" width={26} height={32} class="mark" loading="eager" />
+      <span>Mico</span>
+    </a>
+    <nav aria-label="Main">
+      <ul>
+        {
+          nav.map((item) => (
+            <li>
+              <a href={item.external ? item.href : href(item.href)} {...(item.external ? { target: '_blank', rel: 'noopener' } : {})}>
+                {item.label}
+                {item.external && <Icon name="ph:arrow-up-right" class="ext" aria-hidden="true" />}
+              </a>
+            </li>
+          ))
+        }
+        <li class="gh">
+          <a href={repo} target="_blank" rel="noopener" aria-label="Mico on GitHub">
+            <Icon name="simple-icons:github" class="gh-icon" aria-hidden="true" />
+          </a>
+        </li>
+      </ul>
+    </nav>
+    <Button href={href('download/')} variant="solid" icon="ph:download-simple" class="dl" data-os-download>
+      <span data-os-label>Download</span>
+    </Button>
+  </div>
+</header>
+
+<script>
+  import { detectOs, osName } from '~/lib/os';
+  const os = detectOs();
+  if (os) {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-os-label]')) {
+      el.textContent = `Download for ${osName[os]}`;
+    }
+    for (const a of document.querySelectorAll<HTMLAnchorElement>('a[data-os-download]')) {
+      a.href = `${a.getAttribute('href')}#${os}`;
+    }
+  }
+</script>
+
+<style>
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: color-mix(in srgb, var(--page) 78%, transparent);
+    backdrop-filter: blur(14px) saturate(1.4);
+    -webkit-backdrop-filter: blur(14px) saturate(1.4);
+    border-bottom: 1px solid transparent;
+    transition: border-color var(--t-med);
+  }
+  .inner {
+    display: flex;
+    align-items: center;
+    gap: var(--s-5);
+    max-width: var(--page-width);
+    height: 4rem;
+    margin: 0 auto;
+    padding: 0 var(--gutter);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: var(--s-2);
+    font-weight: 600;
+    font-size: 1.0625rem;
+    letter-spacing: -0.01em;
+    text-decoration: none;
+  }
+  .mark {
+    width: 26px;
+    height: auto;
+  }
+  nav {
+    margin-left: auto;
+  }
+  ul {
+    display: flex;
+    align-items: center;
+    gap: var(--s-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2em;
+    padding: 0.5rem 0.75rem;
+    border-radius: var(--radius-pill);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+    transition: color var(--t-fast);
+  }
+  li a:hover {
+    color: var(--text);
+  }
+  .ext {
+    width: 0.85em;
+    height: 0.85em;
+    opacity: 0.7;
+  }
+  .gh-icon {
+    width: 1.1rem;
+    height: 1.1rem;
+  }
+  @media (max-width: 52rem) {
+    li:not(:first-child):not(.gh) {
+      display: none;
+    }
+  }
+  @media (max-width: 30rem) {
+    .dl :global([data-os-label]) {
+      font-size: 0;
+    }
+    .dl :global([data-os-label])::after {
+      content: 'Get';
+      font-size: var(--text-sm);
+    }
+  }
+</style>

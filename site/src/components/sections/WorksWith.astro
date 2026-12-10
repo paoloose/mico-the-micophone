@@ -1,0 +1,83 @@
+---
+import { Icon } from 'astro-icon/components';
+
+const apps = [
+  { name: 'Google Meet', icon: 'simple-icons:googlemeet' },
+  { name: 'Discord', icon: 'simple-icons:discord' },
+  { name: 'Zoom', icon: 'simple-icons:zoom' },
+  { name: 'OBS Studio', icon: 'simple-icons:obsstudio' },
+  { name: 'Microsoft Teams', icon: 'simple-icons:microsoftteams' },
+  { name: 'Slack', icon: 'simple-icons:slack' },
+  { name: 'Twitch', icon: 'simple-icons:twitch' },
+  { name: 'Telegram', icon: 'simple-icons:telegram' },
+  { name: 'Jitsi', icon: 'simple-icons:jitsi' },
+  { name: 'Signal', icon: 'simple-icons:signal' },
+];
+---
+
+<section class="works" aria-label="Works with any app that has a microphone setting">
+  <p>Shows up as a microphone in every app</p>
+  <div class="track">
+    <ul>
+      {
+        [...apps, ...apps].map((a, i) => (
+          <li aria-hidden={i >= apps.length ? 'true' : undefined}>
+            <Icon name={a.icon} aria-hidden="true" />
+            <span>{a.name}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</section>
+
+<style>
+  .works {
+    display: grid;
+    gap: var(--s-5);
+    padding-block: var(--s-6) var(--s-8);
+    text-align: center;
+  }
+  p {
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+  .track {
+    overflow: hidden;
+    mask: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  }
+  ul {
+    display: flex;
+    gap: var(--s-8);
+    width: max-content;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    animation: scroll 50s linear infinite;
+  }
+  .track:hover ul {
+    animation-play-state: paused;
+  }
+  li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--faint);
+    font-size: var(--text-md);
+    font-weight: 520;
+    white-space: nowrap;
+    transition: color var(--t-med);
+  }
+  li:hover {
+    color: var(--text);
+  }
+  li :global(svg) {
+    width: 1.4rem;
+    height: 1.4rem;
+  }
+  @keyframes scroll {
+    to {
+      transform: translateX(calc(-50% - var(--s-8) / 2));
+    }
+  }
+</style>

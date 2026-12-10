@@ -140,7 +140,7 @@ pub enum Cmd {
         #[arg(long)]
         catalog: bool,
     },
-    /// Manage native effect files in Mico's local plugin directory.
+    /// Install plugins from Mico's registry and manage Mico's plugin folder.
     Plugin {
         #[command(subcommand)]
         action: PluginCmd,

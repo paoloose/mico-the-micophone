@@ -1,0 +1,109 @@
+---
+import { Icon } from 'astro-icon/components';
+import MediaSlot from '~/components/ui/MediaSlot.astro';
+import StatusLed from '~/components/ui/StatusLed.astro';
+import { platforms } from '~/data/platforms';
+
+const detail: Record<string, string> = {
+  linux: 'Built on PipeWire. Mico Mic is a real PipeWire source, survives the mic being unplugged and the sound server restarting, and never becomes your default microphone by itself.',
+  macos: 'A Core Audio driver adds Mico Mic for every app. One installer for Apple silicon and Intel, with app capture on macOS 14.2 and newer.',
+  windows: 'Mico Mic appears as a USB microphone through usbip-win2, a driver Microsoft signed. Nothing to turn off in Windows security settings.',
+};
+---
+
+<section class="section wrap" aria-labelledby="platforms-title">
+  <div class="head">
+    <h2 id="platforms-title">Made for the computer you already have.</h2>
+    <p>The same Mico on Linux, macOS and Windows. Linux is ready for every day; macOS and Windows are previews.</p>
+  </div>
+  <div data-tabs class="platforms">
+    <div class="tablist" role="tablist" aria-label="Platforms">
+      {
+        platforms.map((p, i) => (
+          <button type="button" role="tab" id={`ptab-${p.id}`} data-tab={p.id} aria-controls={`ppanel-${p.id}`} aria-selected={i === 0 ? 'true' : 'false'}>
+            <Icon name={p.icon} aria-hidden="true" />
+            {p.name}
+            <StatusLed state={p.status === 'released' ? 'ok' : 'signal'} />
+          </button>
+        ))
+      }
+    </div>
+    {
+      platforms.map((p, i) => (
+        <div class="panel" role="tabpanel" id={`ppanel-${p.id}`} aria-labelledby={`ptab-${p.id}`} hidden={i !== 0}>
+          <MediaSlot id={`platform-${p.id}`} alt={`Mico on ${p.name}`} ratio="16 / 10" />
+          <div class="side">
+            <p class="status">{p.status === 'released' ? 'Released' : 'Preview'}</p>
+            <p>{detail[p.id]}</p>
+            <p class="req">{p.requires}</p>
+          </div>
+        </div>
+      ))
+    }
+  </div>
+</section>
+
+<script>
+  import { mountTabs } from '~/lib/tabs';
+  mountTabs();
+</script>
+
+<style>
+  .tablist {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    margin-bottom: var(--s-6);
+    border-radius: var(--radius-pill);
+    background: var(--raised);
+  }
+  [role='tab'] {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55em;
+    min-height: 2.4rem;
+    padding: 0 1.1rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  [role='tab'][aria-selected='true'] {
+    background: var(--page);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 0 0 1px var(--line);
+  }
+  [role='tab'] > :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr);
+    gap: var(--s-6);
+    align-items: end;
+  }
+  .panel[hidden] {
+    display: none;
+  }
+  @media (max-width: 56rem) {
+    .panel {
+      grid-template-columns: 1fr;
+    }
+  }
+  .side {
+    display: grid;
+    gap: var(--s-3);
+    color: var(--muted);
+  }
+  .status {
+    color: var(--text);
+    font-weight: 560;
+  }
+  .req {
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+</style>

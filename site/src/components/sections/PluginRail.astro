@@ -1,0 +1,50 @@
+---
+import { getCollection } from 'astro:content';
+import Button from '~/components/ui/Button.astro';
+import PluginCard from '~/components/plugins/PluginCard.astro';
+import { sortPlugins } from '~/lib/plugins';
+import { href } from '~/lib/url';
+
+const all = await getCollection('plugins');
+const featured = sortPlugins(all.filter((p) => p.data.featured));
+---
+
+<section class="section rail" aria-labelledby="rail-title">
+  <div class="wrap">
+    <div class="head">
+      <h2 id="rail-title">A plugin library, with no accounts.</h2>
+      <p>
+        Every plugin is reviewed and kept in Mico’s repository, and its builds are hosted on GitHub. Install one
+        from the window or with one command. Nothing to sign up for.
+      </p>
+    </div>
+  </div>
+  <div class="track wrap">
+    {featured.map((p) => <PluginCard plugin={p} compact />)}
+  </div>
+  <div class="wrap more">
+    <Button href={href('plugins/')} variant="soft">All {all.length} plugins</Button>
+    <Button href={href('plugins/contribute/')} variant="ghost" icon="ph:git-pull-request">Add yours</Button>
+  </div>
+</section>
+
+<style>
+  .track {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(17rem, 1fr);
+    gap: var(--s-4);
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    padding-bottom: var(--s-3);
+    scrollbar-width: thin;
+  }
+  .track > :global(*) {
+    scroll-snap-align: start;
+  }
+  .more {
+    display: flex;
+    gap: var(--s-3);
+    margin-top: var(--s-6);
+  }
+</style>

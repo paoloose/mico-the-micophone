@@ -1,0 +1,26 @@
+---
+/** A canvas for the sound visualizer (src/lib/visualizer.ts). Fills its container. */
+interface Props {
+  scale?: number;
+  class?: string;
+  label?: string;
+}
+const { scale = 0.7, class: cls, label = 'Rings of light that move with the sound' } = Astro.props;
+---
+
+<canvas class:list={['viz', cls]} data-visualizer data-scale={scale} role="img" aria-label={label}></canvas>
+
+<script>
+  import { mountVisualizers } from '~/lib/visualizer';
+  mountVisualizers();
+</script>
+
+<style>
+  .viz {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--stage);
+  }
+</style>

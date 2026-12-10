@@ -1,0 +1,179 @@
+---
+import { Icon } from 'astro-icon/components';
+import MediaSlot from '~/components/ui/MediaSlot.astro';
+
+const items = [
+  {
+    id: 'soundboard',
+    icon: 'ph:squares-four',
+    label: 'Soundboard',
+    title: 'Clips on pads, in banks, at a keypress.',
+    text: 'Drop in WAV, MP3, OGG or FLAC files. Give each pad an emoji, a colour and a level, and choose whether a second press restarts it, plays it again, or stops it. Long files stream from disk.',
+    points: ['Now Playing cards with waveform seek, loop and fade', 'Loudness matched, with a limiter on the way out', 'A second board for clips only you hear'],
+    media: 'show-soundboard',
+    alt: 'The Soundboard tab with a bank of colourful pads, one of them playing.',
+  },
+  {
+    id: 'effects',
+    icon: 'ph:waveform',
+    label: 'Effects',
+    title: 'Real audio plugins on your voice.',
+    text: 'Mico runs CLAP, LV2, LADSPA and VST3 plugins: noise suppression, a gate, a compressor, a delay. Each runs in its own process, so a plugin that crashes is turned off and your voice keeps going.',
+    points: ['Install from the registry in one click', 'As many instances as you like', 'Test mic shows your level before a call'],
+    media: 'show-effects',
+    alt: 'Adding an effect: the Add menu filtered to noise suppression plugins.',
+  },
+  {
+    id: 'apps',
+    icon: 'ph:app-window',
+    label: 'Apps',
+    title: 'Share an app’s sound with the call.',
+    text: 'Add an Application module and wire it to Mico Mic. Music from a player, a game, a browser tab: the call hears it next to your voice. Turn on Only to Mico and you stop hearing it twice.',
+    points: ['One module per app', 'Its own level on every cable', 'Linux, macOS 14.2 and newer, Windows 11'],
+    media: 'show-apps',
+    alt: 'An Application module for a music player wired to Mico Mic beside the microphone.',
+  },
+  {
+    id: 'modulation',
+    icon: 'ph:wave-sine',
+    label: 'Modulation',
+    title: 'Controls that move by themselves.',
+    text: 'An LFO or an Envelope Follower can move any plugin control between two values: a filter that breathes with your voice, a tremolo in time with the tempo. Pair Vital with the Vocoder and you are a robot.',
+    points: ['Rate, shape, phase and skew', 'Follows the tempo set in Mico', 'Vocoder with 18 bands by default'],
+    media: 'show-modulation',
+    alt: 'An LFO module moving a plugin control between two values.',
+  },
+];
+---
+
+<section class="section wrap" aria-labelledby="show-title">
+  <div class="head">
+    <h2 id="show-title">One window for everything you send to a call.</h2>
+    <p>Every box is a module, every cable carries sound. Wire them however you like.</p>
+  </div>
+
+  <div class="show" data-tabs>
+    <div class="tablist" role="tablist" aria-label="What Mico does">
+      {
+        items.map((it, i) => (
+          <button type="button" role="tab" id={`tab-${it.id}`} data-tab={it.id} aria-controls={`panel-${it.id}`} aria-selected={i === 0 ? 'true' : 'false'}>
+            <Icon name={it.icon} aria-hidden="true" />
+            {it.label}
+          </button>
+        ))
+      }
+    </div>
+    {
+      items.map((it, i) => (
+        <div class="panel" role="tabpanel" id={`panel-${it.id}`} aria-labelledby={`tab-${it.id}`} hidden={i !== 0}>
+          <div class="copy">
+            <h3>{it.title}</h3>
+            <p>{it.text}</p>
+            <ul>
+              {it.points.map((pt) => (
+                <li>
+                  <Icon name="ph:check" aria-hidden="true" />
+                  {pt}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <MediaSlot id={it.media} alt={it.alt} class="shot" />
+        </div>
+      ))
+    }
+  </div>
+</section>
+
+<script>
+  import { mountTabs } from '~/lib/tabs';
+  mountTabs();
+</script>
+
+<style>
+  .tablist {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+    margin-bottom: var(--s-6);
+  }
+  [role='tab'] {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5em;
+    min-height: 2.5rem;
+    padding: 0 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    cursor: pointer;
+    transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+  }
+  [role='tab']:hover {
+    color: var(--text);
+  }
+  [role='tab'][aria-selected='true'] {
+    border-color: transparent;
+    background: var(--cream);
+    color: var(--on-cream);
+  }
+  [role='tab'] :global(svg) {
+    width: 1.05rem;
+    height: 1.05rem;
+  }
+  .panel {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr);
+    gap: var(--s-7);
+    align-items: center;
+  }
+  .panel[hidden] {
+    display: none;
+  }
+  @media (max-width: 56rem) {
+    .panel {
+      grid-template-columns: 1fr;
+    }
+  }
+  .copy {
+    display: grid;
+    gap: var(--s-4);
+  }
+  h3 {
+    font-size: var(--text-xl);
+  }
+  .copy p {
+    color: var(--muted);
+  }
+  ul {
+    display: grid;
+    gap: var(--s-2);
+    margin: var(--s-2) 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--text-sm);
+  }
+  li {
+    display: flex;
+    gap: var(--s-2);
+    align-items: baseline;
+  }
+  li :global(svg) {
+    flex: none;
+    width: 0.95rem;
+    height: 0.95rem;
+    color: var(--ok);
+    translate: 0 2px;
+  }
+  .panel:not([hidden]) .shot {
+    animation: swap var(--t-med) var(--ease-out);
+  }
+  @keyframes swap {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+</style>

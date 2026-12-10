@@ -1,0 +1,77 @@
+---
+import Button from '~/components/ui/Button.astro';
+import Visualizer from '~/components/stage/Visualizer.astro';
+import { href } from '~/lib/url';
+---
+
+<section class="wrap cta-wrap" aria-labelledby="cta-title">
+  <div class="cta">
+    <Visualizer scale={0.5} label="" />
+    <div class="content">
+      <h2 id="cta-title">Go on air.</h2>
+      <p>Your next call can have a soundboard, a noise filter and your favourite song. Set it up once.</p>
+      <div class="actions">
+        <Button href={href('download/')} icon="ph:download-simple" data-os-download><span data-os-label>Download</span></Button>
+        <Button href={href('plugins/')} variant="soft" class="on-dark">Browse plugins</Button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .cta-wrap {
+    padding-block: var(--s-9) 0;
+  }
+  .cta {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: 28rem;
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    isolation: isolate;
+    text-align: center;
+  }
+  /* a soft shade behind the words keeps them readable over the rings */
+  .cta::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(closest-side, rgb(11 12 11 / 0.82), rgb(11 12 11 / 0.35) 70%, transparent);
+    pointer-events: none;
+  }
+  .content {
+    z-index: 1;
+    position: relative;
+    display: grid;
+    justify-items: center;
+    gap: var(--s-4);
+    padding: var(--s-8) var(--gutter);
+    color: #f5f5f4;
+  }
+  h2 {
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  p {
+    max-width: 30rem;
+    color: rgb(245 245 244 / 0.72);
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-3);
+    margin-top: var(--s-3);
+  }
+  .actions :global(.solid) {
+    background: #f5f5f4;
+    color: #10120f;
+  }
+  .actions :global(.on-dark) {
+    background: rgb(245 245 244 / 0.12);
+    color: #f5f5f4;
+  }
+</style>
