@@ -181,3 +181,9 @@ pre {
   text-align: center;
   justify-items: center;
 }
+
+:root[data-theme='light'] .frame {
+  background:
+    radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--tint) 10%, transparent), transparent 70%),
+    var(--frame);
+}
