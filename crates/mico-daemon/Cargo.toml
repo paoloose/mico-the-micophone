@@ -59,6 +59,8 @@ windows = { version = "0.62", features = [
 tempfile.workspace = true
 mico-fx.workspace = true
 mico-testkit.workspace = true
+mico-registry.workspace = true
+sha2.workspace = true
 
 [[bin]]
 name = "micod"

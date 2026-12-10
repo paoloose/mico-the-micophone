@@ -237,16 +237,61 @@ pub enum DebugCmd {
 pub enum PluginCmd {
     /// Print the Mico plugin directory.
     Dir,
-    /// List files managed by Mico.
-    List,
-    /// List the reviewed picks shipped with this version of Mico.
-    Catalog,
-    /// Download and verify a reviewed Linux plugin by its catalog ID.
-    Get { id: String },
-    /// Install a catalog ID or a trusted local .clap, .so, or .lv2 artifact.
-    Install { path: PathBuf },
-    /// Remove a managed artifact by filename.
+    /// List plugin files in Mico's plugin directory, with updates from the registry.
+    List {
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// List every plugin in Mico's registry.
+    Catalog {
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Find registry plugins by name, id, category or tag.
+    Search {
+        query: String,
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Show a registry plugin: what it does, its builds and how to install it.
+    Info {
+        id: String,
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Install a registry plugin by id, or a trusted local .clap, .so or .lv2 artifact.
+    Install {
+        /// A registry id (`rnnoise-lv2`), or a path to a local plugin file.
+        plugin: PathBuf,
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Same as `install` with a registry id.
+    #[command(hide = true)]
+    Get {
+        id: String,
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Install newer reviewed builds of plugins installed from the registry.
+    Update {
+        /// One plugin; all of them when omitted.
+        id: Option<String>,
+        #[command(flatten)]
+        registry: RegistryArgs,
+    },
+    /// Remove a plugin installed from the registry (by id) or a managed file (by filename).
     Remove { name: std::ffi::OsString },
+}
+
+#[derive(clap::Args, Debug, Clone, Copy)]
+pub struct RegistryArgs {
+    /// Use the registry built into this Mico, without the network.
+    #[arg(long)]
+    pub offline: bool,
+    /// Fetch the registry from GitHub even if the copy from the last hour is still fresh.
+    #[arg(long, conflicts_with = "offline")]
+    pub refresh: bool,
 }
 
 #[derive(Subcommand, Debug)]

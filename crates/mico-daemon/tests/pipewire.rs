@@ -2032,3 +2032,109 @@ fn a_player_plays_its_tracks_in_turn_and_stops_after_the_last() {
         .is_err()
     );
 }
+
+/// `mico plugin install` from a registry mirror: the running daemon scans the new plugin and
+/// lists the registry's entries from the index the CLI cached.
+#[test]
+fn a_registry_install_reaches_the_running_daemon() {
+    use sha2::Digest;
+    let Some(stack) = stack() else { return };
+    let built = test_plugins(&stack).join("mico-tests.clap");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let st = std::process::Command::new(env!("CARGO"))
+        .args(["build", "-q", "-p", "mico-cli"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let cli = target.join("debug/mico");
+
+    // A registry with one more plugin, its build served from a folder.
+    let mirror = stack.dir().join("mirror");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let asset = "mico-tests-0.1.0-linux-x86_64.clap";
+    std::fs::copy(&built, mirror.join(asset)).unwrap();
+    let bytes = std::fs::read(&built).unwrap();
+    let sha: String = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut index = (*mico_registry::bundled()).clone();
+    let mut pick = index.get("mico-delay").unwrap().clone();
+    pick.id = "mico-tests".into();
+    pick.name = "Mico Tests".into();
+    pick.reference = "clap:mico.test.gain".into();
+    pick.bundled = false;
+    pick.presets.clear();
+    pick.sources = vec![mico_ipc::PluginSource {
+        label: "Mico's tests".into(),
+        url: "https://github.com/paoloose/mico-the-micophone".into(),
+        command: None,
+    }];
+    pick.downloads = vec![mico_ipc::fx::PluginDownload {
+        platform: "linux-x86_64".into(),
+        url: format!("{}{asset}", mico_registry::RELEASE_BASE),
+        upstream: None,
+        sha256: sha,
+        archive: mico_ipc::fx::Archive::None,
+        path: "mico-tests.clap".into(),
+        files: vec![],
+    }];
+    index.plugins.push(pick);
+    index.validate().unwrap();
+    let index_file = mirror.join("index.json");
+    std::fs::write(&index_file, serde_json::to_string(&index).unwrap()).unwrap();
+
+    let empty = stack.dir().join("no-system-plugins");
+    std::fs::create_dir_all(&empty).unwrap();
+    let _mic = stack.fake_mic("test_mic", &mic_signal()).unwrap();
+    let d = stack
+        .spawn_micod_with(
+            &micod_bin(),
+            &config(""),
+            &[
+                ("MICO_PLUGIN_PATH", empty.to_str().unwrap()),
+                ("MICO_PLUGIN_PATH_ONLY", "1"),
+            ],
+        )
+        .unwrap();
+    let mut c = connect(&d.socket);
+
+    let out = stack
+        .cmd(&cli)
+        .args(["plugin", "install", "mico-tests", "--refresh"])
+        .env(
+            "MICO_REGISTRY_URL",
+            format!("file://{}", index_file.display()),
+        )
+        .env(
+            "MICO_REGISTRY_MIRROR",
+            format!("file://{}", mirror.display()),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    // The daemon notices its plugin directory changed; no rescan needed.
+    wait_plugin(&mut c, "clap:mico.test.gain");
+    let Response::Plugins(list) = c.request(Request::ListPlugins).unwrap() else {
+        panic!("no plugin list")
+    };
+    assert!(
+        list.picks.iter().any(|p| p.id == "mico-tests"),
+        "{:?}",
+        list.picks
+    );
+
+    let out = stack
+        .cmd(&cli)
+        .args(["--json", "plugin", "list"])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(listing.contains("\"id\": \"mico-tests\""), "{listing}");
+    let _ = d.log();
+}

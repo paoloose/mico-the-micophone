@@ -46,26 +46,31 @@ a call (the mic stays open while it is on; nobody hears you unless an app is usi
 A **Microphone → Headphones** cable lets you hear yourself; put effects before it to hear
 your processed voice.
 
-**Mico Picks** come first in the list. A missing pick says *not installed · how to install*
-and opens a package page or upstream release; after installing, run
-`mico plugins --rescan`. Presets, where available, are listed as *Plugin · Preset* and add
-the effect with those settings.
+**Mico Picks**, the plugins in [Mico's registry](../plugins/README.md), come first in the list.
+A missing pick says *not installed · how to install*; picks with a reviewed build install
+with one click. Presets, where available, are listed as *Plugin · Preset* and add the effect
+with those settings.
 
-To browse picks or install RNNoise without starting the daemon:
+To browse and install from a terminal (no daemon needed):
 
 ```sh
-mico plugin catalog
-mico plugin get rnnoise-lv2
-mico plugin list
+mico plugin catalog                 # every plugin in the registry and its status
+mico plugin search noise
+mico plugin info rnnoise-lv2
+mico plugin install rnnoise-lv2     # the window's Install button does the same
+mico plugin update                  # newer reviewed builds of what you installed
+mico plugin remove rnnoise-lv2
 ```
 
-You can also use `mico plugin install rnnoise-ladspa`. Both RNNoise picks have reviewed
-builds for x86-64 Linux and macOS (the window's **Install** button does the same). The CLI
-downloads the publisher's pinned release using curl, verifies its SHA-256 with sha256sum
-(shasum on macOS), and streams the selected files from the ZIP using unzip. Only after those
-steps succeed does it replace the managed artifact. A running Mico picks it up automatically.
-Input Sensitivity ships with Mico. Install Compressor Mono using your distribution's LSP
-package so its dependencies match your system.
+The registry is a folder per plugin in Mico's repository. Its `index.json` and the builds
+live on Mico's `plugins` GitHub release; there are no accounts or servers. `mico` fetches the
+index at most once an hour (`--refresh` forces it, `--offline` uses the copy built into
+Mico) and caches it in Mico's cache directory, where a running Mico reads it too. A download
+comes from Mico's release, or from the publisher's identical original if that fails, and its
+SHA-256 must match the index. Only the reviewed files are extracted, and the plugin replaces
+the old one in one step. Everything runs inside `mico`, with no other tools needed. A
+running Mico picks up the new plugin by itself. Plugins that cannot be redistributed, such
+as LSP Compressor Mono, show their package command instead.
 
 Linux CLAP, LV2, and LADSPA plugins you use with Carla can appear here too. Mico scans
 the same plugin files in the standard directories. If Carla uses a custom plugin
@@ -163,8 +168,8 @@ reaching the call unprocessed meanwhile.
 | What | Plugin | How to get it |
 |---|---|---|
 | Voice gate | Input Sensitivity | ships with Mico |
-| Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | see [Tested plugins](#tested-plugins) |
-| Noise suppression (deep learning, Krisp-like) | *DeepFilterNet* LADSPA | `libdeep_filter_ladspa.so` from github.com/Rikorose/DeepFilterNet releases into `~/.ladspa` |
+| Noise suppression (RNNoise) | *noise-suppression-for-voice* (LV2/LADSPA) | `mico plugin install rnnoise-lv2` |
+| Noise suppression (deep learning, Krisp-like) | *DeepFilterNet* LADSPA | `mico plugin install deepfilternet-ladspa` |
 | Gates, compressors, EQs | LSP | `lsp-plugins-clap` or `lsp-plugins-lv2` (Debian/Ubuntu), `lsp-plugins` (Fedora, Arch) |
 | EQ, compressor, de-esser | x42 | `x42-plugins` |
 | Many classic effects | SWH (LADSPA) | `swh-plugins` |
@@ -198,7 +203,7 @@ Plus Mico's plugin bridge: two audio blocks (about 11 ms at 256 frames).
 Install and add RNNoise for your user:
 
 ```sh
-mico plugin get rnnoise-lv2
+mico plugin install rnnoise-lv2
 mico fx add "RNNoise suppression for voice (Mono, LV2)"
 ```
 
