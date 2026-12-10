@@ -188,12 +188,14 @@ beside Mico's own effects. It signs ad hoc unless `MICO_SIGN_IDENTITY` /
 `MICO_INSTALLER_IDENTITY` name Developer ID identities, notarizes with `MICO_NOTARY_PROFILE`,
 then unpacks the installer from the image, runs the CLI and scans the bundled plugins.
 
-GitHub Actions packages Linux on Debian 12, macOS on a macOS 15 runner and Windows on
-a Windows Server 2025 runner. A manual dispatch on a branch
-produces downloadable CI artifacts. Pushing a version tag matching the workspace version
-(for example `v0.1.0`) publishes the tested files together in a GitHub Release after
-the catalog checks pass. Windows builds remain CI artifacts while the USB device uses the
-shared test product ID. Stable filenames keep the website's latest-release links intact.
+GitHub Actions builds Linux on Debian 12, macOS on a macOS 15 runner, and Windows on
+x64 Windows Server 2025 and ARM64 Windows 11. A manual dispatch on a branch produces
+downloadable CI artifacts. Pushing a version tag matching the workspace version
+(for example `v0.2.0`) publishes a GitHub Release after the catalog, packaging and Windows
+checks pass. While the USB device uses a shared test product ID, the release notes link to
+the Windows CI artifacts for private testing. After Mico has a dedicated product ID,
+the release includes both tested Windows installers and their checksums as assets.
+Stable filenames keep the website's latest-release links intact.
 
 ## Website
 

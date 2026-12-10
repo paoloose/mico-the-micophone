@@ -31,10 +31,9 @@ Published binaries are built on Debian 12 (glibc 2.36). The portable directory a
 the CLI, helpers, bundled effects and file checksums. Keep its contents together. The native
 packages put both `mico` and `mico-gui` on your PATH. To build from source, see [Building](#building).
 
-**Windows (preview, Windows 11)**: for testing, download the `mico-windows-x86_64` or
-`mico-windows-arm64` artifact for your PC from a passing
-[Windows CI run](https://github.com/paoloose/mico-the-micophone/actions/workflows/windows.yml),
-then run the setup executable in it.
+**Windows (preview, Windows 11)**: open the Windows section of the
+[latest release](https://github.com/paoloose/mico-the-micophone/releases/latest). Sign in to
+GitHub, download the x64 or ARM64 ZIP for your PC, then extract it and run Setup.
 It installs Mico and, if needed, the free
 [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver package, which Microsoft signed:
 Mico Mic appears as a USB microphone, with no driver of Mico's own and nothing to turn off in
