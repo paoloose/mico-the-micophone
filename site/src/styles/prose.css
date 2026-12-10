@@ -1,0 +1,51 @@
+/* Rendered Markdown: plugin READMEs and the contribution guide. */
+.prose {
+  max-width: var(--measure);
+  color: var(--muted);
+  line-height: 1.65;
+}
+.prose > * + * {
+  margin-top: var(--s-4);
+}
+.prose :is(h2, h3) {
+  margin-top: var(--s-7);
+  color: var(--text);
+}
+.prose h2 {
+  font-size: var(--text-xl);
+}
+.prose h3 {
+  font-size: var(--text-md);
+}
+.prose strong {
+  color: var(--text);
+  font-weight: 560;
+}
+.prose a {
+  color: var(--text);
+}
+.prose :is(ul, ol) {
+  padding-left: 1.25rem;
+}
+.prose li + li {
+  margin-top: var(--s-2);
+}
+.prose :not(pre) > code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 0.85em;
+}
+.prose pre {
+  padding: var(--s-4) var(--s-5);
+  border-radius: var(--radius-lg);
+  background: var(--stage) !important;
+  color: var(--app-text);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  overflow-x: auto;
+}
+.prose pre code {
+  background: none;
+}

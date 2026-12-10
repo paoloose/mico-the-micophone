@@ -1,0 +1,45 @@
+---
+import Base from '~/layouts/Base.astro';
+import Button from '~/components/ui/Button.astro';
+import { href } from '~/lib/url';
+---
+
+<Base title="Not found">
+  <section class="wrap page">
+    <p class="code" aria-hidden="true">404</p>
+    <h1>Nothing on this channel.</h1>
+    <p>The page you asked for is not here. It may have moved when the site was rebuilt.</p>
+    <div class="actions">
+      <Button href={href('/')}>Go home</Button>
+      <Button href={href('plugins/')} variant="soft">Browse plugins</Button>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .page {
+    display: grid;
+    justify-items: center;
+    gap: var(--s-4);
+    padding-block: var(--s-10);
+    text-align: center;
+  }
+  .code {
+    font-size: var(--text-giant);
+    font-weight: 700;
+    line-height: 0.8;
+    letter-spacing: -0.06em;
+    color: var(--raised-2);
+  }
+  h1 {
+    font-size: var(--text-2xl);
+  }
+  p {
+    color: var(--muted);
+  }
+  .actions {
+    display: flex;
+    gap: var(--s-3);
+    margin-top: var(--s-3);
+  }
+</style>
