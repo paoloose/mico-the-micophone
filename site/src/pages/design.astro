@@ -1,0 +1,267 @@
+---
+/**
+ * The design system on one page, for review: every token and component as the site uses
+ * them. Not linked from the navigation.
+ */
+import Base from '~/layouts/Base.astro';
+import Button from '~/components/ui/Button.astro';
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import LedGlyph from '~/components/ui/LedGlyph.astro';
+import MediaSlot from '~/components/ui/MediaSlot.astro';
+import StatusLed from '~/components/ui/StatusLed.astro';
+import { glyphs, type GlyphName } from '~/lib/glyphs';
+import { categories } from '~/lib/categories';
+
+const page = ['--page', '--raised', '--raised-2', '--line', '--line-strong', '--text', '--muted', '--faint', '--cream'];
+const app = ['--stage', '--app-bg', '--app-canvas', '--app-card', '--app-control', '--app-line', '--app-text', '--app-dim'];
+const signals = ['--signal', '--live', '--ok', '--led-off'];
+const cables = ['--cable-inputs', '--cable-sources', '--cable-effects', '--cable-utilities', '--cable-outputs'];
+const type = [
+  ['--text-3xl', 'Meet Mico. The microphone you can patch.'],
+  ['--text-2xl', 'A plugin library, with no accounts.'],
+  ['--text-xl', 'Clips on pads, in banks, at a keypress.'],
+  ['--text-lg', 'Mix your voice, soundboard clips, apps and effects into one microphone.'],
+  ['--text-md', 'Every box is a module, every cable carries sound.'],
+  ['--text-sm', 'Plugins run in their own process.'],
+  ['--text-xs', 'by werman · version 1.22 · LV2'],
+];
+const radii = ['--radius-sm', '--radius-md', '--radius-lg', '--radius-xl', '--radius-pill'];
+const space = ['--s-1', '--s-2', '--s-3', '--s-4', '--s-5', '--s-6', '--s-7', '--s-8', '--s-9'];
+---
+
+<Base title="Design system">
+  <div class="wrap page">
+    <header class="head">
+      <h1>Design system</h1>
+      <p>
+        Tokens live in <code>src/styles/tokens.css</code>; components read only those names. The page follows
+        Superlogical’s Rex, in both themes; Mico’s own colours come from the app’s theme.
+      </p>
+    </header>
+
+    <section>
+      <h2>Principles</h2>
+      <ol class="principles">
+        <li><strong>One loud thing.</strong> The visualizer and the live window carry the page. Everything else is quiet type on ink or white.</li>
+        <li><strong>Colours mean something.</strong> Yellow is a signal (LEDs, focus). The cable colours name a kind of module or plugin, as in the app.</li>
+        <li><strong>Stages stay dark.</strong> The app, terminals and the visualizer look the same in both themes, like the app.</li>
+        <li><strong>Plain words.</strong> Sentence case, no labels above headings, no arrows on buttons, numbers only for real sequences.</li>
+        <li><strong>Motion answers people.</strong> One entrance (the hero window), the visualizer, and feedback on what you press.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>Colour</h2>
+      {
+        [
+          ['Page (follows the theme)', page],
+          ['The app (both themes)', app],
+          ['Signals', signals],
+          ['Cables', cables],
+        ].map(([label, list]) => (
+          <div class="swatches">
+            <h3>{label}</h3>
+            <div class="row">
+              {(list as string[]).map((t) => (
+                <figure>
+                  <span style={`background: var(${t})`} />
+                  <figcaption>{t}</figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
+        ))
+      }
+    </section>
+
+    <section>
+      <h2>Type</h2>
+      <p class="note">Geist Variable for everything, JetBrains Mono for commands.</p>
+      <div class="type">
+        {
+          type.map(([t, s]) => (
+            <div>
+              <code>{t}</code>
+              <p style={`font-size: var(${t}); line-height: 1.15; letter-spacing: ${t === '--text-3xl' ? 'var(--tracking-display)' : 'normal'}`}>{s}</p>
+            </div>
+          ))
+        }
+      </div>
+    </section>
+
+    <section>
+      <h2>Space and shape</h2>
+      <div class="space">
+        {
+          space.map((s) => (
+            <div>
+              <i style={`width: var(${s})`} />
+              <code>{s}</code>
+            </div>
+          ))
+        }
+      </div>
+      <div class="radii">
+        {
+          radii.map((r) => (
+            <figure>
+              <span style={`border-radius: var(${r})`} />
+              <figcaption>{r}</figcaption>
+            </figure>
+          ))
+        }
+      </div>
+    </section>
+
+    <section>
+      <h2>Components</h2>
+      <div class="comp">
+        <h3>Buttons</h3>
+        <div class="row">
+          <Button icon="ph:download-simple">Download</Button>
+          <Button variant="soft">Browse plugins</Button>
+          <Button variant="ghost" icon="ph:git-pull-request">Add yours</Button>
+        </div>
+      </div>
+      <div class="comp">
+        <h3>Command</h3>
+        <CopyCommand command="mico plugin install rnnoise-lv2" />
+      </div>
+      <div class="comp">
+        <h3>Status lights</h3>
+        <div class="row">
+          <span class="led-row"><StatusLed state="ok" /> Ready</span>
+          <span class="led-row"><StatusLed state="live" pulse /> On air</span>
+          <span class="led-row"><StatusLed state="signal" /> Preview</span>
+          <span class="led-row"><StatusLed state="off" /> Off</span>
+        </div>
+      </div>
+      <div class="comp">
+        <h3>LED glyphs</h3>
+        <div class="row">
+          {
+            (Object.keys(glyphs) as GlyphName[]).map((g) => (
+              <figure class="glyph">
+                <LedGlyph glyph={g} color={g in categories ? categories[g as keyof typeof categories].color : 'var(--signal)'} size={64} />
+                <figcaption>{g}</figcaption>
+              </figure>
+            ))
+          }
+        </div>
+      </div>
+      <div class="comp">
+        <h3>Media slot</h3>
+        <MediaSlot id="show-soundboard" alt="Placeholder example" ratio="16 / 6" />
+      </div>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .page {
+    display: grid;
+    gap: var(--s-9);
+    padding-top: var(--s-8);
+  }
+  h1 {
+    font-size: var(--text-3xl);
+    letter-spacing: var(--tracking-display);
+  }
+  section > h2 {
+    margin-bottom: var(--s-5);
+    font-size: var(--text-xl);
+  }
+  h3 {
+    margin-bottom: var(--s-3);
+    color: var(--muted);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+  .note {
+    margin-bottom: var(--s-5);
+    color: var(--muted);
+  }
+  .principles {
+    display: grid;
+    gap: var(--s-3);
+    max-width: 46rem;
+    padding-left: 1.25rem;
+    color: var(--muted);
+  }
+  .principles strong {
+    color: var(--text);
+    font-weight: 560;
+  }
+  .swatches + .swatches {
+    margin-top: var(--s-6);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-4);
+  }
+  figure {
+    display: grid;
+    gap: var(--s-2);
+  }
+  figure span {
+    width: 6.5rem;
+    height: 4rem;
+    border-radius: var(--radius-md);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  figcaption,
+  code {
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+  .type {
+    display: grid;
+    gap: var(--s-5);
+  }
+  .type div {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: var(--s-4);
+    align-items: baseline;
+  }
+  .space {
+    display: grid;
+    gap: var(--s-2);
+    margin-bottom: var(--s-6);
+  }
+  .space div {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+  }
+  .space i {
+    height: 0.75rem;
+    border-radius: 2px;
+    background: var(--signal);
+  }
+  .radii {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-4);
+  }
+  .radii span {
+    background: var(--raised-2);
+  }
+  .comp + .comp {
+    margin-top: var(--s-7);
+  }
+  .led-row {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .glyph {
+    justify-items: center;
+  }
+</style>
