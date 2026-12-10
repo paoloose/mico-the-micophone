@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 
 mod args;
-mod download;
 mod playback;
+mod plugin;
+mod registry;
 use args::*;
 use mico_config::Paths;
 use mico_ipc::{
@@ -267,7 +268,7 @@ fn print_picks(list: &PluginList, query: Option<&str>) {
         );
         if installed.is_none() && !list.scanning {
             if pick.download().is_some() {
-                println!("  mico plugin get {}", pick.id);
+                println!("  mico plugin install {}", pick.id);
             }
             for source in &pick.sources {
                 println!("  {}  {}", source.label, source.url);
@@ -385,7 +386,7 @@ fn run(cli: Cli) -> Res<()> {
     match cli.cmd {
         Cmd::Daemon { action } => return daemon(&paths, action),
         Cmd::Doctor { report } => return doctor(&paths, json, report),
-        Cmd::Plugin { action } => return plugin(&paths.plugins_dir, action, json),
+        Cmd::Plugin { action } => return plugin::run(&paths, action, json),
         Cmd::Logs { follow, lines } => return logs(&paths, follow, lines),
         Cmd::Debug {
             action: DebugCmd::Record { secs, file },
@@ -1059,79 +1060,6 @@ fn route(c: &mut Client, action: Option<RouteCmd>, json: bool) -> Res<()> {
                 accept_warnings: false,
             })?;
             applied(r);
-        }
-    }
-    Ok(())
-}
-
-fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
-    use mico_config::plugins;
-    let print_path = |path: &Path| {
-        if json {
-            print_json(&path.to_string_lossy());
-        } else {
-            println!("{}", path.display());
-        }
-    };
-    let plugin_error = |err: std::io::Error| Failure::Usage(err.to_string());
-    match action {
-        PluginCmd::Dir => print_path(root),
-        PluginCmd::List => {
-            let paths = plugins::artifacts(root).map_err(plugin_error)?;
-            if json {
-                print_json(
-                    &paths
-                        .iter()
-                        .map(|path| path.to_string_lossy())
-                        .collect::<Vec<_>>(),
-                );
-            } else {
-                for path in paths {
-                    print_path(&path);
-                }
-            }
-        }
-        PluginCmd::Catalog => {
-            let catalog = mico_fx::picks::bundled();
-            if json {
-                print_json(&*catalog);
-            } else {
-                for pick in &catalog.plugins {
-                    let action = if pick.bundled {
-                        "included with Mico".into()
-                    } else if pick.download().is_some() {
-                        format!("mico plugin get {}", pick.id)
-                    } else {
-                        pick.sources[0].url.clone()
-                    };
-                    println!("{} · {} · {action}", pick.id, pick.name);
-                }
-            }
-        }
-        PluginCmd::Get { id } => {
-            print_path(&download::get(root, &id).map_err(|err| Failure::Usage(format!("{err:#}")))?)
-        }
-        PluginCmd::Install { path }
-            if path.to_str().is_some_and(|value| {
-                mico_fx::picks::bundled()
-                    .plugins
-                    .iter()
-                    .any(|pick| pick.id == value)
-            }) =>
-        {
-            print_path(
-                &download::get(root, &path.to_string_lossy())
-                    .map_err(|err| Failure::Usage(format!("{err:#}")))?,
-            );
-        }
-        PluginCmd::Install { path } => {
-            print_path(&plugins::install(root, &path).map_err(plugin_error)?);
-        }
-        PluginCmd::Remove { name } => {
-            plugins::remove(root, &name).map_err(plugin_error)?;
-            if json {
-                print_json(&name.to_string_lossy());
-            }
         }
     }
     Ok(())

@@ -301,7 +301,7 @@ impl MicoApp {
         }
     }
 
-    /// Downloads a reviewed Mico Pick with the CLI (`mico plugin get`), off the UI thread.
+    /// Installs a registry plugin with the CLI (`mico plugin install`), off the UI thread.
     pub(crate) fn install_pick(&mut self, id: &str, name: &str, ctx: &egui::Context) {
         if self.installing.is_some() {
             self.toast("Another plugin is still installing");
@@ -316,7 +316,7 @@ impl MicoApp {
         let (id, ctx) = (id.to_string(), ctx.clone());
         std::thread::spawn(move || {
             let result = match std::process::Command::new(mico)
-                .args(["plugin", "get", &id])
+                .args(["plugin", "install", &id])
                 .stdin(std::process::Stdio::null())
                 .output()
             {

@@ -17,6 +17,12 @@ mico-ipc.workspace = true
 mico-graph.workspace = true
 toml.workspace = true
 mico-fx.workspace = true
+mico-registry.workspace = true
+sha2.workspace = true
+ureq = "3.6.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+flate2 = "1.1.11"
+tar = { version = "0.4.46", default-features = false }
 tempfile.workspace = true
 anyhow.workspace = true
 mico-config.workspace = true
