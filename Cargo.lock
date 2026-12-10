@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "mico-backend"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "mico-core",
@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "mico-backend-coreaudio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_no_alloc",
  "libc",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "mico-backend-pipewire"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_no_alloc",
  "bytemuck",
@@ -2327,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "mico-backend-wasapi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_no_alloc",
  "mico-backend",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "mico-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "mico-ipc",
@@ -2354,14 +2354,14 @@ dependencies = [
 
 [[package]]
 name = "mico-clap"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap-sys",
 ]
 
 [[package]]
 name = "mico-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "mico-clip"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "approx",
  "blake3",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "mico-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "insta",
  "libc",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "mico-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "approx",
  "assert_no_alloc",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "mico-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_no_alloc",
  "libc",
@@ -2464,14 +2464,14 @@ dependencies = [
 
 [[package]]
 name = "mico-delay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mico-clap",
 ]
 
 [[package]]
 name = "mico-fx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "assert_no_alloc",
  "libc",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "mico-fx-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap-sys",
  "hound",
@@ -2512,14 +2512,14 @@ dependencies = [
 
 [[package]]
 name = "mico-fx-testplugins"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mico-clap",
 ]
 
 [[package]]
 name = "mico-graph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2528,7 +2528,7 @@ dependencies = [
 
 [[package]]
 name = "mico-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2549,14 +2549,14 @@ dependencies = [
 
 [[package]]
 name = "mico-input-sensitivity"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mico-clap",
 ]
 
 [[package]]
 name = "mico-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "insta",
  "mico-graph",
@@ -2571,7 +2571,7 @@ dependencies = [
 
 [[package]]
 name = "mico-mic-driver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "mach2",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "mico-registry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mico-bridge",
  "mico-ipc",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "mico-soundboard"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "mico-clip",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "mico-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "libc",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "mico-usbip-mic"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tracing",
  "windows",
