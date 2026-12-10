@@ -11,7 +11,8 @@ const detail: Record<string, string> = {
 };
 ---
 
-<section class="section wrap" aria-labelledby="platforms-title">
+<section class="frame platforms-frame" style="--tint: var(--live)" aria-labelledby="platforms-title">
+  <div class="section wrap">
   <div class="head">
     <h2 id="platforms-title">Made for the computer you already have.</h2>
     <p>The same Mico on Linux, macOS and Windows. Linux is ready for every day; macOS and Windows are previews.</p>
@@ -41,6 +42,7 @@ const detail: Record<string, string> = {
       ))
     }
   </div>
+  </div>
 </section>
 
 <script>
@@ -49,6 +51,21 @@ const detail: Record<string, string> = {
 </script>
 
 <style>
+  .platforms-frame {
+    margin-block: var(--s-4);
+  }
+  .head {
+    margin-inline: auto;
+    text-align: center;
+    justify-items: center;
+  }
+  .platforms {
+    display: grid;
+    justify-items: center;
+  }
+  .panel {
+    width: 100%;
+  }
   .tablist {
     display: inline-flex;
     gap: 2px;

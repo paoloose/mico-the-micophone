@@ -1,0 +1,59 @@
+---
+/** Three small features under a chapter's panel, after Railway's icon, title, line rows. */
+import { Icon } from 'astro-icon/components';
+
+interface Props {
+  items: { icon: string; title: string; text: string }[];
+  columns?: number;
+}
+const { items, columns = 3 } = Astro.props;
+---
+
+<ul class="features" style={`--cols:${columns}`}>
+  {
+    items.map((f) => (
+      <li>
+        <Icon name={f.icon} class="icon" aria-hidden="true" />
+        <h3>{f.title}</h3>
+        <p>{f.text}</p>
+      </li>
+    ))
+  }
+</ul>
+
+<style>
+  .features {
+    display: grid;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    gap: var(--s-6);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  @media (max-width: 52rem) {
+    .features {
+      grid-template-columns: 1fr;
+      gap: var(--s-5);
+    }
+  }
+  li {
+    display: grid;
+    align-content: start;
+    gap: var(--s-2);
+  }
+  .icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-bottom: var(--s-2);
+    color: var(--c, var(--text));
+  }
+  h3 {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  p {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+</style>

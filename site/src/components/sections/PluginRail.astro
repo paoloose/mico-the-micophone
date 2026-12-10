@@ -9,24 +9,15 @@ const all = await getCollection('plugins');
 const featured = sortPlugins(all.filter((p) => p.data.featured));
 ---
 
-<section class="section rail" aria-labelledby="rail-title">
-  <div class="wrap">
-    <div class="head">
-      <h2 id="rail-title">A plugin library, with no accounts.</h2>
-      <p>
-        Every plugin is reviewed and kept in Mico’s repository, and its builds are hosted on GitHub. Install one
-        from the window or with one command. Nothing to sign up for.
-      </p>
-    </div>
-  </div>
-  <div class="track wrap">
+<div class="rail">
+  <div class="track">
     {featured.map((p) => <PluginCard plugin={p} compact />)}
   </div>
-  <div class="wrap more">
+  <div class="more">
     <Button href={href('plugins/')} variant="soft">All {all.length} plugins</Button>
     <Button href={href('plugins/contribute/')} variant="ghost" icon="ph:git-pull-request">Add yours</Button>
   </div>
-</section>
+</div>
 
 <style>
   .track {

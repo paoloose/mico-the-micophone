@@ -1,6 +1,7 @@
 ---
 import { Icon } from 'astro-icon/components';
 import Button from '~/components/ui/Button.astro';
+import Chapter from '~/components/ui/Chapter.astro';
 import { repo } from '~/data/site';
 import { href } from '~/lib/url';
 
@@ -28,47 +29,37 @@ const steps = [
 ];
 ---
 
-<section class="section wrap" aria-labelledby="registry-title">
-  <div class="grid">
-    <div>
-      <div class="head">
-        <h2 id="registry-title">The registry is a folder on GitHub.</h2>
-        <p>No server, no database, no sign-in. Every plugin is reviewed in the open, and anyone can propose one.</p>
-      </div>
-      <ol>
-        {
-          steps.map((s) => (
-            <li>
-              <h3>{s.title}</h3>
-              <p>{s.text}</p>
-            </li>
-          ))
-        }
-      </ol>
-      <div class="actions">
-        <Button href={href('plugins/contribute/')} variant="soft" icon="ph:book-open">How to add a plugin</Button>
-        <Button href={`${repo}/tree/main/plugins`} variant="ghost" iconEnd="ph:arrow-up-right" external>plugins/ on GitHub</Button>
-      </div>
+<Chapter
+  id="registry"
+  tag="Registry"
+  color="var(--signal)"
+  layout="split"
+  title={'The registry is\na folder on GitHub'}
+  text="No server, no database, no sign-in. Every plugin is reviewed in the open, and anyone can propose one."
+>
+  <div slot="list">
+    <ol>
+      {
+        steps.map((s) => (
+          <li>
+            <h3>{s.title}</h3>
+            <p>{s.text}</p>
+          </li>
+        ))
+      }
+    </ol>
+    <div class="actions">
+      <Button href={href('plugins/contribute/')} variant="soft" icon="ph:book-open">How to add a plugin</Button>
+      <Button href={`${repo}/tree/main/plugins`} variant="ghost" iconEnd="ph:arrow-up-right" external>plugins/ on GitHub</Button>
     </div>
-    <figure class="file">
-      <figcaption><Icon name="ph:file-text" aria-hidden="true" />plugins/rnnoise-lv2/plugin.toml</figcaption>
-      <pre><code>{toml}</code></pre>
-    </figure>
   </div>
-</section>
+  <figure class="file">
+    <figcaption><Icon name="ph:file-text" aria-hidden="true" />plugins/rnnoise-lv2/plugin.toml</figcaption>
+    <pre><code>{toml}</code></pre>
+  </figure>
+</Chapter>
 
 <style>
-  .grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--s-8);
-    align-items: center;
-  }
-  @media (max-width: 60rem) {
-    .grid {
-      grid-template-columns: 1fr;
-    }
-  }
   ol {
     display: grid;
     gap: var(--s-5);

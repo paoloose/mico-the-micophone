@@ -285,7 +285,7 @@ export class Visualizer {
     gl.uniform1i(gl.getUniformLocation(p, 'uFrame'), 0);
     gl.uniform2f(gl.getUniformLocation(p, 'uRes'), this.w, this.h);
     gl.uniform1f(gl.getUniformLocation(p, 'uTime'), t);
-    gl.uniform3fv(gl.getUniformLocation(p, 'uBg'), [0.043, 0.047, 0.043]);
+    gl.uniform3fv(gl.getUniformLocation(p, "uBg"), [0.051, 0.047, 0.075]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     this.targets = [write, read];

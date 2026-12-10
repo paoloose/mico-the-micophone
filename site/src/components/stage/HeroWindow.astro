@@ -1,10 +1,18 @@
 ---
 /**
- * Mico's window, drawn in markup like Rex's hero: the Patch with real module colours and
- * cables, meters that follow the page's audio, and soundboard pads you can play (1–6).
- * Coordinates are in a 1000 × 560 box; everything scales with the window's width.
+ * Mico's window, drawn in markup like Rex's hero, with Railway's dock of views below it:
+ * the Patch with real module colours and cables, the Soundboard, the Effects picker and a
+ * terminal. Meters follow the page's audio and the pads play (keys 1–6) in every view.
+ * Patch coordinates are in a 1000 × 560 box; everything scales with the window's width.
  */
+import { getCollection } from 'astro:content';
+import { Icon } from 'astro-icon/components';
+import LedGlyph from '~/components/ui/LedGlyph.astro';
 import { pads } from '~/lib/audio';
+import { colorFor, glyphFor, sortPlugins } from '~/lib/plugins';
+
+const plugins = sortPlugins(await getCollection('plugins')).slice(0, 6);
+
 
 type Kind = 'inputs' | 'sources' | 'effects' | 'outputs';
 interface Mod {
@@ -55,15 +63,16 @@ const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 <div class="window" data-hero-window>
   <div class="titlebar">
     <div class="tabs" role="presentation">
-      <span class="tab on">Patch</span>
-      <span class="tab">Soundboard</span>
+      <span class="tab" data-tab-for="patch">Patch</span>
+      <span class="tab" data-tab-for="soundboard">Soundboard</span>
       <span class="tab">Settings</span>
     </div>
     <span class="title">Mico</span>
     <span class="controls" aria-hidden="true"><i></i><i></i><i></i></span>
   </div>
 
-  <div class="canvas">
+  <div class="views">
+  <div class="canvas view" data-view="patch">
     <svg class="cables" viewBox="0 0 1000 560" preserveAspectRatio="none" aria-hidden="true">
       {
         cables.map((c) => (
@@ -150,6 +159,57 @@ const pct = (v: number, of: number) => `${(v / of) * 100}%`;
     }
   </div>
 
+  <div class="view board-view" data-view="soundboard" hidden>
+    <div class="bank">
+      <span class="bank-name">Stand-up</span>
+      <span class="dim">6 pads</span>
+    </div>
+    <div class="big-pads">
+      {
+        pads.map((p) => (
+          <button type="button" class="pad big" data-pad={p.key} style={`--pad:${p.color}`} aria-label={`Play ${p.name} (key ${p.key})`}>
+            <span class="emoji" aria-hidden="true">{p.emoji}</span>
+            <span class="pad-name">{p.name}</span>
+            <kbd>{p.key}</kbd>
+          </button>
+        ))
+      }
+    </div>
+    <div class="now" data-now>
+      <span class="dim">Now playing</span>
+      <span class="now-name" data-now-name>Nothing</span>
+      <span class="wave" aria-hidden="true">{Array.from({ length: 48 }, (_, i) => <i style={`--i:${i}`} />)}</span>
+    </div>
+  </div>
+
+  <div class="view fx-view" data-view="effects" hidden>
+    <div class="search"><Icon name="ph:magnifying-glass" aria-hidden="true" /><span class="caret"></span><span class="dim">Type to add an effect</span></div>
+    <ul class="fx-list">
+      {
+        plugins.map((p) => (
+          <li>
+            <LedGlyph glyph={glyphFor(p.data)} color={colorFor(p.data)} size={34} />
+            <span class="fx-name">{p.data.name}<span class="dim"> · {p.data.publisher}</span></span>
+            <span class:list={['fx-state', p.data.bundled ? 'in' : p.data.kind === 'external' ? 'ext' : 'get']}>
+              {p.data.bundled ? 'Installed' : p.data.kind === 'external' ? 'How to install' : 'Install'}
+            </span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+
+  <div class="view term-view" data-view="terminal" hidden>
+    <pre><code><span class="p">$</span> mico status
+<span class="o">Mico Mic   on air · 1 app listening
+Microphone Built-in microphone (open)
+Effects    RNNoise → Input Sensitivity</span>
+<span class="p">$</span> mico plugin install deepfilternet-ladspa
+<span class="o">~/.local/share/mico/plugins/libdeep_filter_ladspa.so</span>
+<span class="p">$</span> mico play airhorn<span class="caret"></span></code></pre>
+  </div>
+  </div>
+
   <footer class="status">
     <span class="state"><span class="led" data-status-led></span><span data-status>Ready</span></span>
     <span class="dim">1 app using Mico Mic</span>
@@ -160,24 +220,42 @@ const pct = (v: number, of: number) => `${(v / of) * 100}%`;
   import { engine, idleLevels, pads } from '~/lib/audio';
 
   for (const win of document.querySelectorAll<HTMLElement>('[data-hero-window]')) {
-    const padEls = new Map<string, HTMLButtonElement>();
-    for (const el of win.querySelectorAll<HTMLButtonElement>('[data-pad]')) padEls.set(el.dataset.pad!, el);
+    const padEls = [...win.querySelectorAll<HTMLButtonElement>('[data-pad]')];
+    const nowName = win.querySelector<HTMLElement>('[data-now-name]');
+    const now = win.querySelector<HTMLElement>('[data-now]');
 
     const hit = (key: string) => {
       const pad = pads.find((p) => p.key === key);
-      const el = padEls.get(key);
-      if (!pad || !el) return;
+      if (!pad) return;
       engine.play(pad);
-      el.classList.remove('hit');
-      void el.offsetWidth;
-      el.classList.add('hit');
+      for (const el of padEls.filter((e) => e.dataset.pad === key)) {
+        el.classList.remove('hit');
+        void el.offsetWidth;
+        el.classList.add('hit');
+      }
+      if (nowName && now) {
+        nowName.textContent = `${pad.emoji} ${pad.name}`;
+        now.style.setProperty('--pad', pad.color);
+        now.classList.remove('playing');
+        void now.offsetWidth;
+        now.classList.add('playing');
+      }
     };
-    for (const [key, el] of padEls) el.addEventListener('click', () => hit(key));
+    for (const el of padEls) el.addEventListener('click', () => hit(el.dataset.pad!));
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
       if ((e.target as HTMLElement).closest('input, textarea, [contenteditable]')) return;
-      if (padEls.has(e.key)) hit(e.key);
+      if (pads.some((p) => p.key === e.key)) hit(e.key);
     });
+
+    // views, switched from the dock under the window (outside it, in Hero)
+    const show = (id: string) => {
+      for (const v of win.querySelectorAll<HTMLElement>('[data-view]')) v.hidden = v.dataset.view !== id;
+      for (const t of win.querySelectorAll<HTMLElement>('[data-tab-for]')) t.classList.toggle('on', t.dataset.tabFor === id);
+      for (const b of document.querySelectorAll<HTMLElement>('[data-show-view]')) b.setAttribute('aria-pressed', String(b.dataset.showView === id));
+    };
+    for (const b of document.querySelectorAll<HTMLElement>('[data-show-view]')) b.addEventListener('click', () => show(b.dataset.showView!));
+    show('patch');
 
     // A module's light turns it off: its cables go dark, as in the app.
     for (const btn of win.querySelectorAll<HTMLButtonElement>('.power')) {
@@ -482,6 +560,165 @@ const pct = (v: number, of: number) => `${(v / of) * 100}%`;
     top: 0.35em;
     right: 0.45em;
     font-size: 0.75em;
+    color: var(--app-dim);
+  }
+  .views {
+    position: relative;
+    min-height: 0;
+  }
+  .view {
+    position: absolute;
+    inset: 0;
+  }
+  .view[hidden] {
+    display: none;
+  }
+  .board-view {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 1.1em;
+    padding: 1.4em 1.6em;
+    background: var(--app-canvas);
+  }
+  .bank {
+    display: flex;
+    gap: 0.8em;
+    align-items: baseline;
+  }
+  .bank-name {
+    font-weight: 600;
+    font-size: 1.15em;
+  }
+  .big-pads {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.9em;
+  }
+  .pad.big .emoji {
+    font-size: 3em;
+  }
+  .pad.big .pad-name {
+    font-size: 1.05em;
+  }
+  .now {
+    --pad: var(--app-dim);
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    align-items: center;
+    gap: 1em;
+    padding: 0.7em 1em;
+    border-radius: 4px;
+    background: var(--app-card);
+    box-shadow: inset 3px 0 0 var(--pad);
+  }
+  .now-name {
+    font-weight: 560;
+  }
+  .wave {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 2em;
+  }
+  .wave i {
+    flex: 1;
+    height: calc(20% + (sin(var(--i) * 0.9) * sin(var(--i) * 0.23) * 0.5 + 0.5) * 80%);
+    border-radius: 1px;
+    background: var(--app-control);
+  }
+  .now.playing .wave i {
+    animation: played 1.6s linear forwards;
+    animation-delay: calc(var(--i) * 30ms);
+  }
+  @keyframes played {
+    to {
+      background: var(--pad);
+    }
+  }
+  .fx-view {
+    display: grid;
+    align-content: start;
+    gap: 1em;
+    padding: 1.4em 1.6em;
+    background: var(--app-canvas);
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    padding: 0.7em 1em;
+    border-radius: 4px;
+    background: var(--app-control);
+  }
+  .search :global(svg) {
+    width: 1.1em;
+    height: 1.1em;
+    color: var(--app-dim);
+  }
+  .caret {
+    display: inline-block;
+    width: 0.08em;
+    min-width: 1px;
+    height: 1.1em;
+    background: var(--signal);
+    vertical-align: text-bottom;
+    animation: caret 1s steps(2) infinite;
+  }
+  @keyframes caret {
+    50% {
+      opacity: 0;
+    }
+  }
+  .fx-list {
+    display: grid;
+    gap: 0.35em;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fx-list li {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 0.9em;
+    padding: 0.45em 0.7em;
+    border-radius: 4px;
+  }
+  .fx-list li:first-child {
+    background: var(--app-control);
+  }
+  .fx-list :global(.capsule) {
+    width: 2.6em !important;
+    height: 2.6em !important;
+  }
+  .fx-state {
+    padding: 0.3em 0.7em;
+    border-radius: 3px;
+    font-size: 0.85em;
+    color: var(--app-dim);
+  }
+  .fx-state.get {
+    background: var(--signal);
+    color: var(--on-signal);
+    font-weight: 600;
+  }
+  .fx-state.in {
+    color: var(--ok);
+  }
+  .term-view {
+    padding: 1.6em 1.8em;
+    background: #0d0c13;
+  }
+  .term-view pre {
+    margin: 0;
+    font-size: 1.05em;
+    line-height: 1.75;
+    white-space: pre-wrap;
+  }
+  .term-view .p {
+    color: var(--signal);
+  }
+  .term-view .o {
     color: var(--app-dim);
   }
   .status {

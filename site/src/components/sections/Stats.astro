@@ -1,0 +1,79 @@
+---
+import { getCollection } from 'astro:content';
+import { repoStats } from '~/lib/github';
+import { releases, repo } from '~/data/site';
+import { href } from '~/lib/url';
+
+const [stats, plugins] = await Promise.all([repoStats(), getCollection('plugins')]);
+const fmt = (n: number) => new Intl.NumberFormat('en', { notation: n >= 10000 ? 'compact' : 'standard' }).format(n);
+// Each number shows once it means something; until then the page leaves it out.
+const items = [
+  stats.downloads !== null && stats.downloads >= 1000 && { value: fmt(stats.downloads), label: 'downloads of Mico', href: releases },
+  { value: String(plugins.length), label: 'plugins in the registry', href: href('plugins/') },
+  stats.stars !== null && stats.stars >= 50 && { value: fmt(stats.stars), label: 'stars on GitHub', href: repo },
+  stats.latest && { value: stats.latest, label: 'latest release', href: releases },
+].filter(Boolean) as { value: string; label: string; href: string }[];
+const lead = items[0]!;
+---
+
+<section class="section wrap stats" aria-labelledby="stats-title">
+  <h2 id="stats-title">{lead.value} {lead.label} (and counting)</h2>
+  <p>Counted when this page was built.</p>
+  <ul>
+    {
+      items.map((i) => (
+        <li>
+          <a href={i.href}>
+            <span class="v">{i.value}</span>
+            <span class="l">{i.label}</span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</section>
+
+<style>
+  .stats {
+    text-align: center;
+  }
+  h2 {
+    font-size: var(--text-2xl);
+  }
+  p {
+    margin-top: var(--s-3);
+    color: var(--faint);
+    font-size: var(--text-sm);
+  }
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-3);
+    margin: var(--s-6) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  a {
+    display: grid;
+    gap: var(--s-1);
+    min-width: 11rem;
+    padding: var(--s-4) var(--s-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--raised);
+    text-decoration: none;
+  }
+  a:hover {
+    border-color: var(--line-strong);
+  }
+  .v {
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    font-variant-numeric: tabular-nums;
+  }
+  .l {
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+</style>

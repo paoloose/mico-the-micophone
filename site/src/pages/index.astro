@@ -1,29 +1,127 @@
 ---
+/**
+ * The home page: Railway's structure (framed hero, chapters threaded on one line, live
+ * numbers, a link-dense footer), with Rex's live window, command steps and LED capsules.
+ * Each chapter is drawn in one of Mico's cable colours.
+ */
 import Base from '~/layouts/Base.astro';
 import Hero from '~/components/sections/Hero.astro';
-import WorksWith from '~/components/sections/WorksWith.astro';
-import Intro from '~/components/sections/Intro.astro';
-import Showcase from '~/components/sections/Showcase.astro';
-import CliSteps from '~/components/sections/CliSteps.astro';
+import Chapter from '~/components/ui/Chapter.astro';
+import FeatureRow from '~/components/ui/FeatureRow.astro';
+import FeatureList from '~/components/ui/FeatureList.astro';
+import MediaSlot from '~/components/ui/MediaSlot.astro';
 import PluginRail from '~/components/sections/PluginRail.astro';
+import CliSteps from '~/components/sections/CliSteps.astro';
 import Platforms from '~/components/sections/Platforms.astro';
-import Features from '~/components/sections/Features.astro';
 import RegistrySteps from '~/components/sections/RegistrySteps.astro';
-import Downloads from '~/components/sections/Downloads.astro';
+import Stats from '~/components/sections/Stats.astro';
 import BuiltOn from '~/components/sections/BuiltOn.astro';
+import Downloads from '~/components/sections/Downloads.astro';
 import FinalCta from '~/components/sections/FinalCta.astro';
+import { cliDocs, docs, pluginDocs } from '~/data/site';
+import { href } from '~/lib/url';
 ---
 
 <Base>
   <Hero />
-  <WorksWith />
-  <Intro />
-  <Showcase />
-  <PluginRail />
-  <CliSteps />
-  <Platforms />
-  <Features />
+
+  <Chapter
+    id="patch"
+    first
+    tag="Patch"
+    color="var(--cable-inputs)"
+    title={'Everything you send to a call,\nin one place'}
+    text="Your mic, your clips, an app, a noise filter: every box is a module, every cable carries sound. Wire them however you like, and every change is live while you talk."
+    link={{ href: docs, label: 'How the Patch works', external: true }}
+    replaces={['VB-Cable', 'Voicemeeter', 'PulseAudio loopbacks']}
+  >
+    <MediaSlot id="patch-closeup" alt="Mico's Patch: the microphone runs through noise suppression and a gate into Mico Mic." ratio="2 / 1" />
+    <FeatureRow
+      slot="features"
+      items={[
+        { icon: 'ph:flow-arrow', title: 'Cables with their own level', text: 'An output feeds any number of inputs; each cable has its own gain. Group them with an Adder or a Mixer.' },
+        { icon: 'ph:arrow-counter-clockwise', title: 'Live, with undo', text: 'Cables and settings apply while you talk. Undo and redo anything on the Patch.' },
+        { icon: 'ph:headphones', title: 'Hear only what you choose', text: 'Clips to the call and your headphones, your voice to the call only, or a board only you hear.' },
+      ]}
+    />
+  </Chapter>
+
+  <Chapter
+    id="soundboard"
+    tag="Soundboard"
+    color="var(--cable-sources)"
+    layout="split"
+    title={'Clips on pads,\nat a keypress'}
+    text="Drop in WAV, MP3, OGG or FLAC files. Give each pad an emoji, a colour and a level, sort them into banks, and fire them from the window, the command line or a desktop shortcut."
+    replaces={['Soundpad', 'Soundux']}
+  >
+    <FeatureList
+      slot="list"
+      items={[
+        { icon: 'ph:play-circle', title: 'Now Playing cards', text: 'Seek on the waveform, pause, loop, fade or stop each sound.' },
+        { icon: 'ph:repeat', title: 'Your rules for a second press', text: 'Play it again on top, restart it, or stop it.' },
+        { icon: 'ph:speaker-high', title: 'Even levels', text: 'Loudness is matched on import, and a limiter keeps the call clean.' },
+      ]}
+    />
+    <MediaSlot id="show-soundboard" alt="The Soundboard tab with a bank of colourful pads, one of them playing." ratio="4 / 5" />
+  </Chapter>
+
+  <Chapter
+    id="effects"
+    framed
+    tag="Effects"
+    color="var(--cable-effects)"
+    title={'Real audio plugins,\none command away'}
+    text="Noise suppression, a gate, a compressor, a delay, a synth. Mico runs CLAP, LV2, LADSPA and VST3 plugins, each in its own process: if one crashes, it is turned off and your voice keeps going."
+    link={{ href: href('plugins/'), label: 'Browse the plugins' }}
+    replaces={['Krisp', 'NoiseTorch', 'Carla']}
+  >
+    <PluginRail />
+    <FeatureRow
+      slot="features"
+      items={[
+        { icon: 'ph:shield-check', title: 'Crash-proof', text: 'A plugin that crashes three times in a minute is turned off, with the reason. The call never notices.' },
+        { icon: 'ph:seal-check', title: 'Checked builds', text: 'Every download matches the SHA-256 in Mico’s registry before it touches your plugin folder.' },
+        { icon: 'ph:gauge', title: 'Measured', text: 'Effects are tested on a private sound server: their delay, their CPU, what they do to speech.' },
+      ]}
+    />
+  </Chapter>
+
+  <Chapter
+    id="apps"
+    tag="Apps and modulation"
+    color="var(--cable-utilities)"
+    layout="split"
+    title={'Share an app.\nMake controls move.'}
+    text="Add an app’s sound to the call next to your voice: music, a game, a browser tab. Then let an LFO or an Envelope Follower move any plugin control, or pair Vital with the Vocoder and talk like a robot."
+    link={{ href: pluginDocs, label: 'Set up a vocoder', external: true }}
+  >
+    <FeatureList
+      slot="list"
+      items={[
+        { icon: 'ph:app-window', title: 'One module per app', text: 'With Only to Mico, you stop hearing it twice. Linux, macOS 14.2 and Windows 11.' },
+        { icon: 'ph:wave-sine', title: 'LFO and Envelope Follower', text: 'Rate, shape, phase and skew, in time with the tempo set in Mico.' },
+        { icon: 'ph:robot', title: 'Vocoder', text: 'Your voice shapes a synth: 18 bands by default, live as you change them.' },
+      ]}
+    />
+    <MediaSlot id="show-modulation" alt="An LFO module moving a plugin control between two values." ratio="4 / 5" />
+  </Chapter>
+
+  <Chapter
+    id="scripts"
+    framed
+    tag="Command line"
+    color="var(--cable-outputs)"
+    title={'A microphone\nyour scripts can drive'}
+    text="Everything in the window is also a command. Every command speaks ‑‑json, and starts Mico in milliseconds when it is not running. Bind them to desktop shortcuts."
+    link={{ href: cliDocs, label: 'Every command', external: true }}
+  >
+    <CliSteps />
+  </Chapter>
+
   <RegistrySteps />
+  <Platforms />
+  <Stats />
   <BuiltOn />
   <Downloads />
   <FinalCta />

@@ -18,26 +18,14 @@ export const media: Record<string, Media> = {
   },
   'show-soundboard': {
     id: 'show-soundboard',
-    what: 'The Soundboard tab: a bank of colourful emoji pads, one playing with its Now playing card and waveform.',
-    size: '1600×1000 webp',
-    kind: 'image',
-  },
-  'show-effects': {
-    id: 'show-effects',
-    what: 'Add menu open on the Patch with "noise" typed, RNNoise and DeepFilter highlighted; or Input Sensitivity with Test mic on.',
-    size: '1600×1000 webp',
-    kind: 'image',
-  },
-  'show-apps': {
-    id: 'show-apps',
-    what: 'An Application module (for example Spotify) wired to Mico Mic next to the Microphone, with "Only to Mico" on.',
-    size: '1600×1000 webp',
+    what: 'The Soundboard tab: a bank of colourful emoji pads, one playing with its Now playing card and waveform. Portrait crop, shown beside the Soundboard chapter.',
+    size: '1200×1500 webp (4:5)',
     kind: 'image',
   },
   'show-modulation': {
     id: 'show-modulation',
-    what: 'An LFO module modulating a plugin control, its From/To range visible and the control moving.',
-    size: '1600×1000 webp, or a 4–6 s mp4 loop',
+    what: 'An LFO module modulating a plugin control, its From/To range visible and the control moving; or Vital wired to the Vocoder. Portrait crop.',
+    size: '1200×1500 webp, or a 4–6 s mp4 loop (4:5)',
     kind: 'video',
   },
   'platform-linux': {

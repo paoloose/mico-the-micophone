@@ -15,6 +15,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource/ibm-plex-serif": "5.3.1",
     "@iconify-json/ph": "1.2.2",
     "@iconify-json/simple-icons": "1.2.106",
     "astro": "7.4.14",
