@@ -1,0 +1,81 @@
+name: Website
+
+# Builds the static site in site/ (Astro). It reads plugins/ at build time, so a change to
+# the registry rebuilds it too. Deploying to GitHub Pages starts once the repository variable
+# SITE_URL is set (and BASE_PATH for a project page, such as /mico-the-micophone).
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'plugins/**'
+      - 'scripts/install/**'
+      - '.github/workflows/site.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'plugins/**'
+      - 'scripts/install/**'
+      - '.github/workflows/site.yml'
+  workflow_run:
+    workflows: ['Plugin registry']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          BASE_PATH: ${{ vars.BASE_PATH }}
+      - name: Every page and script was built
+        run: |
+          for f in index.html plugins/index.html plugins/rnnoise-lv2/index.html plugins/contribute/index.html download/index.html 404.html install.sh install.ps1; do
+            test -s "dist/$f" || { echo "missing dist/$f"; exit 1; }
+          done
+          cmp dist/install.sh ../scripts/install/install.sh
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: vars.SITE_URL != '' && github.event_name != 'pull_request'
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    if: vars.SITE_URL != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

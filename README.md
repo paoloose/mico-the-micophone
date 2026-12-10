@@ -15,6 +15,11 @@ your own headphones too.
 ## Quick start
 
 Download the [latest Linux release](https://github.com/paoloose/mico-the-micophone/releases/latest) for x86-64. You need a desktop running PipeWire.
+Or install it with one line, which picks the right package and checks its checksum:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/paoloose/mico-the-micophone/main/scripts/install/install.sh | sh
+```
 
 | Format | Install and launch |
 |---|---|
@@ -184,7 +189,9 @@ level bar so your voice is green and the background noise stays yellow (silenced
 **Test mic** to tune it before a call.
 
 Any installed **CLAP, LV2 or LADSPA** effect works too: noise suppression (RNNoise,
-DeepFilterNet), gates, compressors, equalisers. Plugins run in a separate process, so a
+DeepFilterNet), gates, compressors, equalisers. Reviewed plugins install in one click from
+**Add**, or with `mico plugin install rnnoise-lv2`; they come from Mico's
+[plugin registry](plugins/README.md), a folder per plugin in this repository. Plugins run in a separate process, so a
 crashing plugin never takes Mico Mic down: your voice keeps flowing unprocessed while the
 effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to install and how it
 works.
@@ -350,7 +357,9 @@ are thin clients that talk to the daemon over a Unix socket (`$XDG_RUNTIME_DIR/m
 | `mico-config` | settings and clip library files |
 | `mico-cli`, `mico-gui` | `mico` and `mico-gui` |
 | `mico-bridge`, `mico-fx`, `mico-fx-host` | effects: shared-memory protocol, daemon side, plugin host process |
-| `mico-clap`, `plugins/input-sensitivity` | a tiny CLAP framework and Mico's own plugin |
+| `mico-clap`, `plugins/input-sensitivity`, `plugins/mico-delay` | a tiny CLAP framework and Mico's own plugins |
+| `mico-registry`, `plugins/` | the plugin registry: one folder per plugin, the index `mico plugin install` reads |
+| `site/` | the website (static Astro), built from `plugins/` too |
 | `mico-testkit` | private sound servers and signal analysis for tests |
 
 Files:

@@ -195,6 +195,22 @@ produces downloadable CI artifacts. Pushing a version tag matching the workspace
 the catalog checks pass. Windows builds remain CI artifacts while the USB device uses the
 shared test product ID. Stable filenames keep the website's latest-release links intact.
 
+## Website
+
+`site/` is a static Astro site; see [`site/README.md`](../site/README.md). It builds plugin pages
+from `plugins/` and serves the install scripts from `scripts/install/`.
+
+```sh
+npm --prefix site ci
+npm --prefix site run dev      # reloads on edits to plugins/ too
+npm --prefix site run check
+npm --prefix site run build
+```
+
+`.github/workflows/site.yml` builds every change and deploys to GitHub Pages once the
+repository variables `SITE_URL` (and `BASE_PATH` for a project page) are set. Screenshots and
+recordings the pages expect are listed in [`site/MEDIA.md`](../site/MEDIA.md).
+
 ## Debugging
 
 - `mico doctor`, `mico logs -f`, `mico debug level debug`; `MICO_LOG=debug` from the start.
