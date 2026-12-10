@@ -1,5 +1,7 @@
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource/ibm-plex-serif/400.css';
+@import '@fontsource/ibm-plex-serif/500.css';
 @import './tokens.css';
 
 *,
@@ -50,6 +52,14 @@ h3 {
   letter-spacing: var(--tracking-title);
   line-height: var(--leading-tight);
   text-wrap: balance;
+}
+
+/* headlines are set in the serif, like Railway's; small headings stay in the sans */
+h1,
+h2 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: var(--tracking-display);
 }
 
 p {
@@ -131,6 +141,33 @@ pre {
 
 .head h2 {
   font-size: var(--text-2xl);
+}
+
+/* Railway's framed panel: inset from the window edges, its own tint (set --tint) */
+.frame {
+  --tint: transparent;
+  position: relative;
+  margin-inline: var(--frame-inset);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--tint) 16%, transparent), color-mix(in srgb, var(--tint) 7%, transparent) 60%),
+    var(--frame);
+  overflow: clip;
+}
+
+/* a chapter's tag: its cable colour on a soft fill */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  width: fit-content;
+  padding: 0.3rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--c, var(--muted)) 18%, transparent);
+  color: color-mix(in srgb, var(--c, var(--muted)) 70%, var(--text));
+  font-size: var(--text-xs);
+  font-weight: 520;
 }
 
 .head p {

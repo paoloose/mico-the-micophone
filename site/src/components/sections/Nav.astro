@@ -32,7 +32,7 @@ import { href } from '~/lib/url';
         </li>
       </ul>
     </nav>
-    <Button href={href('download/')} variant="solid" icon="ph:download-simple" class="dl" data-os-download>
+    <Button href={href('download/')} variant="soft" icon="ph:download-simple" class="dl" data-os-download>
       <span data-os-label>Download</span>
     </Button>
   </div>
@@ -56,14 +56,15 @@ import { href } from '~/lib/url';
     position: sticky;
     top: 0;
     z-index: 50;
-    background: color-mix(in srgb, var(--page) 78%, transparent);
+    background: color-mix(in srgb, var(--page) 86%, transparent);
     backdrop-filter: blur(14px) saturate(1.4);
     -webkit-backdrop-filter: blur(14px) saturate(1.4);
     border-bottom: 1px solid transparent;
     transition: border-color var(--t-med);
   }
   .inner {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
     gap: var(--s-5);
     max-width: var(--page-width);
@@ -85,7 +86,11 @@ import { href } from '~/lib/url';
     height: auto;
   }
   nav {
-    margin-left: auto;
+    justify-self: center;
+  }
+  .inner > :global(.dl) {
+    justify-self: end;
+    min-height: 2.4rem;
   }
   ul {
     display: flex;

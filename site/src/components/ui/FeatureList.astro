@@ -1,0 +1,53 @@
+---
+/** A ruled list of features beside a panel, after Railway's networking chapter. */
+import { Icon } from 'astro-icon/components';
+
+interface Props {
+  items: { icon: string; title: string; text: string }[];
+}
+const { items } = Astro.props;
+---
+
+<ul>
+  {
+    items.map((f) => (
+      <li>
+        <Icon name={f.icon} class="icon" aria-hidden="true" />
+        <div>
+          <h3>{f.title}</h3>
+          <p>{f.text}</p>
+        </div>
+      </li>
+    ))
+  }
+</ul>
+
+<style>
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--s-4);
+    padding-block: var(--s-4);
+    border-top: 1px solid var(--line);
+  }
+  .icon {
+    width: 1.2rem;
+    height: 1.2rem;
+    margin-top: 0.15rem;
+    color: var(--c, var(--text));
+  }
+  h3 {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  p {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+</style>

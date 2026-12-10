@@ -12,7 +12,7 @@ import StatusLed from '~/components/ui/StatusLed.astro';
 import { glyphs, type GlyphName } from '~/lib/glyphs';
 import { categories } from '~/lib/categories';
 
-const page = ['--page', '--raised', '--raised-2', '--line', '--line-strong', '--text', '--muted', '--faint', '--cream'];
+const page = ['--page', '--frame', '--raised', '--raised-2', '--line', '--line-strong', '--text', '--muted', '--faint', '--cream'];
 const app = ['--stage', '--app-bg', '--app-canvas', '--app-card', '--app-control', '--app-line', '--app-text', '--app-dim'];
 const signals = ['--signal', '--live', '--ok', '--led-off'];
 const cables = ['--cable-inputs', '--cable-sources', '--cable-effects', '--cable-utilities', '--cable-outputs'];
@@ -34,18 +34,20 @@ const space = ['--s-1', '--s-2', '--s-3', '--s-4', '--s-5', '--s-6', '--s-7', '-
     <header class="head">
       <h1>Design system</h1>
       <p>
-        Tokens live in <code>src/styles/tokens.css</code>; components read only those names. The page follows
-        Superlogical’s Rex, in both themes; Mico’s own colours come from the app’s theme.
+        Tokens live in <code>src/styles/tokens.css</code>; components read only those names. The body follows
+        Railway; the live window, command steps, LED capsules and light theme come from Superlogical’s Rex; Mico’s
+        own colours come from the app’s theme.
       </p>
     </header>
 
     <section>
       <h2>Principles</h2>
       <ol class="principles">
-        <li><strong>One loud thing.</strong> The visualizer and the live window carry the page. Everything else is quiet type on ink or white.</li>
+        <li><strong>One loud thing.</strong> The visualizer and the live window carry the page. Everything else is quiet type on violet ink.</li>
+        <li><strong>Chapters on a cable.</strong> Like Railway’s rail, one line threads the home page; each chapter is drawn in the cable colour of the module kind it is about.</li>
         <li><strong>Colours mean something.</strong> Yellow is a signal (LEDs, focus). The cable colours name a kind of module or plugin, as in the app.</li>
         <li><strong>Stages stay dark.</strong> The app, terminals and the visualizer look the same in both themes, like the app.</li>
-        <li><strong>Plain words.</strong> Sentence case, no labels above headings, no arrows on buttons, numbers only for real sequences.</li>
+        <li><strong>Plain words.</strong> Sentence case, serif headlines, numbers only for real sequences, nothing invented: stats come from GitHub or stay hidden.</li>
         <li><strong>Motion answers people.</strong> One entrance (the hero window), the visualizer, and feedback on what you press.</li>
       </ol>
     </section>
@@ -76,7 +78,7 @@ const space = ['--s-1', '--s-2', '--s-3', '--s-4', '--s-5', '--s-6', '--s-7', '-
 
     <section>
       <h2>Type</h2>
-      <p class="note">Geist Variable for everything, JetBrains Mono for commands.</p>
+      <p class="note">IBM Plex Serif for headlines, Geist Variable for everything else, JetBrains Mono for commands.</p>
       <div class="type">
         {
           type.map(([t, s]) => (

@@ -1,4 +1,9 @@
 ---
+/**
+ * Railway's hero (a framed panel with a wallpaper, a serif headline, the product window with
+ * a dock of views, a grid of logos at the bottom), with Rex's live window and platform row.
+ * The wallpaper is the sound visualizer.
+ */
 import { Image } from 'astro:assets';
 import { Icon } from 'astro-icon/components';
 import mark from '~/assets/brand/mico-trim.png';
@@ -6,22 +11,29 @@ import Button from '~/components/ui/Button.astro';
 import CopyCommand from '~/components/ui/CopyCommand.astro';
 import HeroWindow from '~/components/stage/HeroWindow.astro';
 import Visualizer from '~/components/stage/Visualizer.astro';
+import WorksWith from './WorksWith.astro';
 import { platforms } from '~/data/platforms';
 import { installSh } from '~/data/site';
+import { views } from '~/data/views';
 import { href } from '~/lib/url';
 ---
 
-<section class="hero" aria-labelledby="hero-title">
+<section class="hero frame" aria-labelledby="hero-title">
+  <Visualizer scale={0.55} />
+  <div class="shade" aria-hidden="true"></div>
+
   <div class="intro">
-    <Image src={mark} alt="" width={92} height={115} class="icon" loading="eager" />
-    <h1 id="hero-title">Meet Mico. The microphone you can patch.</h1>
+    <Image src={mark} alt="" width={64} height={80} class="icon" loading="eager" />
+    <h1 id="hero-title">Meet Mico. The microphone<br />you can patch.</h1>
     <p class="lede">
-      Mix your voice, soundboard clips, apps and effects into one microphone. Pick Mico Mic in Meet,
-      Discord, Zoom or OBS, and everyone hears the mix.
+      Mix your voice, soundboard clips, apps and effects into one microphone. Pick Mico Mic in Meet, Discord,
+      Zoom or OBS, and everyone hears the mix.
     </p>
     <div class="actions">
-      <Button href={href('download/')} icon="ph:download-simple" data-os-download><span data-os-label>Download</span></Button>
-      <Button href={href('plugins/')} variant="soft">Browse plugins</Button>
+      <Button href={href('download/')} icon="ph:download-simple" iconEnd="ph:arrow-right" data-os-download>
+        <span data-os-label>Download</span>
+      </Button>
+      <Button href={href('plugins/')} variant="soft">Plugins</Button>
     </div>
     <ul class="platforms" aria-label="Platforms">
       {
@@ -30,7 +42,7 @@ import { href } from '~/lib/url';
             <a href={href(`download/#${p.id}`)}>
               <Icon name={p.icon} aria-hidden="true" />
               {p.name}
-              {p.status === 'preview' && <span class="tag">Preview</span>}
+              {p.status === 'preview' && <span class="pv">Preview</span>}
             </a>
           </li>
         ))
@@ -38,24 +50,34 @@ import { href } from '~/lib/url';
     </ul>
   </div>
 
-  <div class="stage">
-    <Visualizer scale={0.6} />
-    <div class="window-wrap">
-      <HeroWindow />
-    </div>
+  <div class="window-wrap">
+    <HeroWindow />
+    <nav class="dock" aria-label="Views of the window">
+      {
+        views.map((v, i) => (
+          <button type="button" data-show-view={v.id} aria-pressed={i === 0 ? 'true' : 'false'}>
+            <Icon name={v.icon} aria-hidden="true" />
+            <span>{v.label}</span>
+          </button>
+        ))
+      }
+    </nav>
   </div>
-  <div class="below">
-    <p class="hint">
-      <span>Click a pad or press <kbd>1</kbd>–<kbd>6</kbd>.</span>
-      <button type="button" class="mic" data-mic-toggle aria-pressed="false">
-        <Icon name="ph:microphone" aria-hidden="true" />
-        <span data-mic-label>Use my microphone</span>
-      </button>
-      <span class="private">It stays in your browser.</span>
-    </p>
-    <CopyCommand command={installSh} class="install" />
-  </div>
+
+  <WorksWith />
 </section>
+
+<div class="below wrap">
+  <p class="hint">
+    <span>Click a pad or press <kbd>1</kbd>–<kbd>6</kbd>.</span>
+    <button type="button" class="mic" data-mic-toggle aria-pressed="false">
+      <Icon name="ph:microphone" aria-hidden="true" />
+      <span data-mic-label>Use my microphone</span>
+    </button>
+    <span class="private">It stays in your browser.</span>
+  </p>
+  <CopyCommand command={installSh} class="install" />
+</div>
 
 <script>
   import { engine } from '~/lib/audio';
@@ -75,36 +97,49 @@ import { href } from '~/lib/url';
 
 <style>
   .hero {
-    padding: var(--s-7) var(--gutter) var(--s-9);
+    isolation: isolate;
+    margin-top: var(--s-2);
+    border-color: rgb(255 255 255 / 0.08);
+    background: var(--stage);
+    color: #f7f7f8;
+  }
+  /* the words sit on a darker sky, like Railway's */
+  .shade {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(180deg, rgb(13 12 19 / 0.92) 0%, rgb(13 12 19 / 0.6) 28%, rgb(13 12 19 / 0) 55%),
+      linear-gradient(0deg, rgb(13 12 19 / 0.85) 0%, rgb(13 12 19 / 0) 22%);
+    pointer-events: none;
   }
   .intro {
+    position: relative;
     display: grid;
     justify-items: center;
-    gap: var(--s-5);
-    max-width: 52rem;
+    gap: var(--s-4);
+    max-width: 64rem;
     margin: 0 auto;
+    padding: var(--s-8) var(--gutter) 0;
     text-align: center;
   }
   .icon {
-    width: 76px;
+    width: 64px;
     height: auto;
-    filter: drop-shadow(0 18px 30px rgb(0 0 0 / 0.35));
+    filter: drop-shadow(0 14px 24px rgb(0 0 0 / 0.5));
     animation: bob 6s var(--ease-in-out) infinite;
   }
   @keyframes bob {
     50% {
-      transform: translateY(-6px) rotate(-2deg);
+      transform: translateY(-5px) rotate(-2deg);
     }
   }
   h1 {
-    max-width: 21ch;
     font-size: var(--text-3xl);
-    font-weight: 600;
-    letter-spacing: var(--tracking-display);
+    line-height: 1.08;
   }
   .lede {
     max-width: 34rem;
-    color: var(--muted);
+    color: rgb(247 247 248 / 0.72);
     font-size: var(--text-lg);
     line-height: var(--leading-snug);
   }
@@ -115,12 +150,17 @@ import { href } from '~/lib/url';
     gap: var(--s-3);
     margin-top: var(--s-2);
   }
+  .actions :global(.soft) {
+    border-color: #36353e;
+    background: #1c1a29;
+    color: #f7f7f8;
+  }
   .platforms {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
     gap: var(--s-1) var(--s-5);
-    margin: 0;
+    margin: var(--s-1) 0 0;
     padding: 0;
     list-style: none;
   }
@@ -128,33 +168,25 @@ import { href } from '~/lib/url';
     display: inline-flex;
     align-items: center;
     gap: 0.45em;
-    color: var(--muted);
+    color: rgb(247 247 248 / 0.65);
     font-size: var(--text-sm);
     text-decoration: none;
   }
   .platforms a:hover {
-    color: var(--text);
+    color: #f7f7f8;
   }
   .platforms :global(svg) {
     width: 1rem;
     height: 1rem;
   }
-  .tag {
-    color: var(--faint);
-  }
-  .stage {
-    position: relative;
-    max-width: 82rem;
-    margin: var(--s-7) auto 0;
-    padding: clamp(1.25rem, 6vw, 5.5rem) clamp(0.75rem, 6vw, 6rem);
-    border-radius: var(--radius-xl);
-    overflow: hidden;
-    isolation: isolate;
+  .pv {
+    color: rgb(247 247 248 / 0.4);
   }
   .window-wrap {
     position: relative;
-    max-width: 64rem;
-    margin: 0 auto;
+    max-width: 62rem;
+    margin: var(--s-8) auto 0;
+    padding: 0 var(--gutter) var(--s-9);
     animation: rise var(--t-slow) var(--ease-out) both 150ms;
   }
   @keyframes rise {
@@ -163,11 +195,56 @@ import { href } from '~/lib/url';
       transform: translateY(28px) scale(0.985);
     }
   }
+  /* Railway's dock of views, sitting on the window's lower edge */
+  .dock {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--s-9) - 1.4rem);
+    display: flex;
+    gap: 2px;
+    padding: 4px;
+    translate: -50% 0;
+    border-radius: var(--radius-md);
+    background: rgb(20 19 30 / 0.88);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.09), 0 18px 40px -12px rgb(0 0 0 / 0.8);
+  }
+  .dock button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    padding: 0.5rem 0.85rem;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: rgb(247 247 248 / 0.6);
+    font-size: var(--text-xs);
+    font-weight: 520;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .dock button:hover {
+    color: #f7f7f8;
+  }
+  .dock button[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--signal) 22%, #1c1a29);
+    color: #fff4cc;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal) 45%, transparent);
+  }
+  .dock :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  @media (max-width: 34rem) {
+    .dock span {
+      display: none;
+    }
+  }
   .below {
     display: grid;
     justify-items: center;
     gap: var(--s-4);
-    margin-top: var(--s-5);
+    margin-top: var(--s-6);
   }
   .hint {
     display: flex;
@@ -190,7 +267,7 @@ import { href } from '~/lib/url';
     gap: 0.4em;
     padding: 0.3rem 0.75rem;
     border: 1px solid var(--line-strong);
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-btn);
     background: transparent;
     font-size: var(--text-sm);
     cursor: pointer;

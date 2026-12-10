@@ -1,4 +1,5 @@
 ---
+/** Railway's logo grid at the bottom of the hero: here, the apps Mico Mic shows up in. */
 import { Icon } from 'astro-icon/components';
 
 const apps = [
@@ -6,78 +7,73 @@ const apps = [
   { name: 'Discord', icon: 'simple-icons:discord' },
   { name: 'Zoom', icon: 'simple-icons:zoom' },
   { name: 'OBS Studio', icon: 'simple-icons:obsstudio' },
-  { name: 'Microsoft Teams', icon: 'simple-icons:microsoftteams' },
+  { name: 'Teams', icon: 'simple-icons:microsoftteams' },
   { name: 'Slack', icon: 'simple-icons:slack' },
   { name: 'Twitch', icon: 'simple-icons:twitch' },
   { name: 'Telegram', icon: 'simple-icons:telegram' },
-  { name: 'Jitsi', icon: 'simple-icons:jitsi' },
+  { name: 'Jitsi Meet', icon: 'simple-icons:jitsi' },
   { name: 'Signal', icon: 'simple-icons:signal' },
 ];
 ---
 
-<section class="works" aria-label="Works with any app that has a microphone setting">
-  <p>Shows up as a microphone in every app</p>
-  <div class="track">
-    <ul>
-      {
-        [...apps, ...apps].map((a, i) => (
-          <li aria-hidden={i >= apps.length ? 'true' : undefined}>
-            <Icon name={a.icon} aria-hidden="true" />
-            <span>{a.name}</span>
-          </li>
-        ))
-      }
-    </ul>
-  </div>
-</section>
+<div class="works">
+  <p class="visually-hidden">Mico Mic shows up as a microphone in any app, including:</p>
+  <ul>
+    {
+      apps.map((a) => (
+        <li>
+          <Icon name={a.icon} aria-hidden="true" />
+          <span>{a.name}</span>
+        </li>
+      ))
+    }
+  </ul>
+</div>
 
 <style>
   .works {
-    display: grid;
-    gap: var(--s-5);
-    padding-block: var(--s-6) var(--s-8);
-    text-align: center;
-  }
-  p {
-    color: var(--faint);
-    font-size: var(--text-sm);
-  }
-  .track {
-    overflow: hidden;
-    mask: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+    position: relative;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+    background: rgb(13 12 19 / 0.55);
+    backdrop-filter: blur(6px);
   }
   ul {
-    display: flex;
-    gap: var(--s-8);
-    width: max-content;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
     margin: 0;
     padding: 0;
     list-style: none;
-    animation: scroll 50s linear infinite;
   }
-  .track:hover ul {
-    animation-play-state: paused;
+  @media (max-width: 48rem) {
+    ul {
+      grid-template-columns: repeat(2, 1fr);
+    }
   }
   li {
-    display: inline-flex;
+    display: flex;
     align-items: center;
+    justify-content: center;
     gap: var(--s-2);
-    color: var(--faint);
+    min-height: 5.5rem;
+    border-right: 1px solid rgb(255 255 255 / 0.08);
+    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+    color: rgb(247 247 248 / 0.75);
     font-size: var(--text-md);
-    font-weight: 520;
-    white-space: nowrap;
-    transition: color var(--t-med);
+    font-weight: 560;
+    transition: color var(--t-med), background-color var(--t-med);
   }
   li:hover {
-    color: var(--text);
+    color: #fff;
+    background: rgb(255 255 255 / 0.03);
+  }
+  li:nth-child(5n) {
+    border-right: 0;
+  }
+  li:nth-last-child(-n + 5) {
+    border-bottom: 0;
   }
   li :global(svg) {
-    width: 1.4rem;
-    height: 1.4rem;
-  }
-  @keyframes scroll {
-    to {
-      transform: translateX(calc(-50% - var(--s-8) / 2));
-    }
+    width: 1.5rem;
+    height: 1.5rem;
   }
 </style>

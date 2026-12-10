@@ -22,9 +22,8 @@ const og = Astro.site ? new URL(href('og.png'), Astro.site).href : undefined;
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{fullTitle}</title>
     <meta name="description" content={description} />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#10120f" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#13111c" />
     <link rel="icon" type="image/png" sizes="64x64" href={href('favicon.png')} />
     <link rel="icon" type="image/png" sizes="32x32" href={href('favicon-32.png')} />
     <link rel="apple-touch-icon" href={href('apple-touch-icon.png')} />
@@ -35,10 +34,10 @@ const og = Astro.site ? new URL(href('og.png'), Astro.site).href : undefined;
     {og && <meta property="og:image" content={og} />}
     <meta name="twitter:card" content="summary_large_image" />
     <script is:inline>
-      // A theme picked in the footer wins over the OS; set before paint.
+      // Dark unless light was picked in the footer; set before paint.
       try {
         const t = localStorage.getItem('mico-theme');
-        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+        if (t === 'light') document.documentElement.dataset.theme = t;
       } catch {}
     </script>
   </head>

@@ -1,7 +1,5 @@
 ---
-/** Rex's "a terminal your agents and scripts can drive", for Mico's CLI. */
-import { Icon } from 'astro-icon/components';
-import { cliDocs } from '~/data/site';
+/** Rex's numbered "a terminal your scripts can drive" steps, for Mico's CLI. */
 
 const steps = [
   {
@@ -36,14 +34,7 @@ rnnoise-lv2           RNNoise: Reduce background noise while keeping speech clea
 const chips = ['play', 'stop', 'mute', 'level', 'fx', 'route', 'plugin', 'watch', 'doctor'];
 ---
 
-<section class="section wrap cli" aria-labelledby="cli-title">
-  <div class="head">
-    <h2 id="cli-title">A microphone your scripts can drive.</h2>
-    <p>
-      Everything in the window is also a command. Every command speaks <code>--json</code>, and starts Mico in
-      milliseconds when it is not running.
-    </p>
-  </div>
+<div class="cli">
 
   <ol class="steps">
     {
@@ -58,9 +49,8 @@ const chips = ['play', 'stop', 'mute', 'level', 'fx', 'route', 'plugin', 'watch'
 
   <div class="chips">
     {chips.map((c) => <code>mico {c}</code>)}
-    <a href={cliDocs} class="all">Every command <Icon name="ph:arrow-up-right" aria-hidden="true" /></a>
   </div>
-</section>
+</div>
 
 <style>
   .steps {
