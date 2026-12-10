@@ -1,0 +1,42 @@
+---
+/** The app's status light: a small round LED with a soft glow when lit. */
+interface Props {
+  state?: 'live' | 'ok' | 'signal' | 'off';
+  pulse?: boolean;
+  class?: string;
+}
+const { state = 'ok', pulse = false, class: cls } = Astro.props;
+---
+
+<span class:list={['led', state, { pulse }, cls]} aria-hidden="true"></span>
+
+<style>
+  .led {
+    --c: var(--ok);
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--c);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 22%, transparent), 0 0 10px var(--c);
+    flex: none;
+  }
+  .live {
+    --c: var(--live);
+  }
+  .signal {
+    --c: var(--signal);
+  }
+  .off {
+    --c: var(--led-off);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
+  }
+  .pulse {
+    animation: pulse 2.4s var(--ease-in-out) infinite;
+  }
+  @keyframes pulse {
+    50% {
+      box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 0%, transparent), 0 0 4px var(--c);
+    }
+  }
+</style>

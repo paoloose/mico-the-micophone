@@ -1,0 +1,212 @@
+---
+import { Image } from 'astro:assets';
+import { Icon } from 'astro-icon/components';
+import mark from '~/assets/brand/mico-trim.png';
+import Button from '~/components/ui/Button.astro';
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import HeroWindow from '~/components/stage/HeroWindow.astro';
+import Visualizer from '~/components/stage/Visualizer.astro';
+import { platforms } from '~/data/platforms';
+import { installSh } from '~/data/site';
+import { href } from '~/lib/url';
+---
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="intro">
+    <Image src={mark} alt="" width={92} height={115} class="icon" loading="eager" />
+    <h1 id="hero-title">Meet Mico. The microphone you can patch.</h1>
+    <p class="lede">
+      Mix your voice, soundboard clips, apps and effects into one microphone. Pick Mico Mic in Meet,
+      Discord, Zoom or OBS, and everyone hears the mix.
+    </p>
+    <div class="actions">
+      <Button href={href('download/')} icon="ph:download-simple" data-os-download><span data-os-label>Download</span></Button>
+      <Button href={href('plugins/')} variant="soft">Browse plugins</Button>
+    </div>
+    <ul class="platforms" aria-label="Platforms">
+      {
+        platforms.map((p) => (
+          <li>
+            <a href={href(`download/#${p.id}`)}>
+              <Icon name={p.icon} aria-hidden="true" />
+              {p.name}
+              {p.status === 'preview' && <span class="tag">Preview</span>}
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+
+  <div class="stage">
+    <Visualizer scale={0.6} />
+    <div class="window-wrap">
+      <HeroWindow />
+    </div>
+  </div>
+  <div class="below">
+    <p class="hint">
+      <span>Click a pad or press <kbd>1</kbd>–<kbd>6</kbd>.</span>
+      <button type="button" class="mic" data-mic-toggle aria-pressed="false">
+        <Icon name="ph:microphone" aria-hidden="true" />
+        <span data-mic-label>Use my microphone</span>
+      </button>
+      <span class="private">It stays in your browser.</span>
+    </p>
+    <CopyCommand command={installSh} class="install" />
+  </div>
+</section>
+
+<script>
+  import { engine } from '~/lib/audio';
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-mic-toggle]')) {
+    const label = btn.querySelector<HTMLElement>('[data-mic-label]')!;
+    btn.addEventListener('click', async () => {
+      try {
+        const on = await engine.toggleMic();
+        btn.setAttribute('aria-pressed', String(on));
+        label.textContent = on ? 'Stop my microphone' : 'Use my microphone';
+      } catch {
+        label.textContent = 'Microphone blocked';
+      }
+    });
+  }
+</script>
+
+<style>
+  .hero {
+    padding: var(--s-7) var(--gutter) var(--s-9);
+  }
+  .intro {
+    display: grid;
+    justify-items: center;
+    gap: var(--s-5);
+    max-width: 52rem;
+    margin: 0 auto;
+    text-align: center;
+  }
+  .icon {
+    width: 76px;
+    height: auto;
+    filter: drop-shadow(0 18px 30px rgb(0 0 0 / 0.35));
+    animation: bob 6s var(--ease-in-out) infinite;
+  }
+  @keyframes bob {
+    50% {
+      transform: translateY(-6px) rotate(-2deg);
+    }
+  }
+  h1 {
+    max-width: 21ch;
+    font-size: var(--text-3xl);
+    font-weight: 600;
+    letter-spacing: var(--tracking-display);
+  }
+  .lede {
+    max-width: 34rem;
+    color: var(--muted);
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-3);
+    margin-top: var(--s-2);
+  }
+  .platforms {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--s-1) var(--s-5);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .platforms a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    text-decoration: none;
+  }
+  .platforms a:hover {
+    color: var(--text);
+  }
+  .platforms :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .tag {
+    color: var(--faint);
+  }
+  .stage {
+    position: relative;
+    max-width: 82rem;
+    margin: var(--s-7) auto 0;
+    padding: clamp(1.25rem, 6vw, 5.5rem) clamp(0.75rem, 6vw, 6rem);
+    border-radius: var(--radius-xl);
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .window-wrap {
+    position: relative;
+    max-width: 64rem;
+    margin: 0 auto;
+    animation: rise var(--t-slow) var(--ease-out) both 150ms;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(28px) scale(0.985);
+    }
+  }
+  .below {
+    display: grid;
+    justify-items: center;
+    gap: var(--s-4);
+    margin-top: var(--s-5);
+  }
+  .hint {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--s-2) var(--s-3);
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  kbd {
+    padding: 0.05em 0.4em;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    font-size: 0.85em;
+  }
+  .mic {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0.3rem 0.75rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  .mic[aria-pressed='true'] {
+    border-color: var(--live);
+    color: var(--live);
+  }
+  .mic :global(svg) {
+    width: 1rem;
+    height: 1rem;
+  }
+  .private {
+    color: var(--faint);
+  }
+  .install {
+    width: min(100%, 44rem);
+  }
+</style>

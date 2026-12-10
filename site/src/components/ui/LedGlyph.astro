@@ -1,0 +1,63 @@
+---
+/** A glyph lit in LEDs inside a glass capsule, tinted with a cable colour. */
+import { glyphs, type GlyphName } from '~/lib/glyphs';
+
+interface Props {
+  glyph: GlyphName;
+  color: string;
+  size?: number;
+  class?: string;
+}
+const { glyph, color, size = 56, class: cls } = Astro.props;
+const rows = glyphs[glyph];
+const cell = 10;
+const pad = 9;
+const dim = rows.length * cell + pad * 2;
+const dots = rows.flatMap((row, y) =>
+  [...row].map((c, x) => ({ x: pad + x * cell + cell / 2, y: pad + y * cell + cell / 2, on: c === '#' })),
+);
+---
+
+<span class:list={['capsule', cls]} style={`--glyph:${color}; width:${size}px; height:${size}px`} aria-hidden="true">
+  <svg viewBox={`0 0 ${dim} ${dim}`} width={size} height={size}>
+    {dots.map((d) => <circle cx={d.x} cy={d.y} r={d.on ? 3.4 : 2.2} class={d.on ? 'on' : 'off'} />)}
+  </svg>
+</span>
+
+<style>
+  .capsule {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    border-radius: 28%;
+    background:
+      radial-gradient(120% 90% at 30% 0%, rgb(255 255 255 / 0.16), transparent 55%),
+      linear-gradient(180deg, #1d1f1c, #0d0e0c);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.14),
+      inset 0 -6px 14px rgb(0 0 0 / 0.55),
+      0 0 0 1px rgb(0 0 0 / 0.5),
+      0 10px 24px -10px color-mix(in srgb, var(--glyph) 55%, transparent);
+    overflow: hidden;
+  }
+  .capsule::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(160deg, rgb(255 255 255 / 0.1), transparent 38%);
+    pointer-events: none;
+  }
+  svg {
+    width: 82%;
+    height: 82%;
+  }
+  .on {
+    fill: var(--glyph);
+    filter: drop-shadow(0 0 2.5px var(--glyph));
+  }
+  .off {
+    fill: rgb(255 255 255 / 0.06);
+  }
+</style>

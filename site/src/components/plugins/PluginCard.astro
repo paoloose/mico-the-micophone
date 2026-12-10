@@ -1,0 +1,129 @@
+---
+import { Icon } from 'astro-icon/components';
+import LedGlyph from '~/components/ui/LedGlyph.astro';
+import { categories, formats } from '~/lib/categories';
+import { colorFor, glyphFor, howToGet, osFamilies, osIcon, osLabel, type Plugin } from '~/lib/plugins';
+import { href } from '~/lib/url';
+
+interface Props {
+  plugin: Plugin;
+  compact?: boolean;
+}
+const { plugin, compact = false } = Astro.props;
+const p = plugin.data;
+const get = howToGet(p);
+const os = osFamilies(p);
+---
+
+<article class:list={['card', { compact }]} style={`--accent:${colorFor(p)}`} data-plugin={p.id}>
+  <div class="top">
+    <LedGlyph glyph={glyphFor(p)} color={colorFor(p)} size={compact ? 52 : 56} />
+    <div class="titles">
+      <h3><a href={href(`plugins/${p.id}/`)}>{p.name}</a></h3>
+      <p class="by">{p.publisher}</p>
+    </div>
+  </div>
+  <p class="summary">{p.summary}</p>
+  <div class="meta">
+    <span class="cat"><i aria-hidden="true"></i>{categories[p.category].label}</span>
+    <span>{formats[p.format]}</span>
+    {
+      os.length > 0 && (
+        <span class="os" aria-label={`Installs on ${os.map((o) => osLabel[o]).join(', ')}`}>
+          {os.map((o) => (
+            <Icon name={osIcon[o]} aria-hidden="true" />
+          ))}
+        </span>
+      )
+    }
+  </div>
+  <p class:list={['get', get.kind]}>
+    {get.kind === 'install' ? <code>{get.text}</code> : get.text}
+  </p>
+</article>
+
+<style>
+  .card {
+    position: relative;
+    display: grid;
+    grid-template-rows: auto 1fr auto auto;
+    gap: var(--s-4);
+    padding: var(--s-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--raised);
+    transition: border-color var(--t-med) var(--ease-out), background-color var(--t-med);
+  }
+  .card:hover {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  }
+  .top {
+    display: flex;
+    gap: var(--s-3);
+    align-items: center;
+  }
+  h3 {
+    font-size: var(--text-md);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  h3 a {
+    text-decoration: none;
+  }
+  /* the whole card opens the plugin */
+  h3 a::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .by {
+    color: var(--faint);
+    font-size: var(--text-xs);
+  }
+  .summary {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-2) var(--s-4);
+    color: var(--faint);
+    font-size: var(--text-xs);
+  }
+  .cat {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    color: var(--muted);
+  }
+  .cat i {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .os {
+    display: inline-flex;
+    gap: 0.4rem;
+    margin-left: auto;
+  }
+  .os :global(svg) {
+    width: 0.9rem;
+    height: 0.9rem;
+  }
+  .get {
+    padding-top: var(--s-3);
+    border-top: 1px solid var(--line);
+    font-size: var(--text-xs);
+    color: var(--muted);
+  }
+  .get code {
+    color: var(--text);
+  }
+  .get.bundled {
+    color: var(--ok);
+  }
+</style>

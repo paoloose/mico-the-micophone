@@ -1,0 +1,75 @@
+---
+/** A pill link or button. `solid` is the main action on a section; `soft` is the rest. */
+import { Icon } from 'astro-icon/components';
+
+interface Props {
+  href?: string;
+  variant?: 'solid' | 'soft' | 'ghost';
+  icon?: string;
+  iconEnd?: string;
+  external?: boolean;
+  class?: string;
+  [key: string]: unknown;
+}
+const { href, variant = 'solid', icon, iconEnd, external, class: cls, ...rest } = Astro.props;
+const Tag = href ? 'a' : 'button';
+const ext = external ? { target: '_blank', rel: 'noopener' } : {};
+---
+
+<Tag class:list={['button', variant, cls]} href={href} type={href ? undefined : 'button'} {...ext} {...rest}>
+  {icon && <Icon name={icon} class="icon" aria-hidden="true" />}
+  <span><slot /></span>
+  {iconEnd && <Icon name={iconEnd} class="icon end" aria-hidden="true" />}
+</Tag>
+
+<style>
+  .button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5em;
+    min-height: 2.75rem;
+    padding: 0 1.25rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    font-size: var(--text-sm);
+    font-weight: 520;
+    line-height: 1;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      box-shadow var(--t-med) var(--ease-out),
+      transform var(--t-fast) var(--ease-out);
+  }
+  .button:active {
+    transform: scale(0.98);
+  }
+  .solid {
+    background: var(--button);
+    color: var(--on-button);
+  }
+  .solid:hover {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--signal) 28%, transparent);
+  }
+  .soft {
+    background: var(--button-soft);
+    color: var(--on-button-soft);
+  }
+  .soft:hover {
+    background: color-mix(in srgb, var(--button-soft), var(--text) 8%);
+  }
+  .ghost {
+    background: transparent;
+    color: var(--muted);
+    padding: 0 0.75rem;
+  }
+  .ghost:hover {
+    color: var(--text);
+  }
+  .icon {
+    width: 1.15em;
+    height: 1.15em;
+    flex: none;
+  }
+</style>

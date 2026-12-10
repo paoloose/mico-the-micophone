@@ -1,0 +1,25 @@
+---
+import CopyCommand from '~/components/ui/CopyCommand.astro';
+import DownloadCards from './DownloadCards.astro';
+import { installPs1, installSh } from '~/data/site';
+---
+
+<section class="section wrap" id="download" aria-labelledby="dl-title">
+  <div class="head">
+    <h2 id="dl-title">Get Mico.</h2>
+    <p>Free, open source, and yours to keep. Download a package, or paste one line into a terminal.</p>
+  </div>
+  <div class="oneliners">
+    <CopyCommand command={installSh} />
+    <CopyCommand command={installPs1} prompt="PS>" />
+  </div>
+  <DownloadCards />
+</section>
+
+<style>
+  .oneliners {
+    display: grid;
+    gap: var(--s-3);
+    margin-bottom: var(--s-6);
+  }
+</style>

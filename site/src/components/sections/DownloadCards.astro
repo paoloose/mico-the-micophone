@@ -1,0 +1,162 @@
+---
+/** One card per platform with its files and installers. Used on the home and download pages. */
+import { Icon } from 'astro-icon/components';
+import StatusLed from '~/components/ui/StatusLed.astro';
+import { platforms } from '~/data/platforms';
+
+interface Props {
+  detailed?: boolean;
+}
+const { detailed = false } = Astro.props;
+---
+
+<div class:list={['cards', { detailed }]}>
+  {
+    platforms.map((p) => (
+      <article class="card" id={p.id} data-platform={p.id}>
+        <header>
+          <Icon name={p.icon} class="os" aria-hidden="true" />
+          <h3>{p.name}</h3>
+          <span class="status">
+            <StatusLed state={p.status === 'released' ? 'ok' : 'signal'} />
+            {p.status === 'released' ? 'Released' : 'Preview'}
+          </span>
+        </header>
+        <p class="req">{p.requires}</p>
+        <ul class="files">
+          {p.downloads.map((d) => (
+            <li>
+              <a href={d.href}>
+                <Icon name={d.icon} aria-hidden="true" />
+                <span class="label">{d.label}</span>
+                <span class="file">{d.file}</span>
+                <Icon name={d.href.includes('/actions/') ? 'ph:arrow-up-right' : 'ph:download-simple'} class="go" aria-hidden="true" />
+              </a>
+              {detailed && <code class="how">{d.how}</code>}
+            </li>
+          ))}
+        </ul>
+        {detailed && p.note && <p class="note">{p.note}</p>}
+        {p.checksums && (
+          <a class="sums" href={p.checksums}>
+            Checksums
+          </a>
+        )}
+      </article>
+    ))
+  }
+</div>
+
+<script>
+  import { detectOs } from '~/lib/os';
+  const os = detectOs();
+  if (os) document.querySelector(`[data-platform="${os}"]`)?.classList.add('yours');
+</script>
+
+<style>
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s-4);
+  }
+  @media (max-width: 60rem) {
+    .cards {
+      grid-template-columns: 1fr;
+    }
+  }
+  .card {
+    display: grid;
+    align-content: start;
+    gap: var(--s-4);
+    padding: var(--s-5);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    scroll-margin-top: 6rem;
+  }
+  .card.yours,
+  .card:target {
+    border-color: var(--line-strong);
+    background: var(--raised);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+  }
+  .os {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+  h3 {
+    font-size: var(--text-lg);
+  }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5em;
+    margin-left: auto;
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+  .req,
+  .note {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .note {
+    color: var(--faint);
+  }
+  .files {
+    display: grid;
+    gap: var(--s-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .files a {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: 'icon label go' 'icon file go';
+    align-items: center;
+    column-gap: var(--s-3);
+    padding: var(--s-3) var(--s-4);
+    border-radius: var(--radius-md);
+    background: var(--button-soft);
+    text-decoration: none;
+    transition: background-color var(--t-fast);
+  }
+  .files a:hover {
+    background: color-mix(in srgb, var(--button-soft), var(--text) 8%);
+  }
+  .files a > :global(svg:first-child) {
+    grid-area: icon;
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .label {
+    grid-area: label;
+    font-weight: 540;
+    font-size: var(--text-sm);
+  }
+  .file {
+    grid-area: file;
+    color: var(--faint);
+    font-size: var(--text-xs);
+  }
+  .go {
+    grid-area: go;
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--muted);
+  }
+  .how {
+    display: block;
+    margin: var(--s-2) 0 var(--s-2) var(--s-4);
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+  .sums {
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+</style>

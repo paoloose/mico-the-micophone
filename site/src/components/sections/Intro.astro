@@ -1,0 +1,30 @@
+---
+import MediaSlot from '~/components/ui/MediaSlot.astro';
+---
+
+<section class="section wrap intro">
+  <p class="statement">
+    Mico is a virtual microphone. It sits between your real mic and your calls, and lets you wire in
+    anything else: clips from a soundboard, music from an app, a noise filter, a delay, a synth.{' '}
+    <span>Every change is live, and your voice keeps flowing while you patch.</span>
+  </p>
+  <MediaSlot id="patch-closeup" alt="Mico's Patch: the microphone runs through noise suppression and a gate into Mico Mic." ratio="2 / 1" class="shot" />
+</section>
+
+<style>
+  .statement {
+    max-width: 50rem;
+    font-size: var(--text-xl);
+    font-weight: 480;
+    line-height: var(--leading-snug);
+    letter-spacing: -0.012em;
+  }
+  .statement span {
+    color: var(--muted);
+  }
+  .shot {
+    margin-top: var(--s-7);
+    transform: perspective(1800px) rotateX(8deg);
+    transform-origin: 50% 0;
+  }
+</style>

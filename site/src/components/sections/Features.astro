@@ -1,0 +1,135 @@
+---
+import { Icon } from 'astro-icon/components';
+import LedGlyph from '~/components/ui/LedGlyph.astro';
+
+const small = [
+  { icon: 'ph:shield-check', title: 'Crash-proof effects', text: 'Plugins run in their own process. If one crashes three times in a minute it is turned off, and your voice keeps reaching the call.' },
+  { icon: 'ph:arrow-counter-clockwise', title: 'Live, with undo', text: 'Every cable and setting applies while you talk. Undo and redo anything on the Patch.' },
+  { icon: 'ph:microphone-slash', title: 'Polite with your mic', text: 'Your real mic opens only while an app is listening, and Mico never makes itself your default.' },
+  { icon: 'ph:plugs', title: 'Survives unplugging', text: 'Pull the USB mic out, plug it back, restart the sound server: Mico Mic stays and your apps keep it.' },
+];
+---
+
+<section class="section wrap" aria-labelledby="features-title">
+  <div class="head">
+    <h2 id="features-title">Small things that make it dependable.</h2>
+  </div>
+  <div class="bento">
+    <article class="big">
+      <div class="glyphs" aria-hidden="true">
+        <LedGlyph glyph="noise" color="var(--cable-effects)" size={64} />
+        <LedGlyph glyph="gate" color="var(--cable-inputs)" size={64} />
+        <LedGlyph glyph="dynamics" color="var(--cable-utilities)" size={64} />
+        <LedGlyph glyph="time" color="var(--cable-sources)" size={64} />
+        <LedGlyph glyph="instrument" color="var(--live)" size={64} />
+      </div>
+      <h3>Four plugin formats</h3>
+      <p>CLAP, LV2, LADSPA and VST3, from your distribution, the registry or your own folder. Mico finds the plugins Carla uses too.</p>
+    </article>
+    <article class="meter">
+      <div class="bars" aria-hidden="true">{Array.from({ length: 24 }, (_, i) => <i style={`--i:${i}`} />)}</div>
+      <h3>Measured, not guessed</h3>
+      <p>Effects are tested in Mico’s suite on a private sound server: their delay, their cost, what they do to speech.</p>
+    </article>
+    {
+      small.map((f) => (
+        <article>
+          <Icon name={f.icon} class="icon" aria-hidden="true" />
+          <h3>{f.title}</h3>
+          <p>{f.text}</p>
+        </article>
+      ))
+    }
+  </div>
+</section>
+
+<style>
+  .bento {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--s-4);
+  }
+  @media (max-width: 64rem) {
+    .bento {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 36rem) {
+    .bento {
+      grid-template-columns: 1fr;
+    }
+  }
+  article {
+    display: grid;
+    align-content: start;
+    gap: var(--s-3);
+    padding: var(--s-5);
+    border-radius: var(--radius-lg);
+    background: var(--raised);
+  }
+  .big {
+    grid-column: span 2;
+    align-content: end;
+    min-height: 18rem;
+    background:
+      radial-gradient(80% 120% at 0% 0%, color-mix(in srgb, var(--cable-effects) 14%, transparent), transparent 60%),
+      var(--raised);
+  }
+  .meter {
+    grid-column: span 2;
+    align-content: end;
+  }
+  @media (max-width: 36rem) {
+    .big,
+    .meter {
+      grid-column: auto;
+    }
+  }
+  .glyphs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-3);
+    margin-bottom: auto;
+    padding-bottom: var(--s-5);
+  }
+  .bars {
+    display: flex;
+    align-items: end;
+    gap: 4px;
+    height: 7rem;
+    margin-bottom: auto;
+    padding-bottom: var(--s-4);
+  }
+  .bars i {
+    flex: 1;
+    height: calc(20% + (sin(var(--i) * 0.7) * 0.5 + 0.5) * 70%);
+    border-radius: 2px;
+    background: linear-gradient(to top, var(--ok) 0 60%, var(--signal) 60% 85%, var(--live) 85%);
+    opacity: 0.85;
+    animation: bar 1.8s var(--ease-in-out) infinite alternate;
+    animation-delay: calc(var(--i) * -90ms);
+  }
+  @keyframes bar {
+    to {
+      transform: scaleY(0.45);
+    }
+  }
+  .bars i {
+    transform-origin: bottom;
+  }
+  h3 {
+    font-size: var(--text-md);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  p {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .icon {
+    width: 1.4rem;
+    height: 1.4rem;
+    margin-bottom: var(--s-3);
+    color: var(--text);
+  }
+</style>
