@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "plugins/*", "xtask"]
-default-members = ["crates/*", "plugins/*"]
+# plugins/* also holds registry entries without code; list the plugin crates.
+members = ["crates/*", "plugins/input-sensitivity", "plugins/mico-delay", "xtask"]
+default-members = ["crates/*", "plugins/input-sensitivity", "plugins/mico-delay"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,6 +23,7 @@ mico-backend = { path = "crates/mico-backend" }
 mico-testkit = { path = "crates/mico-testkit" }
 mico-bridge = { path = "crates/mico-bridge" }
 mico-fx = { path = "crates/mico-fx" }
+mico-registry = { path = "crates/mico-registry" }
 mico-clap = { path = "crates/mico-clap" }
 mico-soundboard = { path = "crates/mico-soundboard" }
 mico-graph = { path = "crates/mico-graph" }
@@ -49,6 +51,7 @@ libc = "0.2"
 clap-sys = "0.6.0"
 libloading = "0.8.9"
 url = "2"
+sha2 = "0.11.3"
 
 # tests
 proptest = "1.12.0"

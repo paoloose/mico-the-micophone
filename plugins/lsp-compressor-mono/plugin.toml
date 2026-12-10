@@ -1,0 +1,28 @@
+schema = 2
+id = "lsp-compressor-mono"
+name = "Compressor Mono"
+reference = "clap:in.lsp-plug.compressor_mono"
+publisher = "LSP Plugins"
+summary = "Even out loud and quiet parts of your voice."
+category = "dynamics"
+version = "1.2.37"
+license = "LGPL-3.0-or-later"
+homepage = "https://lsp-plug.in"
+tags = ["voice", "compressor"]
+
+[source]
+kind = "external"
+
+[[links]]
+label = "Debian and Ubuntu"
+url = "https://packages.debian.org/sid/lsp-plugins-clap"
+command = "sudo apt install lsp-plugins-clap"
+
+[[links]]
+label = "Fedora"
+url = "https://packages.fedoraproject.org/pkgs/lsp-plugins/"
+command = "sudo dnf install lsp-plugins"
+
+[[links]]
+label = "LSP downloads"
+url = "https://lsp-plug.in/?page=download"

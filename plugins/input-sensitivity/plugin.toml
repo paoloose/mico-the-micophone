@@ -1,0 +1,23 @@
+schema = 2
+id = "input-sensitivity"
+name = "Input Sensitivity"
+reference = "clap:site.paoloose.apps.mico.input-sensitivity"
+publisher = "Mico the Micophone"
+summary = "Silence background noise whenever you stop talking."
+category = "gate"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+homepage = "https://github.com/paoloose/mico-the-micophone/tree/main/plugins/input-sensitivity"
+tags = ["voice", "gate", "discord"]
+featured = true
+bundled = true
+
+[source]
+kind = "crate"
+crate = "mico-input-sensitivity"
+platforms = ["linux-x86_64", "macos", "windows-x86_64", "windows-arm64"]
+
+[[presets]]
+id = "automatic"
+name = "Automatic threshold"
+values = { "1" = 1.0 }

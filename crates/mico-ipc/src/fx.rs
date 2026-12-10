@@ -127,7 +127,7 @@ impl PluginInfo {
     }
 }
 
-/// A reviewed entry in the catalog shipped with Mico.
+/// A reviewed entry in Mico's plugin registry (`plugins/<id>/plugin.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginPick {
     #[serde(default)]
@@ -139,6 +139,20 @@ pub struct PluginPick {
     pub tested_version: String,
     #[serde(default)]
     pub bundled: bool,
+    /// Where it comes from: `crate` (built by Mico), `mirror` (an upstream build hosted on
+    /// Mico's releases) or `external` (installed by the user's package manager).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub license: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub homepage: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub featured: bool,
     #[serde(default)]
     pub sources: Vec<PluginSource>,
     /// Reviewed downloads, at most one per platform.
@@ -157,23 +171,49 @@ impl PluginPick {
     }
 }
 
-/// A reviewed ZIP for one platform. Only the named artifact and bundle members are installed.
+/// A reviewed archive for one platform. Only the named artifact and bundle members are
+/// installed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginDownload {
     /// One of [`PluginDownload::PLATFORMS`].
     pub platform: String,
+    /// Where Mico hosts it (its GitHub release).
     pub url: String,
+    /// The publisher's original, byte-identical to `url`; tried when `url` is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Archive::is_zip")]
+    pub archive: Archive,
     pub path: String,
     #[serde(default)]
     pub files: Vec<String>,
 }
 
+/// How a download is packed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Archive {
+    #[default]
+    #[serde(rename = "zip")]
+    Zip,
+    #[serde(rename = "tar.gz")]
+    TarGz,
+    /// The download is the artifact itself (a `.so`, `.dll`, `.dylib` or `.clap` file).
+    #[serde(rename = "none")]
+    None,
+}
+
+impl Archive {
+    pub fn is_zip(&self) -> bool {
+        *self == Archive::Zip
+    }
+}
+
 impl PluginDownload {
-    /// Platforms a download can be for: x86-64 Linux, macOS (universal binaries) and x86-64
-    /// Windows.
-    pub const PLATFORMS: [&str; 3] = ["linux-x86_64", "macos", "windows-x86_64"];
+    /// Platforms a download can be for: x86-64 Linux, macOS (universal binaries), and x86-64
+    /// and ARM64 Windows.
+    pub const PLATFORMS: [&str; 4] = ["linux-x86_64", "macos", "windows-x86_64", "windows-arm64"];
     /// The platform this build runs on ("other" matches no download).
     pub const THIS_PLATFORM: &str = if cfg!(target_os = "macos") {
         "macos"
@@ -181,6 +221,8 @@ impl PluginDownload {
         "linux-x86_64"
     } else if cfg!(all(windows, target_arch = "x86_64")) {
         "windows-x86_64"
+    } else if cfg!(all(windows, target_arch = "aarch64")) {
+        "windows-arm64"
     } else {
         "other"
     };
@@ -190,6 +232,9 @@ impl PluginDownload {
 pub struct PluginSource {
     pub label: String,
     pub url: String,
+    /// A command that installs it, such as a distribution package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 impl PluginSource {

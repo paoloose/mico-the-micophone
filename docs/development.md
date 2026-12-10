@@ -139,20 +139,24 @@ If it does not load as-is, the scan says why (`mico-fx-host --scan`, or
 `mico plugins --all`). Add the missing host feature in `crates/mico-fx-host/src/` rather than
 patching the plugin.
 
-## Contributing a Mico Pick
+## Contributing a plugin
 
-Open a pull request editing [`plugins/picks.toml`](../plugins/picks.toml). Include the exact
-reference from `mico plugins --json`, publisher, tested version, and an HTTPS package or
-upstream release page. Presets are optional and use stable keys and native numeric values
-from `mico fx --json`. Include the compatibility test result for the exact build reviewed.
+Every plugin Mico can install is a folder in [`plugins/`](../plugins/README.md): a reviewed
+`plugin.toml`, a `README.md` for its page on the website, and either its source (a CLAP
+crate), its `LICENSE` (a build Mico mirrors), or links to install it elsewhere. CI copies
+mirrored builds byte for byte to the `plugins` GitHub release, builds crate plugins, and
+publishes `index.json` there; `mico plugin install` reads that index. See
+[`plugins/README.md`](../plugins/README.md) for the format.
 
-`cargo xtask picks check` validates the metadata without running plugins.
-Give each pick a unique lowercase ID. Each downloadable ZIP needs a `[[picks.downloads]]`
-block: its `platform` (`linux-x86_64`, or `macos` for universal binaries), the publisher's
-HTTPS URL, a reviewed SHA-256, and the exact artifact path. For an LV2 bundle list each file relative to its bundle directory. See the two
-RNNoise entries in `plugins/picks.toml`. The CLI pins these instructions at release time.
-Keep builds that depend on distro-specific libraries as package links. Run compatibility
-checks on an isolated test machine or runner.
+```sh
+cargo xtask registry check               # every folder and manifest
+cargo xtask registry check --upstream    # also download and verify mirrored builds
+cargo xtask registry index target/index.json
+```
+
+Include the exact reference from `mico plugins --json` and the compatibility test result
+for the build you reviewed. Presets use stable keys and native values from `mico fx --json`.
+Run compatibility checks on an isolated test machine or runner.
 
 ### Local builds
 

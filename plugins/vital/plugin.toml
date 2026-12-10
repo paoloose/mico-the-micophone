@@ -1,0 +1,19 @@
+schema = 2
+id = "vital"
+name = "Vital"
+reference = "vst3:56535456697461766974616c00000000"
+publisher = "Vital Audio"
+summary = "A wavetable synthesizer, and the carrier for Mico's voice vocoder."
+category = "instrument"
+version = "1.5.5"
+license = "Free download (Vital Basic)"
+homepage = "https://vital.audio"
+tags = ["synth", "vocoder", "instrument"]
+featured = true
+
+[source]
+kind = "external"
+
+[[links]]
+label = "Download Vital"
+url = "https://vital.audio/#getvital"

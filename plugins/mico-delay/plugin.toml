@@ -1,0 +1,18 @@
+schema = 2
+id = "mico-delay"
+name = "Mico Delay"
+reference = "clap:site.paoloose.apps.mico.delay"
+publisher = "Mico the Micophone"
+summary = "Play a stereo signal again after 10 ms to ten minutes."
+category = "time"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+homepage = "https://github.com/paoloose/mico-the-micophone/tree/main/plugins/mico-delay"
+tags = ["delay", "echo"]
+featured = true
+bundled = true
+
+[source]
+kind = "crate"
+crate = "mico-delay"
+platforms = ["linux-x86_64", "macos", "windows-x86_64", "windows-arm64"]

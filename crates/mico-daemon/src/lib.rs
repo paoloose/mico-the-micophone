@@ -173,6 +173,7 @@ pub fn log_path() -> Option<&'static std::path::Path> {
 pub fn run(opts: DaemonOptions, start: StartBackend) -> i32 {
     // Block termination signals in every thread; one thread waits for them.
     sys::block_termination_signals();
+    mico_fx::picks::set_cache_dir(opts.paths.cache_dir.clone());
 
     if let Err(e) = opts.paths.ensure_runtime_dir() {
         tracing::error!(error = %e, dir = %opts.paths.runtime_dir.display(), "cannot create runtime directory");

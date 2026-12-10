@@ -7,8 +7,9 @@ use anyhow::{Context, Result, bail, ensure};
 use mico_ipc::fx::PluginDownload;
 
 pub fn get(root: &Path, id: &str) -> Result<PathBuf> {
-    let pick = mico_fx::picks::bundled()
-        .picks
+    let picks = mico_fx::picks::bundled();
+    let pick = picks
+        .plugins
         .iter()
         .find(|pick| pick.id == id)
         .with_context(|| format!("unknown pick '{id}'; run mico plugin catalog"))?;
@@ -157,8 +158,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("archive");
         fs::write(&archive, b"changed archive").unwrap();
-        let download = mico_fx::picks::bundled()
-            .picks
+        let picks = mico_fx::picks::bundled();
+        let download = picks
+            .plugins
             .iter()
             .find_map(|p| p.downloads.first())
             .unwrap();
