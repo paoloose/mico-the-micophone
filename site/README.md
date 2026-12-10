@@ -10,10 +10,10 @@ npm run check     # types and templates
 npm run build     # into dist/
 ```
 
-`SITE_URL` and `BASE_PATH` set where the build is served, for example
-`SITE_URL=https://paoloose.github.io BASE_PATH=/mico-the-micophone npm run build`.
-`.github/workflows/site.yml` builds every change and deploys to GitHub Pages once the
-repository variable `SITE_URL` is set.
+`SITE_URL` sets where the build is served (canonical and og:url), for example
+`SITE_URL=https://mico.paoloose.site npm run build`. `.github/workflows/site.yml` builds
+every change and deploys to the Cloudflare Pages project `mico` with wrangler on pushes to
+main, which needs the repository secret `CLOUDFLARE_API_TOKEN`.
 
 - `src/styles/tokens.css`: the design system (colours, type, space, motion). `/design`
   shows every token and component.

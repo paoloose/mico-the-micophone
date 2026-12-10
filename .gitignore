@@ -1,4 +1,5 @@
 /target
+/.wrangler/
 **/*.rs.bk
 *.pending-snap
 *.snap.new
