@@ -3,8 +3,8 @@
 #   irm https://raw.githubusercontent.com/paoloose/mico-the-micophone/main/scripts/install/install.ps1 | iex
 #
 # Downloads the setup program for this PC (x64 or ARM64), checks its SHA-256 against the
-# release's checksums and runs it. Windows builds are a preview: until they are attached to
-# releases, this points you to the latest CI build.
+# release's checksums and runs it. Windows builds are a preview; if a release does not have
+# Windows assets yet, this points you to the latest CI build.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 

@@ -1,4 +1,4 @@
-import { latest, repo } from './site';
+import { latest } from './site';
 
 export type PlatformId = 'linux' | 'macos' | 'windows';
 
@@ -79,11 +79,18 @@ export const platforms: Platform[] = [
     requires: 'Windows 11, x64 or ARM64.',
     downloads: [
       {
-        label: 'Latest CI build',
-        file: 'mico-windows-x86_64 / arm64',
-        href: `${repo}/actions/workflows/windows.yml`,
+        label: 'x64 installer',
+        file: 'mico-windows-x86_64-setup.exe',
+        href: `${latest}/mico-windows-x86_64-setup.exe`,
         icon: 'ph:windows-logo',
-        how: 'Download the artifact for your PC and run its setup',
+        how: 'Run the setup program',
+      },
+      {
+        label: 'ARM64 installer',
+        file: 'mico-windows-arm64-setup.exe',
+        href: `${latest}/mico-windows-arm64-setup.exe`,
+        icon: 'ph:windows-logo',
+        how: 'Run the setup program',
       },
     ],
     note: 'Mico Mic appears as a USB microphone through the Microsoft-signed usbip-win2 driver. Windows may warn about the unsigned preview installer.',

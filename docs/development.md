@@ -201,10 +201,9 @@ version has to be higher than every tag already in the repository and to match
 `[workspace.package] version` in `Cargo.toml`; when it is not, the run stops and names the
 current version instead of building anything. The GitHub Release is published after the
 catalog, packaging and Windows checks pass. Dispatching one of the three OS files on its own
-builds its artifacts and publishes nothing. While the USB device uses a shared test product
-ID, the release notes link to the Windows CI artifacts for private testing. After Mico has a
-dedicated product ID, the release includes both tested Windows installers and their
-checksums as assets. Stable filenames keep the website's latest-release links intact.
+builds its artifacts and publishes nothing. Each GitHub Release includes the Linux, macOS, and
+tested Windows installers along with their checksums as assets. Stable filenames keep the
+website's latest-release links intact.
 
 ## Website
 

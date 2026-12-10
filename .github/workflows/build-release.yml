@@ -119,26 +119,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read
       contents: write
     concurrency: release-${{ github.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the Windows USB product ID
-        id: usb
-        run: |
-          product_id=$(sed -n 's/^pub const PRODUCT_ID: u16 = 0x\([[:xdigit:]]\{4\}\);$/\1/p' crates/mico-usbip-mic/src/descriptors.rs)
-          if ! [[ "$product_id" =~ ^[[:xdigit:]]{4}$ ]]; then
-            echo "Could not read the USB product ID" >&2
-            exit 1
-          fi
-          if (( 16#$product_id >= 0x2000 )); then
-            echo 'publish=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'publish=false' >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: mico-linux-x86_64
@@ -160,7 +146,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.gate.outputs.tag }}
-          PUBLISH_WINDOWS_ASSETS: ${{ steps.usb.outputs.publish }}
         run: |
           sha256sum -c SHA256SUMS
           for f in mico-macos-*.dmg.sha256; do sha256sum -c "$f"; done
@@ -172,30 +157,8 @@ jobs:
           assets=(
             mico-linux-amd64.deb mico-linux-x86_64.rpm mico-linux-x86_64.tar.gz SHA256SUMS
             mico-macos-*.dmg mico-macos-*.dmg.sha256 mico-macos.dmg mico-macos.dmg.sha256
+            mico-windows-x86_64-setup.exe SHA256SUMS-windows
+            mico-windows-arm64-setup.exe SHA256SUMS-windows-arm64
           )
-          notes=()
-          if [[ "$PUBLISH_WINDOWS_ASSETS" == true ]]; then
-            assets+=(mico-windows-x86_64-setup.exe SHA256SUMS-windows
-              mico-windows-arm64-setup.exe SHA256SUMS-windows-arm64)
-          else
-            artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100")
-            artifact_url() {
-              local id
-              id=$(jq -er --arg name "$1" '
-                [.artifacts[] | select(.name == $name and .expired == false) | .id]
-                | if length == 1 then .[0] else error("expected one artifact for \($name)") end
-              ' <<< "$artifacts") || return
-              printf '%s/%s/actions/runs/%s/artifacts/%s\n' \
-                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$id"
-            }
-            x64=$(artifact_url mico-windows-x86_64)
-            arm64=$(artifact_url mico-windows-arm64)
-            {
-              printf '%s\n\n' '## Windows 11 (private testing)'
-              printf '[x64 installer](%s) · [ARM64 installer](%s)\n\n' "$x64" "$arm64"
-              printf '%s\n\n' 'Sign in to GitHub, download the ZIP for your PC, then extract it and run Setup. These unsigned builds use a USB product ID reserved for private testing. The downloads follow the GitHub Actions artifact retention period.'
-            } > release-notes.md
-            notes+=(--notes-file release-notes.md)
-          fi
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Mico $RELEASE_TAG" --generate-notes --latest "${notes[@]}" "${assets[@]}"
+            --title "Mico $RELEASE_TAG" --generate-notes --latest "${assets[@]}"
