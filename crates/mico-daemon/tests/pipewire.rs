@@ -2136,5 +2136,24 @@ fn a_registry_install_reaches_the_running_daemon() {
         .unwrap();
     let listing = String::from_utf8_lossy(&out.stdout);
     assert!(listing.contains("\"id\": \"mico-tests\""), "{listing}");
+
+    // Uninstalling by id takes it out of the running daemon too.
+    let out = stack
+        .cmd(&cli)
+        .args(["plugin", "remove", "mico-tests"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let gone = wait_until(Duration::from_secs(30), || {
+        matches!(c.request(Request::ListPlugins),
+            Ok(Response::Plugins(l)) if !l.scanning && !l.plugins.iter().any(|p| p.reference == "clap:mico.test.gain"))
+    });
+    assert!(gone, "the daemon still lists the removed plugin");
+    let out = stack
+        .cmd(&cli)
+        .args(["--json", "plugin", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
     let _ = d.log();
 }
