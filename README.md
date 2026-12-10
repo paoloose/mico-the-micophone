@@ -190,7 +190,7 @@ level bar so your voice is green and the background noise stays yellow (silenced
 
 Any installed **CLAP, LV2 or LADSPA** effect works too: noise suppression (RNNoise,
 DeepFilterNet), gates, compressors, equalisers. Reviewed plugins install in one click from
-**Add**, or with `mico plugin install rnnoise-lv2`; they come from Mico's
+**Add** or the **Plugin library** window (toolbar), or with `mico plugin install rnnoise-lv2`; they come from Mico's
 [plugin registry](plugins/README.md), a folder per plugin in this repository. Plugins run in a separate process, so a
 crashing plugin never takes Mico Mic down: your voice keeps flowing unprocessed while the
 effects restart. See [docs/plugins.md](docs/plugins.md) for which plugins to install and how it

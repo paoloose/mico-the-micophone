@@ -52,6 +52,19 @@ impl ClipEditor {
     }
 }
 
+/// The `mico` CLI: `MICO_CLI_BIN`, else the one next to this program, else `mico` on PATH.
+pub(crate) fn mico_cli() -> PathBuf {
+    if let Some(bin) = std::env::var_os("MICO_CLI_BIN") {
+        return bin.into();
+    }
+    let name = format!("mico{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(&name)))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
 /// Everything the window shows; public so tests can inspect it.
 pub struct MicoApp {
     pub link: Box<dyn DaemonLink>,
@@ -93,6 +106,8 @@ pub struct MicoApp {
     pub picker_missing: bool,
     /// A Mico Pick the CLI is downloading: its name, and how it went.
     pub(crate) installing: Option<(String, mpsc::Receiver<Result<(), String>>)>,
+    /// The plugin library window (Mico's registry on GitHub).
+    pub library: crate::library::Library,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -210,6 +225,7 @@ impl MicoApp {
             picker: None,
             picker_missing: false,
             installing: None,
+            library: Default::default(),
             logo: None,
         }
     }
@@ -307,11 +323,7 @@ impl MicoApp {
             self.toast("Another plugin is still installing");
             return;
         }
-        let mico = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("mico")))
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("mico"));
+        let mico = mico_cli();
         let (tx, rx) = mpsc::channel();
         let (id, ctx) = (id.to_string(), ctx.clone());
         std::thread::spawn(move || {
