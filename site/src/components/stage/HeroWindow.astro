@@ -1,8 +1,7 @@
 ---
 /**
- * Mico's window, drawn in markup like Rex's hero, with Railway's dock of views below it:
- * the Patch with real module colours and cables, the Soundboard, the Effects picker and a
- * terminal. Meters follow the page's audio and the pads play (keys 1–6) in every view.
+ * Mico's window, drawn in markup like Rex's hero: its tabs switch between the Patch (real
+ * module colours and cables), the Soundboard, the Effects picker and a terminal. Meters follow the page's audio and the pads play (keys 1–6) in every view.
  * Patch coordinates are in a 1000 × 560 box; everything scales with the window's width.
  */
 import { getCollection } from 'astro:content';
@@ -10,6 +9,7 @@ import { Icon } from 'astro-icon/components';
 import LedGlyph from '~/components/ui/LedGlyph.astro';
 import { pads } from '~/lib/audio';
 import { colorFor, glyphFor, sortPlugins } from '~/lib/plugins';
+import { views } from '~/data/views';
 
 const plugins = sortPlugins(await getCollection('plugins')).slice(0, 6);
 
@@ -62,10 +62,14 @@ const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
 <div class="window" data-hero-window>
   <div class="titlebar">
-    <div class="tabs" role="presentation">
-      <span class="tab" data-tab-for="patch">Patch</span>
-      <span class="tab" data-tab-for="soundboard">Soundboard</span>
-      <span class="tab">Settings</span>
+    <div class="tabs" role="tablist" aria-label="Views of the window">
+      {
+        views.map((v, i) => (
+          <button type="button" role="tab" class="tab" data-show-view={v.id} data-tab-for={v.id} aria-selected={i === 0 ? 'true' : 'false'}>
+            {v.label}
+          </button>
+        ))
+      }
     </div>
     <span class="title">Mico</span>
     <span class="controls" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -248,13 +252,15 @@ Effects    RNNoise → Input Sensitivity</span>
       if (pads.some((p) => p.key === e.key)) hit(e.key);
     });
 
-    // views, switched from the dock under the window (outside it, in Hero)
+    // the window's own tabs switch its view
     const show = (id: string) => {
       for (const v of win.querySelectorAll<HTMLElement>('[data-view]')) v.hidden = v.dataset.view !== id;
-      for (const t of win.querySelectorAll<HTMLElement>('[data-tab-for]')) t.classList.toggle('on', t.dataset.tabFor === id);
-      for (const b of document.querySelectorAll<HTMLElement>('[data-show-view]')) b.setAttribute('aria-pressed', String(b.dataset.showView === id));
+      for (const t of win.querySelectorAll<HTMLElement>('[data-tab-for]')) {
+        t.classList.toggle('on', t.dataset.tabFor === id);
+        t.setAttribute('aria-selected', String(t.dataset.tabFor === id));
+      }
     };
-    for (const b of document.querySelectorAll<HTMLElement>('[data-show-view]')) b.addEventListener('click', () => show(b.dataset.showView!));
+    for (const b of win.querySelectorAll<HTMLElement>('[data-show-view]')) b.addEventListener('click', () => show(b.dataset.showView!));
     show('patch');
 
     // A module's light turns it off: its cables go dark, as in the app.
@@ -330,8 +336,15 @@ Effects    RNNoise → Input Sensitivity</span>
   }
   .tab {
     padding: 0.35em 0.9em;
+    border: 0;
     border-radius: 3px;
+    background: transparent;
     color: var(--app-dim);
+    font: inherit;
+    cursor: pointer;
+  }
+  .tab:hover {
+    color: var(--app-text);
   }
   .tab.on {
     background: var(--app-control);

@@ -23,11 +23,9 @@ These are live on the page and need no files:
 
 - **The hero window** is markup (`src/components/stage/HeroWindow.astro`): real module
   colours and cables, meters that follow the page's audio, six playable pads (keys 1–6), and
-  four views (Patch, Soundboard, Effects, Terminal) picked from the dock under it.
+  four views (Patch, Soundboard, Effects, Terminal) picked from its own tabs.
 - **The visualizer** (`src/lib/visualizer.ts`) is a WebGL2 shader fed by the page's audio:
   the pads, or the visitor's own microphone when they press *Use my microphone*.
 - **The pad sounds** are synthesised with Web Audio (`src/lib/audio.ts`); there are no
   sample files to license.
 - **Plugin icons** are LED dot-matrix glyphs (`src/lib/glyphs.ts`), one per category.
-- **The numbers** under the registry chapter come from GitHub at build time, and each one
-  appears only once it means something (1,000 downloads, 50 stars).
