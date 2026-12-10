@@ -1,0 +1,141 @@
+name: Plugin registry
+
+# plugins/<id>/ is Mico's plugin registry. Pull requests are checked here; merges to main
+# publish the binaries and index.json to the `plugins` release, which `mico plugin install`
+# reads. Published asset names are never overwritten (see plugins/README.md).
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/**'
+      - 'crates/mico-registry/**'
+      - 'crates/mico-ipc/src/fx.rs'
+      - 'xtask/**'
+      - '.github/workflows/plugins.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/**'
+      - 'crates/mico-registry/**'
+      - 'crates/mico-ipc/src/fx.rs'
+      - 'xtask/**'
+      - '.github/workflows/plugins.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-registry-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  INDEX_URL: https://github.com/${{ github.repository }}/releases/download/plugins/index.json
+
+jobs:
+  check:
+    name: Check manifests and mirrored builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p mico-registry -p mico-fx --lib
+      - name: Check every plugin folder and download each upstream build
+        run: |
+          if curl -fsSL "$INDEX_URL" -o published.json; then
+            cargo xtask registry check --upstream --published published.json
+          else
+            echo "No published index yet."
+            cargo xtask registry check --upstream
+          fi
+      - run: cargo xtask registry mirror staged
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-mirrors
+          path: staged/
+          if-no-files-found: ignore
+
+  crates:
+    name: Build crate plugins (${{ matrix.platform }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+            container: rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+          - platform: macos
+            os: macos-15
+          - platform: windows-x86_64
+            os: windows-2025
+          - platform: windows-arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo xtask registry build-crates built ${{ matrix.platform }}
+      - name: Load each build in Mico's plugin scanner
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(built/*.clap)
+          if (( ${#files[@]} )); then
+            cargo build --locked -p mico-fx-host
+            for f in "${files[@]}"; do target/debug/mico-fx-host --scan-file clap "$f" | grep -q '"Ok"'; done
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-crates-${{ matrix.platform }}
+          path: built/
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish to the plugins release
+    needs: [check, crates]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: plugin-*
+          path: assets
+          merge-multiple: true
+      - name: Write the index
+        run: |
+          mkdir -p assets
+          GENERATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) cargo xtask registry index assets/index.json --assets assets
+      - name: Upload new assets and replace index.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view plugins --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Not marked latest, so releases/latest keeps pointing at the app.
+            gh release create plugins --repo "$GITHUB_REPOSITORY" --title "Mico plugins" \
+              --notes "Plugin binaries and index.json for \`mico plugin install\`. Each folder in plugins/ is one entry." \
+              --latest=false --target "$GITHUB_SHA"
+          fi
+          existing=$(gh release view plugins --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for f in assets/*; do
+            name=$(basename "$f")
+            [ "$name" = index.json ] && continue
+            if printf '%s\n' "$existing" | grep -qxF "$name"; then
+              echo "kept $name"
+            else
+              gh release upload plugins "$f" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          gh release upload plugins assets/index.json --clobber --repo "$GITHUB_REPOSITORY"
