@@ -19,7 +19,6 @@ toml.workspace = true
 mico-fx.workspace = true
 mico-registry.workspace = true
 sha2.workspace = true
-ureq = "3.6.0"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 flate2 = "1.1.11"
 tar = { version = "0.4.46", default-features = false }
@@ -31,6 +30,15 @@ serde_json.workspace = true
 serde.workspace = true
 hound.workspace = true
 libc.workspace = true
+
+# HTTPS for `mico plugin install`. Linux: rustls with ring. Windows and macOS: the system's
+# own TLS (schannel, Security.framework), so cross-checks need no target C compiler.
+[target.'cfg(target_os = "linux")'.dependencies]
+ureq = { version = "2.12.1", default-features = false, features = ["tls", "gzip"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ureq = { version = "2.12.1", default-features = false, features = ["native-tls", "gzip"] }
+native-tls = "0.2.18"
 
 [target.'cfg(windows)'.dependencies]
 mico-backend-wasapi = { path = "../mico-backend-wasapi" }
