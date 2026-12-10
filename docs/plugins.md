@@ -48,7 +48,11 @@ your processed voice.
 
 **Mico Picks**, the plugins in [Mico's registry](../plugins/README.md), come first in the list.
 A missing pick says *not installed · how to install*; picks with a reviewed build install
-with one click. Presets, where available, are listed as *Plugin · Preset* and add the effect
+with one click. **Plugin library** in the toolbar (or Settings) opens a window with every
+plugin in the registry: search it, filter by kind, and install, update or remove plugins. It
+reads the registry from GitHub through the `mico` command, so it shows the same list and
+status as `mico plugin catalog`, and it falls back to the copy built into Mico when GitHub
+cannot be reached. Presets, where available, are listed as *Plugin · Preset* and add the effect
 with those settings.
 
 To browse and install from a terminal (no daemon needed):

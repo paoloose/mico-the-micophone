@@ -5,6 +5,7 @@ pub mod app;
 pub mod desktop;
 pub mod diagnostics;
 pub mod effects;
+pub mod library;
 pub mod link;
 pub mod shell;
 pub mod theme;

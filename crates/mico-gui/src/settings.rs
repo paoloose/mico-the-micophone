@@ -285,7 +285,17 @@ impl MicoApp {
             ui.spinner();
             return;
         };
-        ui.label(RichText::new("Plugins reviewed and tested with Mico.").color(theme::DIM));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Plugins reviewed and tested with Mico.").color(theme::DIM));
+            if ui
+                .button("Open the plugin library")
+                .on_hover_text("Every plugin in Mico's registry on GitHub")
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.open_library(&ctx);
+            }
+        });
         ui.add_space(4.0);
         for pick in &list.picks {
             let installed =

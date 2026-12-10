@@ -6,7 +6,8 @@
 //! views), `keys` (a Keyboard module), `adder` (an Adder grouping two cables), `lfo` (an LFO on a plugin control), `player` (a Player with a
 //! playlist), `spawn` (the add menu open), `board` (the Soundboard
 //! tab), `settings` (the Settings tab), `session` (Session details), `inspector` (the first
-//! plugin in its own window), `editor` (pad editor), `missingmic` (Windows endpoint unavailable).
+//! plugin in its own window), `editor` (pad editor), `missingmic` (Windows endpoint unavailable),
+//! `library` (the plugin library window, reading the real registry through the `mico` CLI).
 //! Combine them with commas, e.g.
 //! `live,spawn`. The fixtures: two devices, five clips (one playing), two Input Sensitivity
 //! instances with different thresholds (the second bypassed). Edits on the Patch apply to a
@@ -713,6 +714,8 @@ fn main() -> eframe::Result {
                         app.open_add_menu(egui::pos2(520.0, 160.0));
                     }
                     "session" => app.session_open = true,
+                    // runs the real `mico plugin catalog` (MICO_CLI_BIN, MICO_HOME apply)
+                    "library" => app.open_library(&cc.egui_ctx),
                     "inspector" => {
                         app.fx.inspectors.insert("B".into());
                     }
