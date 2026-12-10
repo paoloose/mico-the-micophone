@@ -295,6 +295,14 @@ pub fn run(paths: &Paths, action: PluginCmd, json: bool) -> Res<()> {
             let file = match installed.plugins.remove(&key) {
                 Some(rec) => rec.artifact.into(),
                 None => {
+                    let is_file = [".clap", ".so", ".dylib", ".dll", ".lv2"]
+                        .iter()
+                        .any(|ext| key.ends_with(ext));
+                    if !is_file {
+                        return Err(usage(format!(
+                            "{key} is not installed (see `mico plugin list`)"
+                        )));
+                    }
                     installed.plugins.retain(|_, rec| rec.artifact != key);
                     name.clone()
                 }
