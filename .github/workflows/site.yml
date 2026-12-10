@@ -51,8 +51,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-        env:
-          SITE_URL: https://mico.paoloose.site
       - name: Every page and script was built
         run: |
           for f in index.html plugins/index.html plugins/rnnoise-lv2/index.html plugins/contribute/index.html download/index.html 404.html install.sh install.ps1; do

@@ -1,3 +1,4 @@
+export const siteUrl = 'https://mico.paoloose.site';
 export const repo = 'https://github.com/paoloose/mico-the-micophone';
 export const releases = `${repo}/releases`;
 export const latest = `${repo}/releases/latest/download`;
