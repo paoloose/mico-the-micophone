@@ -75,9 +75,12 @@ pub fn index(cache_dir: &Path, opts: &Options) -> (Arc<Index>, Origin) {
     match fetch_index(&file) {
         Ok(index) => (Arc::new(index), Origin::Fetched),
         Err(e) => {
-            eprintln!("mico: cannot refresh the plugin registry ({e:#}); using the last copy");
+            eprintln!("mico: cannot refresh the plugin registry ({e:#})");
             match cached() {
-                Some(index) => (Arc::new(index), Origin::Cached),
+                Some(index) => {
+                    eprintln!("mico: using the copy fetched before");
+                    (Arc::new(index), Origin::Cached)
+                }
                 None => (mico_registry::bundled(), Origin::Bundled),
             }
         }
@@ -85,14 +88,27 @@ pub fn index(cache_dir: &Path, opts: &Options) -> (Arc<Index>, Origin) {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_global(Some(Duration::from_secs(180)))
+    let builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout(Duration::from_secs(180))
         .https_only(true)
-        .user_agent(concat!("mico/", env!("CARGO_PKG_VERSION")))
-        .http_status_as_error(false)
-        .build()
-        .into()
+        .user_agent(concat!("mico/", env!("CARGO_PKG_VERSION")));
+    // Windows and macOS: the system's TLS and certificate store (no C toolchain needed to
+    // build); Linux: rustls with the Mozilla roots.
+    #[cfg(not(target_os = "linux"))]
+    let builder = match native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
+        Err(_) => builder,
+    };
+    builder.build()
+}
+
+/// GET with 4xx and 5xx answers as values rather than errors.
+fn get(request: ureq::Request) -> Result<ureq::Response> {
+    match request.call() {
+        Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Fetches and validates the index, keeping its ETag to make the next check cheap.
@@ -106,10 +122,10 @@ fn fetch_index(file: &Path) -> Result<Index> {
         if file.exists()
             && let Ok(etag) = fs::read_to_string(&etag_file)
         {
-            request = request.header("If-None-Match", etag.trim());
+            request = request.set("If-None-Match", etag.trim());
         }
-        let mut response = request.call().with_context(|| format!("GET {url}"))?;
-        match response.status().as_u16() {
+        let response = get(request).with_context(|| format!("GET {url}"))?;
+        match response.status() {
             304 => {
                 let index = Index::parse(&fs::read_to_string(file)?)?;
                 // Fresh again for the next hour.
@@ -122,16 +138,12 @@ fn fetch_index(file: &Path) -> Result<Index> {
             200 => {}
             status => bail!("GET {url}: HTTP {status}"),
         }
-        let etag = response
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let body = response
-            .body_mut()
-            .with_config()
-            .limit(MAX_DOWNLOAD)
-            .read_to_string()?;
+        let etag = response.header("etag").map(str::to_owned);
+        let mut body = String::new();
+        response
+            .into_reader()
+            .take(MAX_DOWNLOAD)
+            .read_to_string(&mut body)?;
         if let Some(etag) = etag {
             let _ = fs::create_dir_all(file.parent().context("cache path")?);
             let _ = fs::write(&etag_file, etag);
@@ -258,20 +270,19 @@ fn fetch(url: &str) -> Result<Vec<u8>> {
         ensure!(len <= MAX_DOWNLOAD, "{url} is larger than 64 MiB");
         return Ok(fs::read(path)?);
     }
-    let mut response = agent()
-        .get(url)
-        .call()
-        .with_context(|| format!("GET {url}"))?;
-    let status = response.status().as_u16();
+    let response = get(agent().get(url)).with_context(|| format!("GET {url}"))?;
+    let status = response.status();
     ensure!(status == 200, "GET {url}: HTTP {status}");
     let mut bytes = Vec::new();
     response
-        .body_mut()
-        .with_config()
-        .limit(MAX_DOWNLOAD)
-        .reader()
+        .into_reader()
+        .take(MAX_DOWNLOAD + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("GET {url}"))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_DOWNLOAD,
+        "{url} is larger than 64 MiB"
+    );
     Ok(bytes)
 }
 
