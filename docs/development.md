@@ -41,6 +41,9 @@ touches the code), on x64 Windows Server 2025 and native ARM64 Windows 11 runner
 | `devices` | runs the USB device proof, records a clip from Mico Mic, checks the player's actual Windows output overrides before and after Only to Mico, and verifies that Mico reports and recovers a detached endpoint |
 | `package` | installs Mico and usbip-win2 silently, records a clip from the installed Mico Mic under a temporary standard account, verifies uninstall removes the sign-in entry, and uploads the tested installer and checksum |
 
+A push runs all three, and so does `build-release.yml` when it packages a release: the
+release publishes only once `check` and `devices` pass too.
+
 The runners have no microphone or speakers, so a real mic, headphones, plugin windows and the
 installer's screens are checked by hand on a PC. `MICO_WINDOWS_E2E=1` runs the end-to-end
 tests on any Windows machine with usbip-win2 (they attach Mico's device to it).
@@ -188,14 +191,20 @@ beside Mico's own effects. It signs ad hoc unless `MICO_SIGN_IDENTITY` /
 `MICO_INSTALLER_IDENTITY` name Developer ID identities, notarizes with `MICO_NOTARY_PROFILE`,
 then unpacks the installer from the image, runs the CLI and scans the bundled plugins.
 
-GitHub Actions builds Linux on Debian 12, macOS on a macOS 15 runner, and Windows on
-x64 Windows Server 2025 and ARM64 Windows 11. A manual dispatch on a branch produces
-downloadable CI artifacts. Pushing a version tag matching the workspace version
-(for example `v0.2.0`) publishes a GitHub Release after the catalog, packaging and Windows
-checks pass. While the USB device uses a shared test product ID, the release notes link to
-the Windows CI artifacts for private testing. After Mico has a dedicated product ID,
-the release includes both tested Windows installers and their checksums as assets.
-Stable filenames keep the website's latest-release links intact.
+GitHub Actions builds Linux on Debian 12 (`.github/workflows/linux.yml`), macOS on a macOS 15
+runner (`macos.yml`) and Windows on x64 Windows Server 2025 and ARM64 Windows 11
+(`windows.yml`). Those three files only produce artifacts; `build-release.yml` decides when a
+release is built and is the one that publishes it. A release comes from a version tag:
+pushing one (for example `v0.2.0`), or dispatching `build-release.yml` by hand, which tags
+the commit it runs on with the workspace version through the GitHub API. Either way the
+version has to be higher than every tag already in the repository and to match
+`[workspace.package] version` in `Cargo.toml`; when it is not, the run stops and names the
+current version instead of building anything. The GitHub Release is published after the
+catalog, packaging and Windows checks pass. Dispatching one of the three OS files on its own
+builds its artifacts and publishes nothing. While the USB device uses a shared test product
+ID, the release notes link to the Windows CI artifacts for private testing. After Mico has a
+dedicated product ID, the release includes both tested Windows installers and their
+checksums as assets. Stable filenames keep the website's latest-release links intact.
 
 ## Website
 

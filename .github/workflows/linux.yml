@@ -1,0 +1,45 @@
+name: Linux
+
+# The Linux x86-64 release packages, built on Debian 12 by scripts/package-linux.sh: the
+# Debian package, the RPM, the portable tarball and their checksums, as an artifact.
+# build-release.yml calls this for a release; dispatching it here alone builds without publishing.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: Version tag the packages are built for, empty for an unreleased build
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package Linux x86-64
+    runs-on: ubuntu-24.04
+    container: rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build and package inspection tools on the runner
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev pkg-config libarchive-tools desktop-file-utils gettext-base jq
+      - name: Build and smoke-test all packages on Debian 12
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh scripts/package-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mico-linux-x86_64
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error

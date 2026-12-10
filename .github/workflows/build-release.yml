@@ -11,6 +11,77 @@ permissions:
   contents: read
 
 jobs:
+  # The only way to a release: a pushed version tag, or a manual run that tags the commit
+  # it runs on with the workspace version. Everything that packages or publishes needs this
+  # job, so a version that is not a new one never reaches a build.
+  gate:
+    name: Check the release version
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve the tag, check the version is higher, tag the commit on a manual run
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::No [workspace.package] version found in Cargo.toml"
+            exit 1
+          fi
+          proposed="v$version"
+
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$proposed" ]; then
+            echo "::error::Tag $REF_NAME does not match the workspace version $proposed"
+            exit 1
+          fi
+
+          # Where the tag this run releases already points, if it exists at all.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/tags/$proposed" --jq '.commit.sha' 2>/dev/null || true)
+
+          # The tag this run releases is not a version it has to beat. A tag that already
+          # sits on an older commit is: that version is out, and the check below says so.
+          if [ "$REF_TYPE" = tag ]; then
+            beat=$proposed
+          elif [ -n "$existing" ] && [ "$existing" = "$HEAD_SHA" ]; then
+            beat=$proposed
+          else
+            beat=
+          fi
+
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          current=$(printf '%s\n' "$tags" | grep -Fvx "$beat" | grep -e '^v[0-9]' || true)
+          highest=$(printf '%s\n' "$current" | sed -e '/^$/d' | sort -V | tail -n 1)
+          if [ -n "$highest" ]; then
+            newest=$(printf '%s\n%s\n' "$highest" "$proposed" | sort -V | tail -n 1)
+            if [ "$newest" != "$proposed" ] || [ "$highest" = "$proposed" ]; then
+              echo "::error::$proposed is not higher than the current $highest. Bump [workspace.package] version in Cargo.toml first."
+              exit 1
+            fi
+          fi
+
+          if [ "$REF_TYPE" = tag ]; then
+            echo "$REF_NAME is higher than every earlier version tag"
+          elif [ -n "$existing" ]; then
+            echo "$proposed already tags this commit"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$proposed" -f sha="$HEAD_SHA" >/dev/null
+            echo "Tagged $HEAD_SHA as $proposed"
+          fi
+          echo "tag=$proposed" >> "$GITHUB_OUTPUT"
+
   catalog:
     name: Check the plugin registry
     runs-on: ubuntu-latest
@@ -22,60 +93,29 @@ jobs:
       - run: cargo test --locked -p mico-registry -p mico-fx --lib
       - run: cargo xtask registry check
 
-  binaries:
-    name: Package Linux x86-64
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    container: rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install build and package inspection tools on the runner
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev pkg-config libarchive-tools desktop-file-utils gettext-base jq
-      - name: Build and smoke-test all packages on Debian 12
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then export RELEASE_TAG="$GITHUB_REF_NAME"; fi
-          sh scripts/package-linux.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mico-linux-x86_64
-          path: dist/
-          compression-level: 0
-          if-no-files-found: error
+  # Each platform's packaging lives in its own workflow and only produces artifacts;
+  # this file decides when a release is built and is the one that publishes it.
+  linux:
+    needs: gate
+    uses: ./.github/workflows/linux.yml
+    with:
+      release-tag: ${{ needs.gate.outputs.tag }}
 
   macos:
-    name: Package macOS (Apple silicon and Intel)
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build, sign ad hoc, and check the disk image
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then export RELEASE_TAG="$GITHUB_REF_NAME"; fi
-          sh scripts/package-macos.sh dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mico-macos
-          path: dist/
-          compression-level: 0
-          if-no-files-found: error
+    needs: gate
+    uses: ./.github/workflows/macos.yml
+    with:
+      release-tag: ${{ needs.gate.outputs.tag }}
 
   windows:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: gate
     uses: ./.github/workflows/windows.yml
+    with:
+      release-tag: ${{ needs.gate.outputs.tag }}
 
   release:
     name: Publish downloads
-    needs: [catalog, binaries, macos, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [catalog, gate, linux, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -119,6 +159,7 @@ jobs:
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
           PUBLISH_WINDOWS_ASSETS: ${{ steps.usb.outputs.publish }}
         run: |
           sha256sum -c SHA256SUMS
@@ -156,5 +197,5 @@ jobs:
             } > release-notes.md
             notes+=(--notes-file release-notes.md)
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Mico $GITHUB_REF_NAME" --generate-notes --latest "${notes[@]}" "${assets[@]}"
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Mico $RELEASE_TAG" --generate-notes --latest "${notes[@]}" "${assets[@]}"

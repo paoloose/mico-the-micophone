@@ -1,0 +1,38 @@
+name: macOS
+
+# The macOS disk image (Apple silicon and Intel in one Mico.app), built by
+# scripts/package-macos.sh: signed ad hoc, checked, uploaded as an artifact.
+# build-release.yml calls this for a release; dispatching it here alone builds without publishing.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-tag:
+        description: Version tag the disk image is built for, empty for an unreleased build
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package macOS (Apple silicon and Intel)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, sign ad hoc, and check the disk image
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
+        run: sh scripts/package-macos.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mico-macos
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error

@@ -20,6 +20,12 @@ on:
       - '.github/workflows/windows.yml'
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release-tag:
+        description: Version tag the installers are built for, empty for an unreleased build
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -136,9 +142,11 @@ jobs:
         shell: pwsh
         run: ./scripts/windows/setup-ci-rust.ps1
       - name: Build the installer
+        env:
+          RELEASE_TAG: ${{ inputs.release-tag }}
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:RELEASE_TAG = $env:GITHUB_REF_NAME }
+          if (-not $env:RELEASE_TAG -and $env:GITHUB_REF_TYPE -eq 'tag') { $env:RELEASE_TAG = $env:GITHUB_REF_NAME }
           ./scripts/package-windows.ps1 -Out dist
       - name: Prepare Windows audio on the runner
         shell: pwsh
