@@ -256,7 +256,7 @@ fn plugin_list() -> mico_ipc::PluginList {
         unsupported: bad.map(Into::into),
     };
     mico_ipc::PluginList {
-        picks: mico_fx::picks::bundled().picks.clone(),
+        picks: mico_fx::picks::bundled().plugins.clone(),
         plugins: vec![
             p(
                 "clap:site.paoloose.apps.mico.input-sensitivity",

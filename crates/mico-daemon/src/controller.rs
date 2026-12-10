@@ -1025,7 +1025,7 @@ impl Controller {
     }
 
     fn plugin_list(&self) -> PluginList {
-        let picks = mico_fx::picks::bundled().picks.clone();
+        let picks = mico_fx::picks::current().plugins.clone();
         let Some(fx) = &self.fx else {
             let mut l = PluginList {
                 picks,

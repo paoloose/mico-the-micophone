@@ -1,0 +1,37 @@
+schema = 2
+id = "rnnoise-ladspa"
+name = "RNNoise (LADSPA)"
+reference = "ladspa:9354877"
+publisher = "werman"
+summary = "Reduce background noise with the LADSPA build of RNNoise."
+category = "noise"
+version = "1.22"
+license = "GPL-3.0"
+homepage = "https://github.com/werman/noise-suppression-for-voice"
+tags = ["voice", "denoise", "rnnoise"]
+
+[source]
+kind = "mirror"
+
+[[links]]
+label = "RNNoise v1.22 release"
+url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22"
+
+[[artifacts]]
+platform = "linux-x86_64"
+upstream = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
+asset = "rnnoise-ladspa-1.22-linux-x86_64.zip"
+sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
+path = "linux-rnnoise/ladspa/librnnoise_ladspa.so"
+
+[[artifacts]]
+platform = "macos"
+upstream = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/macos-rnnoise.zip"
+asset = "rnnoise-ladspa-1.22-macos.zip"
+sha256 = "a402f08819a48d2406656b502af918ab9d86469e0214bb04f79e58958df3ffc9"
+path = "macos-rnnoise/ladspa/librnnoise_ladspa.dylib"
+
+[[presets]]
+id = "lower-latency"
+name = "Lower latency"
+values = { "4" = 0.0 }

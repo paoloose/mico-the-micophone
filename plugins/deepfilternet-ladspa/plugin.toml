@@ -1,0 +1,40 @@
+schema = 2
+id = "deepfilternet-ladspa"
+name = "DeepFilter Mono"
+reference = "ladspa:7843795"
+publisher = "Hendrik Schröter"
+summary = "Remove noise with a deep neural network, like Krisp, on your own computer."
+category = "noise"
+version = "0.5.6"
+license = "MIT OR Apache-2.0"
+homepage = "https://github.com/Rikorose/DeepFilterNet"
+tags = ["voice", "denoise", "neural"]
+featured = true
+
+[source]
+kind = "mirror"
+
+[[links]]
+label = "DeepFilterNet v0.5.6 release"
+url = "https://github.com/Rikorose/DeepFilterNet/releases/tag/v0.5.6"
+
+[[artifacts]]
+platform = "linux-x86_64"
+upstream = "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/libdeep_filter_ladspa-0.5.6-x86_64-unknown-linux-gnu.so"
+asset = "deepfilternet-ladspa-0.5.6-linux-x86_64.so"
+sha256 = "2ca3205c2911d389604a826a240e745597d50252b5cab81c8248252b335e2236"
+archive = "none"
+path = "libdeep_filter_ladspa.so"
+
+[[artifacts]]
+platform = "windows-x86_64"
+upstream = "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep_filter_ladspa-0.5.6-x86_64-pc-windows-msvc.dll"
+asset = "deepfilternet-ladspa-0.5.6-windows-x86_64.dll"
+sha256 = "f97e34275eb884b6076a96d261683d2a43c6b2d97ddf9e346bc06f7c8057eb04"
+archive = "none"
+path = "deep_filter_ladspa.dll"
+
+[[presets]]
+id = "gentle"
+name = "Gentle"
+values = { "2" = 18.0 }

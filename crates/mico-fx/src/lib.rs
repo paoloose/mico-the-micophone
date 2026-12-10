@@ -552,7 +552,7 @@ impl Fx {
             return Err(format!("{} cannot be used: {r}", info.name));
         }
         let params = match preset {
-            Some(id) => picks::bundled().preset_values(&info, id)?,
+            Some(id) => picks::preset_values(&picks::current(), &info, id)?,
             None => BTreeMap::new(),
         };
         Ok(EffectSpec {

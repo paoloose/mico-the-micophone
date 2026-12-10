@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 mico-fx.workspace = true
+mico-registry.workspace = true
+mico-ipc.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 
 [lints]

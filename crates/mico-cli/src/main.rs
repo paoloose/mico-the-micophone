@@ -1094,9 +1094,9 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
         PluginCmd::Catalog => {
             let catalog = mico_fx::picks::bundled();
             if json {
-                print_json(catalog);
+                print_json(&*catalog);
             } else {
-                for pick in &catalog.picks {
+                for pick in &catalog.plugins {
                     let action = if pick.bundled {
                         "included with Mico".into()
                     } else if pick.download().is_some() {
@@ -1114,7 +1114,7 @@ fn plugin(root: &Path, action: PluginCmd, json: bool) -> Res<()> {
         PluginCmd::Install { path }
             if path.to_str().is_some_and(|value| {
                 mico_fx::picks::bundled()
-                    .picks
+                    .plugins
                     .iter()
                     .any(|pick| pick.id == value)
             }) =>

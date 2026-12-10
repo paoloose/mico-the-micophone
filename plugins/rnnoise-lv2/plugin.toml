@@ -1,0 +1,43 @@
+schema = 2
+id = "rnnoise-lv2"
+name = "RNNoise"
+reference = "lv2:https://github.com/werman/noise-suppression-for-voice#mono"
+publisher = "werman"
+summary = "Reduce background noise while keeping speech clear."
+category = "noise"
+version = "1.22"
+license = "GPL-3.0"
+homepage = "https://github.com/werman/noise-suppression-for-voice"
+tags = ["voice", "denoise", "rnnoise"]
+featured = true
+
+[source]
+kind = "mirror"
+
+[[links]]
+label = "RNNoise v1.22 release"
+url = "https://github.com/werman/noise-suppression-for-voice/releases/tag/v1.22"
+
+[[artifacts]]
+platform = "linux-x86_64"
+upstream = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
+asset = "rnnoise-lv2-1.22-linux-x86_64.zip"
+sha256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
+path = "linux-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
+
+[[artifacts]]
+platform = "macos"
+upstream = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/macos-rnnoise.zip"
+asset = "rnnoise-lv2-1.22-macos.zip"
+sha256 = "a402f08819a48d2406656b502af918ab9d86469e0214bb04f79e58958df3ffc9"
+path = "macos-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "librnnoise_mono.so"]
+
+[[artifacts]]
+platform = "windows-x86_64"
+upstream = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/win-rnnoise.zip"
+asset = "rnnoise-lv2-1.22-windows-x86_64.zip"
+sha256 = "7fc1a031438c27cb5731bdd4b627cc890387752c26436fd7e7b29a9c67cc708e"
+path = "win-rnnoise/rnnoise_mono.lv2"
+files = ["manifest.ttl", "dsp.ttl", "ui.ttl", "rnnoise_mono.dll"]

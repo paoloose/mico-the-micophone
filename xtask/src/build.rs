@@ -12,6 +12,11 @@ const PLUGINS: &[(&str, &str, &str)] = &[
     ("mico-delay", "libmico_delay", "mico-delay.clap"),
 ];
 
+/// The Cargo packages of Mico's own plugins.
+pub fn packages() -> Vec<&'static str> {
+    PLUGINS.iter().map(|(package, _, _)| *package).collect()
+}
+
 /// Whether the build is for macOS: the target named by `CARGO_BUILD_TARGET`, else this host.
 fn macos() -> bool {
     std::env::var("CARGO_BUILD_TARGET").map_or(cfg!(target_os = "macos"), |t| t.contains("apple"))
@@ -50,7 +55,7 @@ fn app_binaries() -> &'static [&'static str] {
     }
 }
 
-fn library(stem: &str) -> String {
+pub fn library(stem: &str) -> String {
     if windows() {
         // Windows libraries have no "lib" prefix
         let stem = stem.strip_prefix("lib").unwrap_or(stem);
