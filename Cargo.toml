@@ -4,7 +4,7 @@ members = ["crates/*", "plugins/input-sensitivity", "plugins/mico-delay", "plugi
 default-members = ["crates/*", "plugins/input-sensitivity", "plugins/mico-delay", "plugins/mico-compressor", "plugins/mico-voice", "plugins/mico-noise", "plugins/mico-eq"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
