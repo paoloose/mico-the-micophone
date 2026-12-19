@@ -86,9 +86,8 @@ sign() {
         codesign --force --timestamp --options runtime --sign "$identity" "$@"
     fi
 }
-for f in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/MacOS/plugins/*.dylib; do
-    sign "$f"
-done
+# lilv keeps its .dylib extension; the effects below are already named .clap.
+sign "$app/Contents/Frameworks/liblilv-0.0.dylib"
 for f in "$app"/Contents/MacOS/plugins/*.clap mico mico-fx-host micod micod-coreaudio; do
     case $f in /*) p=$f ;; *) p="$app/Contents/MacOS/$f" ;; esac
     sign --entitlements packaging/macos/entitlements.plist "$p"
